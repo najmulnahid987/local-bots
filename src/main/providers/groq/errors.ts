@@ -369,7 +369,27 @@ export function sanitizeGroqError(err: unknown, statusCodeOverride?: number): Pr
     )
   }
 
-  // 8. Provider transient server failures (5xx)
+  // 8. Provider transient server failures (5xx) and malformed upstream responses
+  if (
+    namesLower.some((n) =>
+      [
+        'ai_jsonparseerror',
+        'ai_typevalidationerror',
+        'ai_invalidresponsedataerror',
+        'ai_invalidstreamparterror',
+        'syntaxerror'
+      ].includes(n)
+    )
+  ) {
+    return createNormalizedError(
+      'SERVER_ERROR',
+      'Received a malformed or unexpected response from Groq. Please retry.',
+      true,
+      status,
+      rawDetails
+    )
+  }
+
   if (status !== undefined && status >= 500) {
     return createNormalizedError(
       'SERVER_ERROR',

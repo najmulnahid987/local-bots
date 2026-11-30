@@ -125,11 +125,30 @@ function createGroqWireSafeFetch(baseFetch: typeof fetch): typeof fetch {
 function composeTimeoutAbortSignal(
   timeoutMs: number,
   callerSignal?: AbortSignal
-): { signal: AbortSignal; cleanup: () => void } {
+): {
+  signal: AbortSignal
+  isTimedOut: () => boolean
+  isCallerAborted: () => boolean
+  cleanup: () => void
+} {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
+  let timedOut = false
+  let callerAborted = false
+
+  const clearTimer = (): void => {
+    if (timer) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+  }
 
   const onCallerAbort = (): void => {
+    if (timedOut || controller.signal.aborted) {
+      return
+    }
+    callerAborted = true
+    clearTimer()
     controller.abort(
       callerSignal?.reason ?? new DOMException('Request aborted by caller.', 'AbortError')
     )
@@ -138,12 +157,25 @@ function composeTimeoutAbortSignal(
   if (callerSignal) {
     if (callerSignal.aborted) {
       onCallerAbort()
-      return { signal: controller.signal, cleanup: () => {} }
+      return {
+        signal: controller.signal,
+        isTimedOut: () => false,
+        isCallerAborted: () => true,
+        cleanup: () => {}
+      }
     }
     callerSignal.addEventListener('abort', onCallerAbort, { once: true })
   }
 
   timer = setTimeout(() => {
+    timer = undefined
+    if (callerAborted || controller.signal.aborted) {
+      return
+    }
+    timedOut = true
+    if (callerSignal) {
+      callerSignal.removeEventListener('abort', onCallerAbort)
+    }
     controller.abort(
       new DOMException(`Groq request timed out after ${timeoutMs}ms.`, 'TimeoutError')
     )
@@ -151,16 +183,31 @@ function composeTimeoutAbortSignal(
 
   return {
     signal: controller.signal,
+    isTimedOut: () => timedOut,
+    isCallerAborted: () => callerAborted,
     cleanup: () => {
-      if (timer) {
-        clearTimeout(timer)
-        timer = undefined
-      }
+      clearTimer()
       if (callerSignal) {
         callerSignal.removeEventListener('abort', onCallerAbort)
       }
     }
   }
+}
+
+function resolveGroqExecutionError(
+  err: unknown,
+  timeoutMs: number,
+  isTimedOut: () => boolean,
+  isCallerAborted: () => boolean,
+  callerSignal?: AbortSignal
+): unknown {
+  if (isTimedOut()) {
+    return new DOMException(`Groq request timed out after ${timeoutMs}ms.`, 'TimeoutError')
+  }
+  if (isCallerAborted() || callerSignal?.aborted) {
+    return new DOMException('Groq request was cancelled.', 'AbortError')
+  }
+  return err
 }
 
 /**
@@ -320,8 +367,23 @@ export class GroqAdapter implements ProviderAdapter {
     apiKey: string,
     options: GenerateTextOptions
   ): Promise<GenerateTextResult> {
-    const { languageModel, system, messages, aiTools, temperature, signal, cleanup } =
-      this.prepareGenerationRequest(apiKey, options)
+    if (options.abortSignal?.aborted) {
+      throw new ProviderAdapterError(
+        sanitizeGroqError(new DOMException('Groq request was cancelled.', 'AbortError'))
+      )
+    }
+
+    const {
+      languageModel,
+      system,
+      messages,
+      aiTools,
+      temperature,
+      signal,
+      isTimedOut,
+      isCallerAborted,
+      cleanup
+    } = this.prepareGenerationRequest(apiKey, options)
 
     try {
       const result = await generateText({
@@ -351,7 +413,17 @@ export class GroqAdapter implements ProviderAdapter {
         usage
       }
     } catch (err) {
-      throw new ProviderAdapterError(sanitizeGroqError(err))
+      throw new ProviderAdapterError(
+        sanitizeGroqError(
+          resolveGroqExecutionError(
+            err,
+            this.generationTimeoutMs,
+            isTimedOut,
+            isCallerAborted,
+            options.abortSignal
+          )
+        )
+      )
     } finally {
       cleanup()
     }
@@ -367,16 +439,22 @@ export class GroqAdapter implements ProviderAdapter {
     if (options.abortSignal?.aborted) {
       yield {
         type: 'error',
-        error: sanitizeGroqError(
-          options.abortSignal.reason ??
-            new DOMException('Groq request was cancelled.', 'AbortError')
-        )
+        error: sanitizeGroqError(new DOMException('Groq request was cancelled.', 'AbortError'))
       }
       return
     }
 
-    const { languageModel, system, messages, aiTools, temperature, signal, cleanup } =
-      this.prepareGenerationRequest(apiKey, options)
+    const {
+      languageModel,
+      system,
+      messages,
+      aiTools,
+      temperature,
+      signal,
+      isTimedOut,
+      isCallerAborted,
+      cleanup
+    } = this.prepareGenerationRequest(apiKey, options)
 
     let terminatedWithTerminalChunk = false
 
@@ -422,13 +500,30 @@ export class GroqAdapter implements ProviderAdapter {
           yield {
             type: 'error',
             error: sanitizeGroqError(
-              signal.reason ?? new DOMException('Groq stream was aborted.', 'AbortError')
+              resolveGroqExecutionError(
+                new DOMException('Groq stream was aborted.', 'AbortError'),
+                this.generationTimeoutMs,
+                isTimedOut,
+                isCallerAborted,
+                options.abortSignal
+              )
             )
           }
           return
         } else if (part.type === 'error') {
           terminatedWithTerminalChunk = true
-          yield { type: 'error', error: sanitizeGroqError(part.error) }
+          yield {
+            type: 'error',
+            error: sanitizeGroqError(
+              resolveGroqExecutionError(
+                part.error,
+                this.generationTimeoutMs,
+                isTimedOut,
+                isCallerAborted,
+                options.abortSignal
+              )
+            )
+          }
           return
         } else if (part.type === 'finish') {
           terminatedWithTerminalChunk = true
@@ -454,12 +549,29 @@ export class GroqAdapter implements ProviderAdapter {
         yield {
           type: 'error',
           error: sanitizeGroqError(
-            signal.reason ?? new DOMException('Groq stream was cancelled.', 'AbortError')
+            resolveGroqExecutionError(
+              new DOMException('Groq stream was cancelled.', 'AbortError'),
+              this.generationTimeoutMs,
+              isTimedOut,
+              isCallerAborted,
+              options.abortSignal
+            )
           )
         }
       }
     } catch (err) {
-      yield { type: 'error', error: sanitizeGroqError(err) }
+      yield {
+        type: 'error',
+        error: sanitizeGroqError(
+          resolveGroqExecutionError(
+            err,
+            this.generationTimeoutMs,
+            isTimedOut,
+            isCallerAborted,
+            options.abortSignal
+          )
+        )
+      }
     } finally {
       cleanup()
     }
@@ -481,7 +593,7 @@ export class GroqAdapter implements ProviderAdapter {
       })
     }
 
-    const { signal, cleanup } = composeTimeoutAbortSignal(
+    const { signal, isTimedOut, isCallerAborted, cleanup } = composeTimeoutAbortSignal(
       this.connectionTestTimeoutMs,
       callerSignal
     )
@@ -510,8 +622,32 @@ export class GroqAdapter implements ProviderAdapter {
         }
       }
 
-      const payload = (await response.json()) as GroqModelsListResponse
-      const rawEntries = Array.isArray(payload?.data) ? payload.data : []
+      let rawPayload: unknown
+      try {
+        rawPayload = await response.json()
+      } catch {
+        throw new ProviderAdapterError({
+          code: 'INVALID_REQUEST',
+          message: 'Malformed JSON payload received from Groq models endpoint.',
+          retryable: false
+        })
+      }
+
+      if (
+        !rawPayload ||
+        typeof rawPayload !== 'object' ||
+        Array.isArray(rawPayload) ||
+        !Array.isArray((rawPayload as { data?: unknown }).data)
+      ) {
+        throw new ProviderAdapterError({
+          code: 'INVALID_REQUEST',
+          message: 'Malformed Groq models discovery response payload.',
+          retryable: false
+        })
+      }
+
+      const payload = rawPayload as GroqModelsListResponse
+      const rawEntries = payload.data!
 
       const seen = new Set<string>()
       const chatDescriptors: ModelDescriptor[] = []
@@ -532,6 +668,14 @@ export class GroqAdapter implements ProviderAdapter {
         allEntries: rawEntries,
         chatDescriptors
       }
+    } catch (err) {
+      throw resolveGroqExecutionError(
+        err,
+        this.connectionTestTimeoutMs,
+        isTimedOut,
+        isCallerAborted,
+        callerSignal
+      )
     } finally {
       cleanup()
     }
@@ -547,6 +691,8 @@ export class GroqAdapter implements ProviderAdapter {
     aiTools: ReturnType<typeof mapToolsToAiSdk> | undefined
     temperature?: number
     signal: AbortSignal
+    isTimedOut: () => boolean
+    isCallerAborted: () => boolean
     cleanup: () => void
   } {
     if (options.jsonSchema !== undefined) {
@@ -567,7 +713,7 @@ export class GroqAdapter implements ProviderAdapter {
         ? Math.min(2, Math.max(0, options.temperature))
         : undefined
 
-    const { signal, cleanup } = composeTimeoutAbortSignal(
+    const { signal, isTimedOut, isCallerAborted, cleanup } = composeTimeoutAbortSignal(
       this.generationTimeoutMs,
       options.abortSignal
     )
@@ -579,6 +725,8 @@ export class GroqAdapter implements ProviderAdapter {
       aiTools,
       temperature,
       signal,
+      isTimedOut,
+      isCallerAborted,
       cleanup
     }
   }

@@ -144,6 +144,21 @@ export function ProviderPrivacyInformation(): ReactElement {
               Privacy Policy <ExternalLink size={12} className="inline-icon" aria-hidden="true" />
             </a>
           </li>
+          <li className="privacy-vendor-item">
+            <strong>xAI (Grok):</strong> Prompts travel directly over HTTPS to <code>api.x.ai</code>{' '}
+            via xAI&apos;s Responses API with <code>store: false</code>. API billing is governed by
+            your xAI Console developer account; a consumer Grok or X subscription does{' '}
+            <strong>not</strong> automatically include xAI API credits.
+            <a
+              href="https://x.ai/legal/privacy-policy"
+              target="_blank"
+              rel="noreferrer noopener"
+              className="privacy-external-link"
+              aria-label="xAI Privacy Policy (opens in new tab)"
+            >
+              Privacy Policy <ExternalLink size={12} className="inline-icon" aria-hidden="true" />
+            </a>
+          </li>
         </ul>
       </div>
     </div>

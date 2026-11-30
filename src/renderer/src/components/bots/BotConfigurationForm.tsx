@@ -250,6 +250,7 @@ export function BotConfigurationForm({
     }
     fetchedConnectionsRef.current.add(providerConnectionId)
 
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setIsDetectingModels(true)
     window.api.providers
       .getAvailableModels({ connectionId: providerConnectionId })
@@ -645,34 +646,34 @@ export function BotConfigurationForm({
         </div>
       </div>
 
-      {/* Knowledge and Response Behavior Section */}
+      {/* Chat Response Style Section */}
       <div className="form-group bot-policy-section" data-testid="bot-response-policy-section">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <BookOpen size={14} className="text-muted" aria-hidden="true" />
-          <label className="form-label" style={{ marginBottom: 0 }}>
-            Knowledge and Response Behavior
-          </label>
-        </div>
-
-        <div className="policy-kb-context" data-testid="parent-kb-indicator">
-          <Database size={13} className="text-muted" aria-hidden="true" />
-          <span>
-            Parent Knowledge Base:{' '}
-            <strong>
-              {knowledgeBaseName ? knowledgeBaseName : 'Scoped to active Knowledge Base'}
-            </strong>
+        <div className="bot-section-header">
+          <div className="bot-section-title">
+            <BookOpen size={14} className="text-muted" aria-hidden="true" />
+            <label className="form-label" style={{ marginBottom: 0 }}>
+              Chat Response Style
+            </label>
+          </div>
+          <span className="policy-kb-pill" data-testid="parent-kb-indicator">
+            <Database size={11} aria-hidden="true" />
+            <span>{knowledgeBaseName ? knowledgeBaseName : 'Active KB'}</span>
           </span>
         </div>
 
         <span className="form-helper">
-          Choose how this Bot prioritizes retrieved Knowledge Base documents when answering
-          questions in chat. This setting is independent of Enabled Tools.
+          Controls how Chat uses your Knowledge Base (always searched automatically).
         </span>
 
         <div className="bot-policy-list" role="radiogroup" aria-label="Response Policy">
           {BOT_RESPONSE_POLICIES.map((policyId) => {
             const meta = BOT_RESPONSE_POLICY_METADATA[policyId]
             const isSelected = responsePolicy === policyId
+            const conciseDescriptions: Record<BotResponsePolicy, string> = {
+              strict_kb_only: 'Only answers from Knowledge Base documents with citations.',
+              balanced_kb_first: 'Uses Knowledge Base first; fills gaps with general AI.',
+              general_ai_chat: 'Answers freely as a general assistant, citing KB when helpful.'
+            }
             return (
               <label
                 key={policyId}
@@ -686,11 +687,11 @@ export function BotConfigurationForm({
                   checked={isSelected}
                   disabled={isSubmitting}
                   onChange={() => setResponsePolicy(policyId)}
-                  style={{ marginTop: '3px' }}
+                  style={{ marginTop: '2px' }}
                 />
-                <div>
+                <div className="bot-option-body">
                   <div className="policy-card-header">
-                    <span className="tool-card-title">{meta.label}</span>
+                    <span className="tool-card-title">{meta.shortLabel}</span>
                     {meta.recommended && (
                       <span
                         className="policy-recommended-badge"
@@ -700,7 +701,7 @@ export function BotConfigurationForm({
                       </span>
                     )}
                   </div>
-                  <div className="tool-card-desc">{meta.description}</div>
+                  <div className="tool-card-desc">{conciseDescriptions[policyId]}</div>
                 </div>
               </label>
             )
@@ -708,19 +709,19 @@ export function BotConfigurationForm({
         </div>
       </div>
 
-      {/* Enabled Tools Section */}
-      <div className="form-group" style={{ marginTop: '18px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+      {/* Agent Tools Section */}
+      <div className="form-group bot-tools-section">
+        <div className="bot-section-title">
           <Wrench size={14} className="text-muted" aria-hidden="true" />
           <label className="form-label" style={{ marginBottom: 0 }}>
-            Enabled Tools
+            Agent Task Tools
           </label>
         </div>
         <span className="form-helper">
-          Select the bounded, read-only analytical tools this Bot can invoke during reasoning.
+          Optional tools for Agent Task mode. Unchecking does not disable Chat search.
         </span>
 
-        <div className="bot-tools-grid" role="group" aria-label="Tool Permissions">
+        <div className="bot-tools-list" role="group" aria-label="Tool Permissions">
           {BOT_TOOLS_METADATA.map((tool) => {
             const isChecked = enabledTools.includes(tool.id)
             return (
@@ -734,9 +735,9 @@ export function BotConfigurationForm({
                   checked={isChecked}
                   disabled={isSubmitting}
                   onChange={() => handleToggleTool(tool.id)}
-                  style={{ marginTop: '3px' }}
+                  style={{ marginTop: '2px' }}
                 />
-                <div>
+                <div className="bot-option-body">
                   <div className="tool-card-title">{tool.label}</div>
                   <div className="tool-card-desc">{tool.description}</div>
                 </div>

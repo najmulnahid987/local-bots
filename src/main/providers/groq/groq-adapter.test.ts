@@ -511,4 +511,338 @@ describe('GroqAdapter & Groq Provider Safety (Phase 13 Step 13.2)', () => {
       expect(entry.sanitizedMessage).not.toContain(dummyApiKey)
     }
   })
+
+  it('11. distinguishes internal TIMEOUT from mid-flight user cancellation (OPERATION_ABORTED) across generateText, streamText, and testConnection', async () => {
+    // 1. generateText fetch timeout (even when fetch throws generic AbortError without signal.reason)
+    const timeoutFetch = vi
+      .fn()
+      .mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              const err = new Error('The operation was aborted')
+              err.name = 'AbortError'
+              reject(err)
+            },
+            { once: true }
+          )
+        })
+      })
+    const timedAdapter = new GroqAdapter({
+      fetchFn: timeoutFetch,
+      connectionTestTimeoutMs: 25,
+      generationTimeoutMs: 25
+    })
+
+    const testTimeoutRes = await timedAdapter.testConnection(dummyApiKey)
+    expect(testTimeoutRes.success).toBe(false)
+    expect(testTimeoutRes.error?.code).toBe('TIMEOUT')
+    expect(testTimeoutRes.error?.retryable).toBe(true)
+
+    await expect(
+      timedAdapter.generateText(dummyApiKey, {
+        modelId: 'llama-3.1-8b-instant',
+        messages: [{ role: 'user', content: 'Timeout gen' }]
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ProviderAdapterError &&
+        err.error.code === 'TIMEOUT' &&
+        err.error.retryable === true
+    )
+
+    // 2. generateText mid-flight user cancellation (even when caller reason is arbitrary)
+    const userGenCtrl = new AbortController()
+    const cancelGenFetch = vi
+      .fn()
+      .mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              const err = new Error('The operation was aborted')
+              err.name = 'AbortError'
+              reject(err)
+            },
+            { once: true }
+          )
+        })
+      })
+    const cancelAdapter = new GroqAdapter({
+      fetchFn: cancelGenFetch,
+      generationTimeoutMs: 5000
+    })
+    setTimeout(
+      () => userGenCtrl.abort(new DOMException('User cancelled generation', 'AbortError')),
+      15
+    )
+
+    await expect(
+      cancelAdapter.generateText(dummyApiKey, {
+        modelId: 'llama-3.1-8b-instant',
+        messages: [{ role: 'user', content: 'Cancel gen' }],
+        abortSignal: userGenCtrl.signal
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ProviderAdapterError &&
+        err.error.code === 'OPERATION_ABORTED' &&
+        err.error.retryable === false
+    )
+
+    // 3. Streaming timeout after partial delta: preserves partial chunk, yields TIMEOUT error, no finish chunk
+    const encoder = new TextEncoder()
+    const partialDeltaChunk = `data: ${JSON.stringify({
+      id: 'chatcmpl-stream-timeout',
+      object: 'chat.completion.chunk',
+      created: 1730000000,
+      model: 'llama-3.1-8b-instant',
+      choices: [
+        { index: 0, delta: { role: 'assistant', content: 'Partial ' }, finish_reason: null }
+      ]
+    })}\n\n`
+
+    const streamTimeoutFetch = vi
+      .fn()
+      .mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(partialDeltaChunk))
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                const err = new Error('The operation was aborted')
+                err.name = 'AbortError'
+                controller.error(err)
+              },
+              { once: true }
+            )
+          }
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' }
+        })
+      })
+
+    const timedStreamAdapter = new GroqAdapter({
+      fetchFn: streamTimeoutFetch,
+      generationTimeoutMs: 25
+    })
+    const timedStreamChunks: StreamTextChunk[] = []
+    for await (const chunk of timedStreamAdapter.streamText(dummyApiKey, {
+      modelId: 'llama-3.1-8b-instant',
+      messages: [{ role: 'user', content: 'Stream timeout' }]
+    })) {
+      timedStreamChunks.push(chunk)
+    }
+
+    expect(
+      timedStreamChunks.some((c) => c.type === 'text-delta' && c.textDelta === 'Partial ')
+    ).toBe(true)
+    expect(timedStreamChunks.some((c) => c.type === 'finish')).toBe(false)
+    const streamTimeoutErr = timedStreamChunks.find((c) => c.type === 'error')
+    expect(streamTimeoutErr).toMatchObject({
+      type: 'error',
+      error: { code: 'TIMEOUT', retryable: true }
+    })
+
+    // 4. Streaming mid-flight user cancellation after partial delta: yields OPERATION_ABORTED, preserves partial delta
+    const userStreamCtrl = new AbortController()
+    const streamCancelFetch = vi
+      .fn()
+      .mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(partialDeltaChunk))
+            init?.signal?.addEventListener(
+              'abort',
+              () => {
+                const err = new Error('The operation was aborted')
+                err.name = 'AbortError'
+                controller.error(err)
+              },
+              { once: true }
+            )
+          }
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' }
+        })
+      })
+
+    const cancelStreamAdapter = new GroqAdapter({
+      fetchFn: streamCancelFetch,
+      generationTimeoutMs: 5000
+    })
+    const cancelStreamChunks: StreamTextChunk[] = []
+    setTimeout(() => userStreamCtrl.abort(new DOMException('Stopped by user', 'AbortError')), 15)
+    for await (const chunk of cancelStreamAdapter.streamText(dummyApiKey, {
+      modelId: 'llama-3.1-8b-instant',
+      messages: [{ role: 'user', content: 'Cancel stream' }],
+      abortSignal: userStreamCtrl.signal
+    })) {
+      cancelStreamChunks.push(chunk)
+    }
+
+    expect(
+      cancelStreamChunks.some((c) => c.type === 'text-delta' && c.textDelta === 'Partial ')
+    ).toBe(true)
+    expect(cancelStreamChunks.some((c) => c.type === 'finish')).toBe(false)
+    const streamCancelErr = cancelStreamChunks.find((c) => c.type === 'error')
+    expect(streamCancelErr).toMatchObject({
+      type: 'error',
+      error: { code: 'OPERATION_ABORTED', retryable: false }
+    })
+
+    // 5. Unrelated provider 500 failure retains SERVER_ERROR classification and redacts secret
+    const errFetch = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            message: `Upstream crash with Bearer ${dummyApiKey}`,
+            type: 'internal_error'
+          }
+        }),
+        { status: 500, headers: { 'content-type': 'application/json' } }
+      )
+    )
+    const serverErrAdapter = new GroqAdapter({ fetchFn: errFetch })
+    try {
+      await serverErrAdapter.generateText(dummyApiKey, {
+        modelId: 'llama-3.1-8b-instant',
+        messages: [{ role: 'user', content: 'Provider failure' }]
+      })
+      expect.unreachable('Expected ProviderAdapterError on HTTP 500')
+    } catch (err) {
+      expect(err).toBeInstanceOf(ProviderAdapterError)
+      const adapterErr = err as ProviderAdapterError
+      expect(adapterErr.error.code).toBe('SERVER_ERROR')
+      expect(adapterErr.error.retryable).toBe(true)
+      expect(adapterErr.error.message).not.toContain(dummyApiKey)
+      expect(adapterErr.error.details ?? '').not.toContain(dummyApiKey)
+    }
+  })
+
+  it('12. cleans up all timeout timers and caller AbortSignal listeners after completion, cancellation, and timeout', async () => {
+    const clearSpy = vi.spyOn(globalThis, 'clearTimeout')
+
+    // Normal completion removes caller listener and clears timer
+    const ctrl1 = new AbortController()
+    const addSpy1 = vi.spyOn(ctrl1.signal, 'addEventListener')
+    const removeSpy1 = vi.spyOn(ctrl1.signal, 'removeEventListener')
+    const okAdapter = new GroqAdapter({
+      fetchFn: vi.fn().mockResolvedValueOnce(makeChatCompletionResponse('Clean completion')),
+      generationTimeoutMs: 5000
+    })
+
+    await okAdapter.generateText(dummyApiKey, {
+      modelId: 'llama-3.1-8b-instant',
+      messages: [{ role: 'user', content: 'Complete cleanly' }],
+      abortSignal: ctrl1.signal
+    })
+    expect(addSpy1).toHaveBeenCalledTimes(1)
+    expect(removeSpy1).toHaveBeenCalledTimes(1)
+    expect(clearSpy).toHaveBeenCalled()
+
+    // Normal streaming completion removes caller listener and clears timer
+    clearSpy.mockClear()
+    const ctrl2 = new AbortController()
+    const addSpy2 = vi.spyOn(ctrl2.signal, 'addEventListener')
+    const removeSpy2 = vi.spyOn(ctrl2.signal, 'removeEventListener')
+    const okStreamAdapter = new GroqAdapter({
+      fetchFn: vi.fn().mockResolvedValueOnce(makeStreamResponse(['Done'])),
+      generationTimeoutMs: 5000
+    })
+    for await (const _chunk of okStreamAdapter.streamText(dummyApiKey, {
+      modelId: 'llama-3.1-8b-instant',
+      messages: [{ role: 'user', content: 'Stream complete' }],
+      abortSignal: ctrl2.signal
+    })) {
+      void _chunk
+    }
+    expect(addSpy2).toHaveBeenCalledTimes(1)
+    expect(removeSpy2).toHaveBeenCalledTimes(1)
+    expect(clearSpy).toHaveBeenCalled()
+
+    // Internal timeout removes caller listener cleanly
+    const ctrl3 = new AbortController()
+    const addSpy3 = vi.spyOn(ctrl3.signal, 'addEventListener')
+    const removeSpy3 = vi.spyOn(ctrl3.signal, 'removeEventListener')
+    const timeoutFetch = vi
+      .fn()
+      .mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })),
+            { once: true }
+          )
+        })
+      })
+    const timedAdapter = new GroqAdapter({ fetchFn: timeoutFetch, generationTimeoutMs: 20 })
+    await expect(
+      timedAdapter.generateText(dummyApiKey, {
+        modelId: 'llama-3.1-8b-instant',
+        messages: [{ role: 'user', content: 'Timeout listener cleanup' }],
+        abortSignal: ctrl3.signal
+      })
+    ).rejects.toThrow(ProviderAdapterError)
+    expect(addSpy3).toHaveBeenCalledTimes(1)
+    expect(removeSpy3.mock.calls.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('13. rejects malformed Groq discovery and completion payloads without false success or key compromise', async () => {
+    // 1. Non-JSON GET /models payload
+    const badJsonModelsAdapter = new GroqAdapter({
+      fetchFn: vi.fn().mockResolvedValueOnce(
+        new Response('{not-valid-json', {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      )
+    })
+    const badJsonRes = await badJsonModelsAdapter.testConnection(dummyApiKey)
+    expect(badJsonRes.success).toBe(false)
+    expect(badJsonRes.error?.code).toBe('INVALID_REQUEST')
+
+    // 2. Valid JSON object missing `data` array on GET /models
+    const missingDataModelsAdapter = new GroqAdapter({
+      fetchFn: vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ unexpected: 'shape' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      )
+    })
+    const missingDataRes = await missingDataModelsAdapter.testConnection(dummyApiKey)
+    expect(missingDataRes.success).toBe(false)
+    expect(missingDataRes.error?.code).toBe('INVALID_REQUEST')
+
+    // 3. HTTP 200 malformed JSON from /chat/completions
+    const badGenJsonAdapter = new GroqAdapter({
+      fetchFn: vi.fn().mockResolvedValueOnce(
+        new Response(`{corrupt response with ${dummyApiKey}`, {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      )
+    })
+    try {
+      await badGenJsonAdapter.generateText(dummyApiKey, {
+        modelId: 'llama-3.1-8b-instant',
+        messages: [{ role: 'user', content: 'Malformed completion' }]
+      })
+      expect.unreachable('Expected ProviderAdapterError on malformed JSON')
+    } catch (err) {
+      expect(err).toBeInstanceOf(ProviderAdapterError)
+      const adapterErr = err as ProviderAdapterError
+      expect(adapterErr.error.code).toBe('SERVER_ERROR')
+      expect(adapterErr.error.retryable).toBe(true)
+      expect(adapterErr.error.message).not.toContain(dummyApiKey)
+      expect(adapterErr.error.details ?? '').not.toContain(dummyApiKey)
+    }
+  })
 })

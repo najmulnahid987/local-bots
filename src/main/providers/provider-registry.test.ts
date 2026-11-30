@@ -29,14 +29,16 @@ describe('Provider and Model Registry (Phase 3 Step 3.3)', () => {
     expect(providerIds).toContain('anthropic')
     expect(providerIds).toContain('google')
     expect(providerIds).toContain('groq')
+    expect(providerIds).toContain('xai')
     expect(providerIds).toContain('openrouter')
     expect(providerIds).toContain('perplexity')
-    expect(providers.length).toBe(6)
+    expect(providers.length).toBe(7)
     expect(SUPPORTED_PROVIDER_IDS).toEqual([
       'openai',
       'anthropic',
       'google',
       'groq',
+      'xai',
       'openrouter',
       'perplexity'
     ])
@@ -83,7 +85,7 @@ describe('Provider and Model Registry (Phase 3 Step 3.3)', () => {
   it('4. safely handles lookup of unknown or unsupported provider IDs', () => {
     expect(providerRegistry.getProvider('unsupported_vendor')).toBeNull()
     expect(providerRegistry.getProvider('cohere')).toBeNull()
-    expect(providerRegistry.getProvider('xai')).toBeNull()
+    expect(providerRegistry.getProvider('xai')).not.toBeNull()
     expect(providerRegistry.getProvider('')).toBeNull()
     expect(providerRegistry.getProvider(null as unknown as string)).toBeNull()
 

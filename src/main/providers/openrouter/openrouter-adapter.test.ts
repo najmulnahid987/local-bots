@@ -442,4 +442,90 @@ describe('OpenRouterAdapter & Metadata Safety (Phase 13 Step 13.3)', () => {
       expect(entry.sanitizedMessage).not.toContain(dummyApiKey)
     }
   })
+
+  it('9. classifies OpenRouter network errors (NETWORK_ERROR) and fetch timeouts (TIMEOUT) cleanly with cleanup', async () => {
+    // 1. Network failure on testConnection & generateText
+    const netFetch = vi.fn().mockRejectedValue(
+      Object.assign(new TypeError(`fetch failed for Bearer ${dummyApiKey}`), {
+        cause: { code: 'ENOTFOUND', message: 'getaddrinfo ENOTFOUND openrouter.ai' }
+      })
+    )
+    const netAdapter = new OpenRouterAdapter({ fetchFn: netFetch })
+
+    const connNetRes = await netAdapter.testConnection(dummyApiKey)
+    expect(connNetRes.success).toBe(false)
+    expect(connNetRes.error?.code).toBe('NETWORK_ERROR')
+    expect(connNetRes.error?.retryable).toBe(true)
+    expect(connNetRes.error?.message).not.toContain(dummyApiKey)
+
+    try {
+      await netAdapter.generateText(dummyApiKey, {
+        modelId: 'openai/gpt-4o',
+        messages: [{ role: 'user', content: 'Network error check' }]
+      })
+      expect.unreachable('Expected NETWORK_ERROR from generateText')
+    } catch (err) {
+      expect(err).toBeInstanceOf(ProviderAdapterError)
+      const adapterErr = err as ProviderAdapterError
+      expect(adapterErr.error.code).toBe('NETWORK_ERROR')
+      expect(adapterErr.error.retryable).toBe(true)
+      expect(adapterErr.error.message).not.toContain(dummyApiKey)
+    }
+
+    // 2. Fetch timeout on testConnection, generateText, and streamText with listener cleanup
+    const ctrl = new AbortController()
+    const removeSpy = vi.spyOn(ctrl.signal, 'removeEventListener')
+    const timeoutFetch = vi
+      .fn()
+      .mockImplementation(async (_url: RequestInfo | URL, init?: RequestInit) => {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              const err = new Error('The operation was aborted')
+              err.name = 'AbortError'
+              reject(err)
+            },
+            { once: true }
+          )
+        })
+      })
+    const timedAdapter = new OpenRouterAdapter({
+      fetchFn: timeoutFetch,
+      connectionTestTimeoutMs: 25,
+      discoveryTimeoutMs: 25,
+      generationTimeoutMs: 25
+    })
+
+    const connTimeoutRes = await timedAdapter.testConnection(dummyApiKey, undefined, ctrl.signal)
+    expect(connTimeoutRes.success).toBe(false)
+    expect(connTimeoutRes.error?.code).toBe('TIMEOUT')
+    expect(connTimeoutRes.error?.retryable).toBe(true)
+    expect(removeSpy).toHaveBeenCalled()
+
+    await expect(
+      timedAdapter.generateText(dummyApiKey, {
+        modelId: 'openai/gpt-4o',
+        messages: [{ role: 'user', content: 'Timeout gen' }]
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ProviderAdapterError &&
+        err.error.code === 'TIMEOUT' &&
+        err.error.retryable === true
+    )
+
+    const timedStreamChunks: StreamTextChunk[] = []
+    for await (const chunk of timedAdapter.streamText(dummyApiKey, {
+      modelId: 'openai/gpt-4o',
+      messages: [{ role: 'user', content: 'Timeout stream' }]
+    })) {
+      timedStreamChunks.push(chunk)
+    }
+    expect(timedStreamChunks.some((c) => c.type === 'finish')).toBe(false)
+    expect(timedStreamChunks.find((c) => c.type === 'error')).toMatchObject({
+      type: 'error',
+      error: { code: 'TIMEOUT', retryable: true }
+    })
+  }, 15_000)
 })

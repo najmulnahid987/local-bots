@@ -29,6 +29,7 @@ import { GoogleAdapter } from '../google'
 import { GroqAdapter } from '../groq'
 import { OpenRouterAdapter } from '../openrouter'
 import { PerplexityAdapter } from '../perplexity'
+import { XaiAdapter } from '../xai'
 import {
   CURRENT_APPLICATION_CAPABILITIES,
   computeEffectiveCapabilities,
@@ -71,6 +72,7 @@ export class ProviderManagerService {
       anthropic: options.adapters?.anthropic ?? new AnthropicAdapter(),
       google: options.adapters?.google ?? new GoogleAdapter(),
       groq: options.adapters?.groq ?? new GroqAdapter(),
+      xai: options.adapters?.xai ?? new XaiAdapter(),
       openrouter: options.adapters?.openrouter ?? new OpenRouterAdapter(),
       perplexity: options.adapters?.perplexity ?? new PerplexityAdapter()
     }

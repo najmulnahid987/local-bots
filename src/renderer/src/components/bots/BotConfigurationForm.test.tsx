@@ -252,7 +252,7 @@ describe('Renderer: BotConfigurationForm (Phase 6 Step 6.5)', () => {
     expect(modelSelect.value).toBe('claude-sonnet-5-5')
   })
 
-  it('7. allows toggling all six approved tool permissions independently', () => {
+  it('7. renders only the three minimalist core tools and allows toggling them independently', () => {
     render(
       <BotConfigurationForm
         initialValues={{ enabledTools: ['search_knowledge_base'] }}
@@ -262,6 +262,10 @@ describe('Renderer: BotConfigurationForm (Phase 6 Step 6.5)', () => {
         connections={mockConnections}
       />
     )
+
+    expect(screen.queryByTestId('tool-checkbox-list_knowledge_base_documents')).toBeNull()
+    expect(screen.queryByTestId('tool-checkbox-search_project_files')).toBeNull()
+    expect(screen.queryByTestId('tool-checkbox-read_project_file')).toBeNull()
 
     const searchKbCard = screen.getByTestId('tool-checkbox-search_knowledge_base')
     const reportCard = screen.getByTestId('tool-checkbox-prepare_report')

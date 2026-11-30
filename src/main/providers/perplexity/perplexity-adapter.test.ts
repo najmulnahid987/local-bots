@@ -427,4 +427,77 @@ describe('PerplexityAdapter — Agent API Integration & Security', () => {
     expect(fetchSpy).not.toHaveBeenCalled()
     expect(discovered.length).toBe(models.length)
   })
+
+  it('8. classifies Perplexity network failures (NETWORK_ERROR) and malformed HTTP 200 payloads (SERVER_ERROR) without key leaks', async () => {
+    const rawKey = 'pplx-network_malformed_secret_key_1234567890abcdef'
+
+    // 1. Network failure on testConnection & generateText
+    const netFetch = vi.fn().mockRejectedValue(
+      Object.assign(new TypeError(`fetch failed for Bearer ${rawKey}`), {
+        cause: { code: 'ECONNRESET', message: 'socket hang up' }
+      })
+    ) as unknown as typeof fetch
+    const netAdapter = new PerplexityAdapter({ fetch: netFetch })
+
+    const connNetRes = await netAdapter.testConnection(rawKey, 'perplexity/sonar')
+    expect(connNetRes.success).toBe(false)
+    expect(connNetRes.error?.code).toBe('NETWORK_ERROR')
+    expect(connNetRes.error?.retryable).toBe(true)
+    expect(connNetRes.error?.message).not.toContain(rawKey)
+    expect(connNetRes.error?.details ?? '').not.toContain(rawKey)
+
+    await expect(
+      netAdapter.generateText(rawKey, {
+        modelId: 'perplexity/sonar',
+        messages: [{ role: 'user', content: 'Network failure check' }]
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof Error &&
+        'error' in err &&
+        (err as { error: { code: string; retryable: boolean; message: string } }).error.code ===
+          'NETWORK_ERROR' &&
+        (err as { error: { retryable: boolean } }).error.retryable === true &&
+        !(err as { error: { message: string } }).error.message.includes(rawKey)
+    )
+
+    // 2. Malformed HTTP 200 JSON payload from /v1/agent
+    const malformedJsonAdapter = new PerplexityAdapter({
+      fetch: vi.fn().mockResolvedValueOnce(
+        new Response(`{not-valid-json ${rawKey}`, {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      ) as unknown as typeof fetch
+    })
+    await expect(
+      malformedJsonAdapter.generateText(rawKey, {
+        modelId: 'perplexity/sonar',
+        messages: [{ role: 'user', content: 'Malformed JSON' }]
+      })
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof Error &&
+        'error' in err &&
+        (err as { error: { code: string; retryable: boolean; message: string; details?: string } })
+          .error.code === 'SERVER_ERROR' &&
+        (err as { error: { retryable: boolean } }).error.retryable === true &&
+        !(err as { error: { message: string } }).error.message.includes(rawKey) &&
+        !((err as { error: { details?: string } }).error.details ?? '').includes(rawKey)
+    )
+
+    // 3. Schema-invalid HTTP 200 response payload from /v1/agent
+    const invalidShapeAdapter = new PerplexityAdapter({
+      fetch: vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ id: 'resp_invalid', unexpected: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      ) as unknown as typeof fetch
+    })
+    const testMalformedRes = await invalidShapeAdapter.testConnection(rawKey, 'perplexity/sonar')
+    expect(testMalformedRes.success).toBe(false)
+    expect(testMalformedRes.error?.code).toBe('SERVER_ERROR')
+    expect(testMalformedRes.error?.retryable).toBe(true)
+  })
 })

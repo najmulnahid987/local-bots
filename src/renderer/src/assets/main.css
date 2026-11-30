@@ -2546,18 +2546,39 @@ mark.search-snippet-highlight,
   font-weight: 500;
 }
 
-.bot-tools-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 10px;
+.bot-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bot-section-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bot-option-body {
+  min-width: 0;
+}
+
+.bot-tools-section {
+  margin-top: 16px;
+}
+
+.bot-tools-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   margin-top: 8px;
 }
 
 .bot-tool-checkbox-card {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 9px;
+  padding: 8px 11px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background-color: #ffffff;
@@ -2575,56 +2596,52 @@ mark.search-snippet-highlight,
 
 .bot-tool-checkbox-card.selected {
   border-color: #3b82f6;
-  background-color: #eff6ff;
+  background-color: #f0f7ff;
 }
 
 .tool-card-title {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--color-text-primary);
+  line-height: 1.3;
 }
 
 .tool-card-desc {
   font-size: 11px;
   color: var(--color-text-secondary);
   line-height: 1.35;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .bot-policy-section {
-  margin-top: 18px;
-  padding: 12px 14px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background-color: #f8fafc;
+  margin-top: 16px;
 }
 
-.policy-kb-context {
-  margin-top: 6px;
-  margin-bottom: 10px;
-  padding: 6px 10px;
-  border-radius: var(--radius-sm);
-  background-color: #ffffff;
-  border: 1px solid var(--color-border);
-  font-size: 11.5px;
-  color: var(--color-text-secondary);
-  display: flex;
+.policy-kb-pill {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background-color: #f1f5f9;
+  border: 1px solid var(--color-border);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-text-secondary);
 }
 
 .bot-policy-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   margin-top: 8px;
 }
 
 .bot-policy-card {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 9px;
+  padding: 8px 11px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background-color: #ffffff;
@@ -2642,7 +2659,7 @@ mark.search-snippet-highlight,
 
 .bot-policy-card.selected {
   border-color: #3b82f6;
-  background-color: #eff6ff;
+  background-color: #f0f7ff;
 }
 
 .policy-card-header {

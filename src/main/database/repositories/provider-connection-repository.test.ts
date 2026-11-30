@@ -102,14 +102,13 @@ describe('ProviderConnectionRepository (Phase 3 Step 3.2)', () => {
       })
     ).toThrow(ValidationError)
 
-    // xAI remains deferred at application level
-    expect(() =>
-      repo.create({
-        providerId: 'xai' as unknown as ProviderId,
-        label: 'xAI',
-        credentialRef: credRef
-      })
-    ).toThrow(ValidationError)
+    // xAI is enabled as a first-class provider
+    const xaiConn = repo.create({
+      providerId: 'xai',
+      label: 'xAI Grok',
+      credentialRef: credRef
+    })
+    expect(xaiConn.providerId).toBe('xai')
   })
 
   it('5. rejects creation with malformed credential references', () => {

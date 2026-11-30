@@ -36,6 +36,10 @@ const SECRET_PATTERNS: readonly SecretPattern[] = [
     regex: /\bpplx-[a-zA-Z0-9_-]{20,}\b/
   },
   {
+    name: 'xAI API Key',
+    regex: /\bxai-[a-zA-Z0-9_-]{20,}\b/
+  },
+  {
     name: 'Cryptographic Private Key',
     regex: /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/
   },

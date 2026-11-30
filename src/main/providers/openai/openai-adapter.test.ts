@@ -764,4 +764,47 @@ describe('OpenAIAdapter (Phase 3 Step 3.4)', () => {
     expect(sanitized.code).toBe('SERVER_ERROR')
     expect(sanitized.retryable).toBe(true)
   })
+
+  // 31. Explicit HTTP 403 permission failure maps to PERMISSION_DENIED with redacted secrets
+  it('31. maps explicit HTTP 403 permission failures to PERMISSION_DENIED across testConnection and generateText', async () => {
+    const sensitiveKey = 'sk-proj-forbidden_test_key_abcdefghijklmnopqrstuvwxyz1234'
+    const fetch403 = vi.fn().mockImplementation(async () => {
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: `Project access forbidden for Bearer ${sensitiveKey}`,
+            type: 'permission_error',
+            code: 'forbidden'
+          }
+        }),
+        { status: 403, headers: { 'content-type': 'application/json' } }
+      )
+    }) as unknown as typeof fetch
+
+    const adapter = new OpenAIAdapter({ customFetch: fetch403 })
+
+    const connRes = await adapter.testConnection(sensitiveKey, 'gpt-6-luna')
+    expect(connRes.success).toBe(false)
+    expect(connRes.error?.code).toBe('PERMISSION_DENIED')
+    expect(connRes.error?.statusCode).toBe(403)
+    expect(connRes.error?.retryable).toBe(false)
+    expect(connRes.error?.message).not.toContain(sensitiveKey)
+    expect(connRes.error?.details ?? '').not.toContain(sensitiveKey)
+
+    try {
+      await adapter.generateText(sensitiveKey, {
+        modelId: 'gpt-6-luna',
+        messages: [{ role: 'user', content: 'Permission check' }]
+      })
+      expect.unreachable('Expected ProviderAdapterError for HTTP 403')
+    } catch (err) {
+      expect(err).toBeInstanceOf(ProviderAdapterError)
+      const adapterErr = err as ProviderAdapterError
+      expect(adapterErr.error.code).toBe('PERMISSION_DENIED')
+      expect(adapterErr.error.statusCode).toBe(403)
+      expect(adapterErr.error.retryable).toBe(false)
+      expect(adapterErr.error.message).not.toContain(sensitiveKey)
+      expect(adapterErr.error.details ?? '').not.toContain(sensitiveKey)
+    }
+  })
 })

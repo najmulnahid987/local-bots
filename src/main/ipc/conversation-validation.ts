@@ -31,7 +31,7 @@ export function sanitizeConversationErrorMessage(message: string): string {
     .replace(/[a-zA-Z]:\\[^;*?"<>|\r\n\s]+/g, '[REDACTED_PATH]')
     .replace(/(?:\/|\.\.\/)[a-zA-Z0-9_./-]+/g, '[REDACTED_PATH]')
     .replace(
-      /(sk-or-v1-|sk-or-|sk-proj-|sk-ant-|AIzaSy|gsk_|pplx-|sk-)[a-zA-Z0-9_\-+/=]{10,}/gi,
+      /(xai-|sk-or-v1-|sk-or-|sk-proj-|sk-ant-|AIzaSy|gsk_|pplx-|sk-)[a-zA-Z0-9_\-+/=]{10,}/gi,
       '[REDACTED_KEY]'
     )
     .replace(/Bearer\s+[a-zA-Z0-9_\-.~+/=]{10,}/gi, 'Bearer [REDACTED_TOKEN]')

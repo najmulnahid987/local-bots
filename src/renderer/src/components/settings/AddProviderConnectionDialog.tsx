@@ -204,6 +204,8 @@ export function AddProviderConnectionDialog({
                 This model will be used to verify your credentials upon connection.
                 {selectedProviderId === 'perplexity' &&
                   ' Perplexity verification executes a minimal Agent API request (with native tools disabled) and may incur a small usage charge.'}
+                {selectedProviderId === 'xai' &&
+                  ' xAI verification queries GET /v1/language-models (zero generation tokens). xAI API billing is separate from Grok/X consumer subscriptions.'}
               </span>
             </div>
 
@@ -241,7 +243,9 @@ export function AddProviderConnectionDialog({
                       ? 'Enter OpenRouter API key (sk-or-v1-...)'
                       : selectedProviderId === 'perplexity'
                         ? 'Enter Perplexity API key (pplx-...)'
-                        : 'Enter secret API key'
+                        : selectedProviderId === 'xai'
+                          ? 'Enter xAI API key (xai-...)'
+                          : 'Enter secret API key'
                 }
                 value={apiKey}
                 disabled={isSubmitting}

@@ -32,6 +32,7 @@ function getProviderDisplayName(providerId: string, catalog: ProviderCatalogDto 
   if (providerId === 'anthropic') return 'Anthropic'
   if (providerId === 'google') return 'Google Gemini'
   if (providerId === 'groq') return 'Groq'
+  if (providerId === 'xai') return 'xAI'
   if (providerId === 'openrouter') return 'OpenRouter'
   if (providerId === 'perplexity') return 'Perplexity'
   return providerId

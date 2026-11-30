@@ -1024,4 +1024,95 @@ describe('Renderer: Provider Management Settings UI (Phase 3 Step 3.8)', () => {
     )
     expect((screen.getByTestId('api-key-input') as HTMLInputElement).value).toBe('')
   })
+
+  // 31. xAI (Grok) provider connection rendering, xai- key hint, consumer billing separation disclosure, and zero key leaks
+  it('31. renders xAI connections, discloses API vs consumer subscription billing, and handles xai- setup cleanly', async () => {
+    const xaiCatalog: ProviderCatalogDto = {
+      providers: [
+        {
+          id: 'xai',
+          displayName: 'xAI',
+          description: 'Grok models via xAI Responses API',
+          docUrl: 'https://docs.x.ai/developers/rest-api-reference/inference/models',
+          isSupported: true,
+          defaultModelId: 'grok-4'
+        }
+      ],
+      models: [
+        {
+          id: 'grok-4',
+          providerId: 'xai',
+          displayName: 'Grok 4',
+          description: 'Flagship xAI Grok 4 reasoning model',
+          availability: 'stable',
+          contextWindow: { inputTokens: 256000, outputTokens: 64000 },
+          capabilities: {
+            streaming: true,
+            tools: false,
+            imageInput: false,
+            structuredOutput: false
+          },
+          docUrl: 'https://docs.x.ai/developers/rest-api-reference/inference/models'
+        }
+      ]
+    }
+
+    const xaiConn: ProviderConnectionSummary = {
+      id: 'conn_xai_1',
+      providerId: 'xai',
+      label: 'xAI Production Workspace',
+      status: 'active',
+      hasCredential: true,
+      createdAt: 1730000000000,
+      updatedAt: 1730000000000,
+      availableModels: ['grok-4', 'grok-4-1-fast-reasoning']
+    }
+
+    mockProviderApi.getCatalog.mockResolvedValueOnce(xaiCatalog)
+    mockProviderApi.listConnections.mockResolvedValueOnce([xaiConn])
+
+    const { container } = render(<ProviderConnectionsSection />)
+    await waitFor(() => {
+      expect(screen.getByText('xAI Production Workspace')).toBeTruthy()
+    })
+
+    expect(screen.getByText('2 Models')).toBeTruthy()
+    expect(screen.getByText(/consumer Grok or X subscription does/i)).toBeTruthy()
+    expect(container.innerHTML).not.toContain('xai-')
+
+    mockProviderApi.createConnection.mockResolvedValueOnce(xaiConn)
+    const onSuccess = vi.fn()
+    render(
+      <AddProviderConnectionDialog
+        isOpen={true}
+        catalog={xaiCatalog}
+        onClose={vi.fn()}
+        onSuccess={onSuccess}
+      />
+    )
+
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'xai' } })
+    expect((screen.getByTestId('api-key-input') as HTMLInputElement).placeholder).toContain('xai-')
+    expect(screen.getByText(/separate from Grok\/X consumer subscriptions/i)).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText('Connection Label'), {
+      target: { value: 'My xAI API Key' }
+    })
+    fireEvent.change(screen.getByTestId('api-key-input'), {
+      target: { value: 'xai-ui_test_secret_key_1234567890abcdefghij' }
+    })
+
+    await act(async () => {
+      fireEvent.submit(screen.getByTestId('add-connection-dialog').querySelector('form')!)
+    })
+
+    expect(mockProviderApi.createConnection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: 'xai',
+        label: 'My xAI API Key',
+        modelId: 'grok-4'
+      })
+    )
+    expect((screen.getByTestId('api-key-input') as HTMLInputElement).value).toBe('')
+  })
 })

@@ -6,6 +6,7 @@ export const SUPPORTED_PROVIDER_IDS = [
   'anthropic',
   'google',
   'groq',
+  'xai',
   'openrouter',
   'perplexity'
 ] as const

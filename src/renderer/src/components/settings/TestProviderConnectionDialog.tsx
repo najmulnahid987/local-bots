@@ -141,6 +141,8 @@ export function TestProviderConnectionDialog({
               <code>{selectedModelId || 'default'}</code>.
               {connection.providerId === 'perplexity' &&
                 ' Perplexity verification executes a minimal Agent API call with web tools disabled and may incur a small provider usage charge.'}
+              {connection.providerId === 'xai' &&
+                ' xAI verification queries GET /v1/language-models using zero text tokens. API credits are billed separately from Grok/X consumer subscriptions.'}
             </span>
           </div>
 

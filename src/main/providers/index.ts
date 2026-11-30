@@ -10,6 +10,7 @@ export * as google from './google'
 export * as groq from './groq'
 export * as openrouter from './openrouter'
 export * as perplexity from './perplexity'
+export * as xai from './xai'
 
 // Direct provider adapters and configuration
 export {
@@ -47,5 +48,7 @@ export {
   type PerplexityAdapterOptions,
   sanitizePerplexityError
 } from './perplexity'
+
+export { XaiAdapter, XAI_OFFICIAL_BASE_URL, type XaiAdapterOptions, sanitizeXaiError } from './xai'
 
 export * from './provider-manager'

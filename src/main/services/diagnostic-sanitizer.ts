@@ -50,6 +50,12 @@ const REDACTION_PATTERNS: readonly RedactionPattern[] = [
     regex: /\bpplx-[a-zA-Z0-9_-]{20,}\b/g,
     replacement: '[REDACTED_API_KEY]'
   },
+  // xAI API Key
+  {
+    name: 'xAI Key',
+    regex: /\bxai-[a-zA-Z0-9_-]{20,}\b/g,
+    replacement: '[REDACTED_API_KEY]'
+  },
   // AWS Access Key
   {
     name: 'AWS Access Key',

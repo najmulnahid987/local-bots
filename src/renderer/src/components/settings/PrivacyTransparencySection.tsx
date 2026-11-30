@@ -725,6 +725,22 @@ export function PrivacyTransparencySection(): ReactElement {
                 <code>https://generativelanguage.googleapis.com/v1beta</code> (via official SDK
                 adapter)
               </li>
+              <li>
+                <strong>Groq:</strong> <code>https://api.groq.com/openai/v1</code> (via official SDK
+                adapter)
+              </li>
+              <li>
+                <strong>OpenRouter:</strong> <code>https://openrouter.ai/api/v1</code> (via official
+                SDK adapter)
+              </li>
+              <li>
+                <strong>Perplexity:</strong> <code>https://api.perplexity.ai/v1/agent</code> (via
+                official SDK adapter)
+              </li>
+              <li>
+                <strong>xAI (Grok):</strong> <code>https://api.x.ai/v1</code> (via official SDK
+                Responses API adapter)
+              </li>
             </ul>
             <p
               style={{

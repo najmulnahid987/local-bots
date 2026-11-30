@@ -13,6 +13,7 @@ import { GoogleAdapter } from '../providers/google/google-adapter'
 import { GroqAdapter } from '../providers/groq/groq-adapter'
 import { OpenRouterAdapter } from '../providers/openrouter/openrouter-adapter'
 import { PerplexityAdapter } from '../providers/perplexity/perplexity-adapter'
+import { XaiAdapter } from '../providers/xai/xai-adapter'
 import { sanitizeErrorMessage } from '../providers/provider-manager/errors'
 import type { ProviderAdapter, ProviderId, ToolDefinition } from '../providers/types'
 import {
@@ -62,6 +63,7 @@ export interface AiSdkAgentModelStepExecutorDependencies {
   readonly groqAdapter?: GroqAdapter
   readonly openRouterAdapter?: OpenRouterAdapter
   readonly perplexityAdapter?: PerplexityAdapter
+  readonly xaiAdapter?: XaiAdapter
   readonly adapterResolver?: (providerId: ProviderId) => ProviderAdapter
 }
 
@@ -104,6 +106,7 @@ export class AiSdkAgentModelStepExecutor implements AgentModelStepExecutor {
       anthropic: deps.anthropicAdapter ?? new AnthropicAdapter(),
       google: deps.googleAdapter ?? new GoogleAdapter(),
       groq: deps.groqAdapter ?? new GroqAdapter(),
+      xai: deps.xaiAdapter ?? new XaiAdapter(),
       openrouter: deps.openRouterAdapter ?? new OpenRouterAdapter(),
       perplexity: deps.perplexityAdapter ?? new PerplexityAdapter()
     }

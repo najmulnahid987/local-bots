@@ -20,6 +20,7 @@ export const ENABLED_PROVIDERS = [
   'anthropic',
   'google',
   'groq',
+  'xai',
   'openrouter',
   'perplexity'
 ] as const

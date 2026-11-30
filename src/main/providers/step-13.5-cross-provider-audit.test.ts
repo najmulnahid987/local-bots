@@ -27,6 +27,7 @@ import { GoogleAdapter } from './google/google-adapter'
 import { GroqAdapter } from './groq/groq-adapter'
 import { OpenRouterAdapter } from './openrouter/openrouter-adapter'
 import { PerplexityAdapter } from './perplexity/perplexity-adapter'
+import { XaiAdapter } from './xai/xai-adapter'
 import { BotManagerService } from '../services/bot-manager'
 import { ActiveWorkspaceContext } from '../services/active-workspace-context'
 import { BotRagService } from '../services/bot-rag-service'
@@ -692,6 +693,7 @@ describe('Phase 13 — Step 13.5: Cross-Provider Optimization, Telemetry, Adapte
         anthropic: new AnthropicAdapter(),
         google: new GoogleAdapter(),
         groq: new GroqAdapter(),
+        xai: new XaiAdapter(),
         openrouter: new OpenRouterAdapter(),
         perplexity: new PerplexityAdapter()
       }
@@ -780,12 +782,13 @@ describe('Phase 13 — Step 13.5: Cross-Provider Optimization, Telemetry, Adapte
       providerRegistry.clearDiscoveredModels(connOpenAiA.id)
     }
 
-    // Confirm all 6 adapters are wired cleanly
+    // Confirm all 7 adapters are wired cleanly
     for (const pid of [
       'openai',
       'anthropic',
       'google',
       'groq',
+      'xai',
       'openrouter',
       'perplexity'
     ] as const) {

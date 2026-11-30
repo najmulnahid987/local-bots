@@ -947,4 +947,68 @@ describe('AnthropicAdapter (Phase 3 Step 3.5)', () => {
     expect(sanitized.code).toBe('SERVER_ERROR')
     expect(sanitized.retryable).toBe(true)
   })
+
+  // 39. Rejects malformed Anthropic metadata, discovery, and Messages API payloads cleanly
+  it('39. handles malformed testConnection, discovery, and Messages API payloads cleanly without false success', async () => {
+    // 1. testConnection receives valid JSON object missing string `id`
+    const missingIdAdapter = new AnthropicAdapter({
+      customFetch: vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ unexpected: 'shape' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      ) as unknown as typeof fetch
+    })
+    const missingIdRes = await missingIdAdapter.testConnection(dummyApiKey)
+    expect(missingIdRes.success).toBe(false)
+    expect(missingIdRes.error?.code).toBe('INVALID_REQUEST')
+    expect(missingIdRes.error?.retryable).toBe(false)
+
+    // 2. testConnection receives corrupt JSON on HTTP 200
+    const badJsonTestAdapter = new AnthropicAdapter({
+      customFetch: vi.fn().mockResolvedValueOnce(
+        new Response('{not-valid-json', {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      ) as unknown as typeof fetch
+    })
+    const badJsonTestRes = await badJsonTestAdapter.testConnection(dummyApiKey)
+    expect(badJsonTestRes.success).toBe(false)
+    expect(badJsonTestRes.error?.code).toBe('SERVER_ERROR')
+
+    // 3. generateText receives malformed Messages API JSON on HTTP 200
+    const badGenAdapter = new AnthropicAdapter({
+      customFetch: vi.fn().mockResolvedValueOnce(
+        new Response(`{corrupt payload with ${dummyApiKey}`, {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      ) as unknown as typeof fetch
+    })
+    try {
+      await badGenAdapter.generateText(dummyApiKey, {
+        modelId: 'claude-sonnet-5-5',
+        messages: [{ role: 'user', content: 'Malformed generation payload' }]
+      })
+      expect.unreachable('Expected ProviderAdapterError on malformed Messages JSON')
+    } catch (err) {
+      expect(err).toBeInstanceOf(ProviderAdapterError)
+      const adapterErr = err as ProviderAdapterError
+      expect(adapterErr.error.code).toBe('SERVER_ERROR')
+      expect(adapterErr.error.retryable).toBe(true)
+      expect(adapterErr.error.message).not.toContain(dummyApiKey)
+    }
+
+    // 4. discoverAvailableModels degrades safely to curated fallback on malformed /models payload
+    const fallbackModels = await new AnthropicAdapter({
+      customFetch: vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ data: 'not-an-array' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+      ) as unknown as typeof fetch
+    }).discoverAvailableModels(dummyApiKey)
+    expect(fallbackModels).toEqual(['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'])
+  })
 })

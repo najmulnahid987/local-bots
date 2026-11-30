@@ -6,6 +6,7 @@ import {
   computeEffectiveCapabilities
 } from './types'
 import { getPerplexityCuratedCatalogModels } from './perplexity/model-metadata'
+import { getXaiCuratedCatalogModels } from './xai/model-metadata'
 
 /**
  * Curated registry of first-wave AI model providers.
@@ -47,6 +48,15 @@ export const INITIAL_PROVIDERS: ReadonlyArray<ProviderDescriptor> = Object.freez
     docUrl: 'https://console.groq.com/docs/models',
     isSupported: true,
     defaultModelId: 'llama-3.3-70b-versatile'
+  }),
+  Object.freeze({
+    id: 'xai',
+    displayName: 'xAI',
+    description:
+      'Grok reasoning, coding, and general intelligence models served via xAI official Responses API.',
+    docUrl: 'https://docs.x.ai/developers/rest-api-reference/inference/models',
+    isSupported: true,
+    defaultModelId: 'grok-4'
   }),
   Object.freeze({
     id: 'openrouter',
@@ -598,5 +608,7 @@ export const INITIAL_MODELS: ReadonlyArray<ModelDescriptor> = Object.freeze([
     docUrl: 'https://openrouter.ai/openrouter/auto'
   }),
   // --- Perplexity Agent API Curated Models & Presets ---
-  ...getPerplexityCuratedCatalogModels()
+  ...getPerplexityCuratedCatalogModels(),
+  // --- xAI (Grok) Language Models ---
+  ...getXaiCuratedCatalogModels()
 ])

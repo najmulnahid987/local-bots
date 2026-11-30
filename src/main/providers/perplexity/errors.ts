@@ -343,6 +343,26 @@ export function sanitizePerplexityError(
     )
   }
 
+  if (
+    meta.names.some((n) =>
+      [
+        'AI_JSONParseError',
+        'AI_TypeValidationError',
+        'AI_InvalidResponseDataError',
+        'AI_InvalidStreamPartError',
+        'SyntaxError'
+      ].includes(n)
+    )
+  ) {
+    return createNormalizedError(
+      'SERVER_ERROR',
+      'Received a malformed or unexpected response from Perplexity. Please retry.',
+      true,
+      statusCode,
+      detailText
+    )
+  }
+
   if (statusCode !== undefined && statusCode >= 500) {
     return createNormalizedError(
       'SERVER_ERROR',

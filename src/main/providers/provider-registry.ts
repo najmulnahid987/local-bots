@@ -3,6 +3,7 @@ import * as path from 'node:path'
 import { INITIAL_MODELS, INITIAL_PROVIDERS } from './model-catalog'
 import { GROQ_CURATED_MODEL_PROFILES } from './groq/model-metadata'
 import { PERPLEXITY_CURATED_MODEL_PROFILES } from './perplexity/model-metadata'
+import { XAI_CURATED_MODEL_PROFILES } from './xai/model-metadata'
 import { validateModelCapabilities } from './capability-validator'
 import {
   type CapabilityValidationResult,
@@ -235,11 +236,14 @@ export class ProviderRegistry {
       const curatedGroq = providerId === 'groq' ? GROQ_CURATED_MODEL_PROFILES[cleanId] : undefined
       const curatedPerplexity =
         providerId === 'perplexity' ? PERPLEXITY_CURATED_MODEL_PROFILES[cleanId] : undefined
+      const curatedXai = providerId === 'xai' ? XAI_CURATED_MODEL_PROFILES[cleanId] : undefined
       let providerCapabilities: ProviderNativeCapabilities
       if (curatedGroq) {
         providerCapabilities = { ...curatedGroq.providerCapabilities }
       } else if (curatedPerplexity) {
         providerCapabilities = { ...curatedPerplexity.providerCapabilities }
+      } else if (curatedXai) {
+        providerCapabilities = { ...curatedXai.providerCapabilities }
       } else if (providerId === 'openrouter') {
         const params = Array.isArray(raw.supportedParameters) ? raw.supportedParameters : []
         const inputs = Array.isArray(raw.inputModalities) ? raw.inputModalities : []
@@ -250,6 +254,13 @@ export class ProviderRegistry {
           structuredOutput:
             params.includes('structured_outputs') || params.includes('response_format'),
           reasoning: params.includes('reasoning') || params.includes('include_reasoning')
+        }
+      } else if (providerId === 'xai') {
+        const inputs = Array.isArray(raw.inputModalities) ? raw.inputModalities : []
+        providerCapabilities = {
+          ...CONSERVATIVE_PROVIDER_CAPABILITIES,
+          imageInput: inputs.includes('image'),
+          ...(raw.providerCapabilities?.reasoning ? { reasoning: true } : {})
         }
       } else if (
         raw.providerCapabilities &&

@@ -249,8 +249,8 @@ export function sanitizeAnthropicError(err: unknown, statusCodeOverride?: number
     }
   }
 
-  // 5. Map HTTP status codes
-  if (statusCode !== undefined) {
+  // 5. Map HTTP error status codes (skip 2xx/3xx so HTTP 200 parse/empty/validation errors reach Step 6)
+  if (statusCode !== undefined && statusCode >= 400) {
     switch (statusCode) {
       case 401:
         code = 'AUTHENTICATION_FAILED'
@@ -358,7 +358,8 @@ export function sanitizeAnthropicError(err: unknown, statusCodeOverride?: number
         n === 'AI_TypeValidationError' ||
         n === 'AI_JSONParseError' ||
         n === 'AI_InvalidResponseDataError' ||
-        n === 'AI_InvalidStreamPartError'
+        n === 'AI_InvalidStreamPartError' ||
+        n === 'SyntaxError'
     )
   ) {
     code = 'SERVER_ERROR'
