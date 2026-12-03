@@ -198,71 +198,109 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
   // 1. Nested Workspace Routing & Overview Redirection
   // ---------------------------------------------------------------------------
   describe('1. Nested Workspace Routing & Redirection', () => {
-    it('redirects /knowledge-bases/:kbId to /knowledge-bases/:kbId/overview', async () => {
+    it('redirects /knowledge-bases/:kbId to /knowledge-bases/:kbId/canvas', async () => {
       window.location.hash = `#/knowledge-bases/${activeKb1.id}`
       render(<App />)
 
       await waitFor(() => {
-        expect(screen.getByTestId('workspace-overview-tab')).toBeTruthy()
+        expect(screen.getByTestId('workspace-canvas-tab')).toBeTruthy()
       })
 
-      expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/overview`)
-      expect(screen.getByRole('heading', { level: 1, name: 'Research Workspace' })).toBeTruthy()
-      expect(screen.getByTestId('workspace-description').textContent).toBe(
-        'Core research documents and AI notes'
-      )
+      expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/canvas`)
+      expect(screen.queryByTestId('workspace-title')).toBeNull()
+      expect(screen.queryByTestId('workspace-description')).toBeNull()
+      expect(screen.getByTestId('canvas-kb-title').textContent).toBe('Research Workspace')
     })
 
-    it('renders all five nested workspace tab shells with correct active state', async () => {
-      window.location.hash = `#/knowledge-bases/${activeKb1.id}/overview`
+    it('removes workspace tab bar and navigates to Overview, Activity, and Settings via sidebar Recents menu', async () => {
+      window.location.hash = `#/knowledge-bases/${activeKb1.id}/canvas`
       render(<App />)
 
       await waitFor(() => {
+        expect(screen.getByTestId('workspace-canvas-tab')).toBeTruthy()
+      })
+
+      // Workspace horizontal tab bar is removed
+      expect(screen.queryByTestId('tab-overview')).toBeNull()
+      expect(screen.queryByTestId('tab-activity')).toBeNull()
+      expect(screen.queryByTestId('tab-settings')).toBeNull()
+      expect(screen.queryByTestId('tab-canvas')).toBeNull()
+
+      // Open ... menu for KB 1 in Sidebar Recents
+      const menuBtn = screen.getByTestId(`sidebar-recent-menu-btn-${activeKb1.id}`)
+      fireEvent.mouseDown(menuBtn)
+      fireEvent.click(menuBtn)
+      const menu = screen.getByTestId(`sidebar-recent-menu-${activeKb1.id}`)
+      expect(menu).toBeTruthy()
+      expect(menu.parentElement).toBe(document.body)
+
+      // 1. Navigate to Overview (mouseDown + click mirrors real pointer sequence)
+      const overviewBtn = screen.getByTestId(`sidebar-recent-nav-overview-${activeKb1.id}`)
+      fireEvent.mouseDown(overviewBtn)
+      fireEvent.click(overviewBtn)
+      await waitFor(() => {
         expect(screen.getByTestId('workspace-overview-tab')).toBeTruthy()
       })
+      expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/overview`)
 
-      // 1. Overview active by default
-      const overviewTab = screen.getByTestId('tab-overview')
-      const knowledgeTab = screen.getByTestId('tab-knowledge')
-      const botsTab = screen.getByTestId('tab-bots')
-      const activityTab = screen.getByTestId('tab-activity')
-      const settingsTab = screen.getByTestId('tab-settings')
-
-      expect(overviewTab.className).toContain('active')
-      expect(knowledgeTab.className).not.toContain('active')
-
-      // 2. Click Knowledge tab
-      fireEvent.click(knowledgeTab)
-      await waitFor(() => {
-        expect(screen.getByTestId('workspace-knowledge-tab')).toBeTruthy()
-      })
-      expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/knowledge`)
-      expect(knowledgeTab.className).toContain('active')
-      expect(overviewTab.className).not.toContain('active')
-
-      // 3. Click Bots tab
-      fireEvent.click(botsTab)
-      await waitFor(() => {
-        expect(screen.getByTestId('workspace-bots-tab')).toBeTruthy()
-      })
-      expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/bots`)
-      expect(botsTab.className).toContain('active')
-
-      // 4. Click Activity tab
-      fireEvent.click(activityTab)
+      // 2. Navigate to Activity
+      fireEvent.click(screen.getByTestId(`sidebar-recent-menu-btn-${activeKb1.id}`))
+      const activityBtn = screen.getByTestId(`sidebar-recent-nav-activity-${activeKb1.id}`)
+      fireEvent.mouseDown(activityBtn)
+      fireEvent.click(activityBtn)
       await waitFor(() => {
         expect(screen.getByTestId('workspace-activity-tab')).toBeTruthy()
       })
       expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/activity`)
-      expect(activityTab.className).toContain('active')
 
-      // 5. Click Settings tab
-      fireEvent.click(settingsTab)
+      // 3. Navigate to Settings
+      fireEvent.click(screen.getByTestId(`sidebar-recent-menu-btn-${activeKb1.id}`))
+      const settingsBtn = screen.getByTestId(`sidebar-recent-nav-settings-${activeKb1.id}`)
+      fireEvent.mouseDown(settingsBtn)
+      fireEvent.click(settingsBtn)
       await waitFor(() => {
         expect(screen.getByTestId('workspace-settings-tab')).toBeTruthy()
       })
       expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/settings`)
-      expect(settingsTab.className).toContain('active')
+    })
+
+    it('opens Edit, Archive, and Delete dialogs from sidebar Recents menu', async () => {
+      window.location.hash = `#/knowledge-bases/${activeKb1.id}/canvas`
+      render(<App />)
+
+      await waitFor(() => {
+        expect(screen.getByTestId('workspace-canvas-tab')).toBeTruthy()
+      })
+
+      // 1. Open Edit modal
+      fireEvent.click(screen.getByTestId(`sidebar-recent-menu-btn-${activeKb1.id}`))
+      const editBtn = screen.getByTestId(`sidebar-recent-action-edit-${activeKb1.id}`)
+      fireEvent.mouseDown(editBtn)
+      fireEvent.click(editBtn)
+      await waitFor(() => {
+        expect(screen.getByTestId('edit-kb-modal')).toBeTruthy()
+      })
+      fireEvent.click(screen.getByTestId('btn-close-edit-kb'))
+
+      // 2. Open Archive dialog
+      fireEvent.click(screen.getByTestId(`sidebar-recent-menu-btn-${activeKb1.id}`))
+      const archiveBtn = screen.getByTestId(`sidebar-recent-action-archive-${activeKb1.id}`)
+      fireEvent.mouseDown(archiveBtn)
+      fireEvent.click(archiveBtn)
+      await waitFor(() => {
+        expect(screen.getByTestId('archive-kb-dialog')).toBeTruthy()
+      })
+      fireEvent.click(screen.getByTestId('btn-close-archive-kb'))
+
+      // 3. Open Delete modal
+      fireEvent.click(screen.getByTestId(`sidebar-recent-menu-btn-${activeKb1.id}`))
+      const deleteBtn = screen.getByTestId(`sidebar-recent-action-delete-${activeKb1.id}`)
+      fireEvent.mouseDown(deleteBtn)
+      fireEvent.click(deleteBtn)
+      await waitFor(() => {
+        expect(screen.getByTestId('delete-kb-modal')).toBeTruthy()
+      })
+      fireEvent.click(screen.getByTestId('btn-close-delete-kb'))
     })
   })
 
@@ -279,7 +317,8 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
       })
 
       expect(screen.getByTestId('workspace-title').textContent).toBe(activeKb1.name)
-      expect(screen.queryByText(activeKb2.name)).toBeNull()
+      const stage = document.querySelector('.main-viewport') || screen.getByRole('main')
+      expect(within(stage as HTMLElement).queryByText(activeKb2.name)).toBeNull()
     })
 
     it('switches between workspaces and isolates metadata correctly', async () => {
@@ -410,10 +449,10 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
       fireEvent.click(screen.getByTestId(`btn-open-workspace-${activeKb1.id}`))
 
       await waitFor(() => {
-        expect(screen.getByTestId('workspace-overview-tab')).toBeTruthy()
+        expect(screen.getByTestId('workspace-canvas-tab')).toBeTruthy()
       })
 
-      expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/overview`)
+      expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/canvas`)
       expect(localStorage.getItem(ACTIVE_KB_STORAGE_KEY)).toBe(activeKb1.id)
     })
 
@@ -432,116 +471,93 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
   })
 
   // ---------------------------------------------------------------------------
-  // 6. Breadcrumbs Navigation
+  // 6. Top Breadcrumb Removal & Workspace Header Structure
   // ---------------------------------------------------------------------------
-  describe('6. Breadcrumb Navigation', () => {
-    it('renders accurate breadcrumbs and updates active tab segment', async () => {
-      window.location.hash = `#/knowledge-bases/${activeKb1.id}/knowledge`
+  describe('6. Top Breadcrumb Removal & Workspace Header', () => {
+    it.each(['overview', 'activity', 'settings'] as const)(
+      'does not render top breadcrumb navigation on %s view while keeping workspace header and content',
+      async (tab) => {
+        window.location.hash = `#/knowledge-bases/${activeKb1.id}/${tab}`
+        render(<App />)
+
+        await waitFor(() => {
+          expect(screen.getByTestId('workspace-title')).toBeTruthy()
+        })
+
+        expect(screen.queryByTestId('workspace-breadcrumbs')).toBeNull()
+        expect(screen.queryByTestId('breadcrumb-link-kbs')).toBeNull()
+        expect(screen.queryByTestId('breadcrumb-link-workspace')).toBeNull()
+        expect(screen.queryByTestId('breadcrumb-current-tab')).toBeNull()
+        expect(screen.getByTestId('workspace-description').textContent).toBe(
+          activeKb1.description
+        )
+        expect(document.querySelector('main.workspace-content')).toBeTruthy()
+      }
+    )
+
+    it('removes outer workspace header and breadcrumbs on canvas view for full-page canvas layout', async () => {
+      window.location.hash = `#/knowledge-bases/${activeKb1.id}/canvas`
       render(<App />)
 
       await waitFor(() => {
-        expect(screen.getByTestId('workspace-breadcrumbs')).toBeTruthy()
+        expect(screen.getByTestId('workspace-canvas-tab')).toBeTruthy()
       })
 
-      expect(screen.getByTestId('breadcrumb-link-kbs').textContent).toBe('Knowledge Bases')
-      expect(screen.getByTestId('breadcrumb-link-workspace').textContent).toBe(activeKb1.name)
-      expect(screen.getByTestId('breadcrumb-current-tab').textContent).toBe('Knowledge')
-
-      // Click "Knowledge Bases" breadcrumb
-      fireEvent.click(screen.getByTestId('breadcrumb-link-kbs'))
-      await waitFor(() => {
-        expect(screen.getByTestId('knowledge-bases-page')).toBeTruthy()
-      })
-      expect(window.location.hash).toBe('#/knowledge-bases')
-    })
-
-    it('clicking workspace name in breadcrumb returns to workspace overview', async () => {
-      window.location.hash = `#/knowledge-bases/${activeKb1.id}/settings`
-      render(<App />)
-
-      await waitFor(() => {
-        expect(screen.getByTestId('breadcrumb-link-workspace')).toBeTruthy()
-      })
-
-      fireEvent.click(screen.getByTestId('breadcrumb-link-workspace'))
-      await waitFor(() => {
-        expect(screen.getByTestId('workspace-overview-tab')).toBeTruthy()
-      })
-      expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/overview`)
+      expect(screen.queryByTestId('workspace-breadcrumbs')).toBeNull()
+      expect(screen.queryByTestId('workspace-title')).toBeNull()
+      expect(screen.queryByTestId('workspace-description')).toBeNull()
+      expect(document.querySelector('.workspace-container.is-canvas-tab')).toBeTruthy()
     })
   })
 
   // ---------------------------------------------------------------------------
-  // 7. Sidebar Workspace Section & Quick-Switcher
+  // 7. Sidebar Recents & Workspace Switching
   // ---------------------------------------------------------------------------
-  describe('7. Sidebar Workspace Indicator & Quick-Switcher', () => {
-    it('shows "No workspace selected" in sidebar when no active workspace exists', async () => {
+  describe('7. Sidebar Recents & Workspace Switching', () => {
+    it('shows non-archived knowledge bases in Recents list without active highlight when no workspace is active', async () => {
       window.location.hash = '#/home'
       render(<App />)
 
       await waitFor(() => {
-        expect(screen.getByTestId('sidebar-workspace-empty')).toBeTruthy()
+        expect(screen.getByTestId(`sidebar-recent-kb-${activeKb1.id}`)).toBeTruthy()
       })
 
-      expect(screen.getByText('No workspace selected')).toBeTruthy()
-      expect(screen.getByTestId('sidebar-link-choose-kb')).toBeTruthy()
+      expect(screen.getByTestId(`sidebar-recent-kb-${activeKb1.id}`).className).not.toContain('active')
+      expect(screen.getByTestId(`sidebar-recent-kb-${activeKb2.id}`).className).not.toContain('active')
+      expect(screen.queryByTestId(`sidebar-recent-kb-${archivedKb.id}`)).toBeNull()
     })
 
-    it('shows active workspace name in sidebar when workspace is active', async () => {
+    it('shows active knowledge base highlighted in Recents list when workspace is active', async () => {
       window.location.hash = `#/knowledge-bases/${activeKb1.id}/overview`
       render(<App />)
 
       await waitFor(() => {
-        expect(screen.getByTestId('sidebar-active-workspace-card')).toBeTruthy()
+        expect(screen.getByTestId(`sidebar-recent-kb-${activeKb1.id}`).className).toContain('active')
+        expect(screen.getByTestId(`sidebar-recent-kb-${activeKb2.id}`).className).not.toContain('active')
       })
-
-      expect(
-        within(screen.getByTestId('sidebar-active-workspace-card')).getByText(activeKb1.name)
-      ).toBeTruthy()
-      expect(screen.getByTestId('btn-sidebar-workspace-switcher')).toBeTruthy()
     })
 
-    it('allows switching workspace via the sidebar quick-switcher dropdown', async () => {
+    it('allows switching workspace directly via the sidebar Recents list', async () => {
       window.location.hash = `#/knowledge-bases/${activeKb1.id}/overview`
       render(<App />)
 
       await waitFor(() => {
-        expect(screen.getByTestId('btn-sidebar-workspace-switcher')).toBeTruthy()
+        expect(screen.getByTestId(`sidebar-recent-kb-${activeKb1.id}`)).toBeTruthy()
       })
 
-      // Open quick-switcher dropdown
-      fireEvent.click(screen.getByTestId('btn-sidebar-workspace-switcher'))
-      expect(screen.getByTestId('workspace-switcher-dropdown')).toBeTruthy()
-
-      // Non-archived KBs should be listed; archived should NOT be listed
-      expect(screen.getByTestId(`switcher-item-${activeKb1.id}`)).toBeTruthy()
-      expect(screen.getByTestId(`switcher-item-${activeKb2.id}`)).toBeTruthy()
-      expect(screen.queryByTestId(`switcher-item-${archivedKb.id}`)).toBeNull()
+      // Non-archived KBs are listed; archived KB is not
+      expect(screen.getByTestId(`sidebar-recent-kb-${activeKb2.id}`)).toBeTruthy()
+      expect(screen.queryByTestId(`sidebar-recent-kb-${archivedKb.id}`)).toBeNull()
 
       // Switch to KB 2
-      fireEvent.click(screen.getByTestId(`switcher-item-${activeKb2.id}`))
+      fireEvent.click(screen.getByTestId(`sidebar-recent-kb-${activeKb2.id}`))
 
       await waitFor(() => {
-        expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb2.id}/overview`)
+        expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb2.id}/canvas`)
       })
 
       expect(localStorage.getItem(ACTIVE_KB_STORAGE_KEY)).toBe(activeKb2.id)
-      expect(screen.getByRole('heading', { level: 1, name: activeKb2.name })).toBeTruthy()
-    })
-
-    it('closes quick-switcher on Escape key', async () => {
-      window.location.hash = `#/knowledge-bases/${activeKb1.id}/overview`
-      render(<App />)
-
-      await waitFor(() => {
-        expect(screen.getByTestId('btn-sidebar-workspace-switcher')).toBeTruthy()
-      })
-
-      fireEvent.click(screen.getByTestId('btn-sidebar-workspace-switcher'))
-      expect(screen.getByTestId('workspace-switcher-dropdown')).toBeTruthy()
-
-      fireEvent.keyDown(document, { key: 'Escape' })
-      expect(screen.queryByTestId('workspace-switcher-dropdown')).toBeNull()
+      expect(screen.getByTestId('canvas-kb-title').textContent).toBe(activeKb2.name)
     })
   })
 
@@ -549,30 +565,28 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
   // 8. Active Selection Persistence
   // ---------------------------------------------------------------------------
   describe('8. Active Workspace Persistence', () => {
-    it('persists selected workspace across re-renders and respects localStorage', async () => {
+    it('persists selected workspace across re-renders and highlights it in Recents', async () => {
       localStorage.setItem(ACTIVE_KB_STORAGE_KEY, activeKb2.id)
       window.location.hash = '#/home'
       render(<App />)
 
       await waitFor(() => {
-        expect(screen.getByTestId('sidebar-active-workspace-card')).toBeTruthy()
+        expect(screen.getByTestId(`sidebar-recent-kb-${activeKb2.id}`)).toBeTruthy()
       })
 
-      expect(
-        within(screen.getByTestId('sidebar-active-workspace-card')).getByText(activeKb2.name)
-      ).toBeTruthy()
+      expect(screen.getByTestId(`sidebar-recent-kb-${activeKb2.id}`).className).toContain('active')
     })
 
-    it('ignores archived workspace stored in localStorage and falls back to empty', async () => {
+    it('ignores archived workspace stored in localStorage and does not highlight archived KB', async () => {
       localStorage.setItem(ACTIVE_KB_STORAGE_KEY, archivedKb.id)
       window.location.hash = '#/home'
       render(<App />)
 
       await waitFor(() => {
-        expect(screen.getByTestId('sidebar-workspace-empty')).toBeTruthy()
+        expect(screen.getByTestId(`sidebar-recent-kb-${activeKb1.id}`)).toBeTruthy()
       })
 
-      expect(screen.getByText('No workspace selected')).toBeTruthy()
+      expect(screen.queryByTestId(`sidebar-recent-kb-${archivedKb.id}`)).toBeNull()
       expect(localStorage.getItem(ACTIVE_KB_STORAGE_KEY)).toBeNull()
     })
   })

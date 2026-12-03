@@ -4,9 +4,9 @@ import { Sidebar } from './Sidebar'
 
 export function AppLayout(): ReactElement {
   return (
-    <div className="app-shell">
+    <div className="app-shell app">
       <Sidebar />
-      <main className="main-viewport" tabIndex={-1}>
+      <main className="main-viewport stage" tabIndex={-1}>
         <Outlet />
       </main>
     </div>

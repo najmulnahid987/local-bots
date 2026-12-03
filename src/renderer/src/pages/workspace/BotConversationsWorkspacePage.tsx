@@ -454,25 +454,25 @@ export function BotConversationsWorkspacePage(): ReactElement {
         onReviewApproval={
           agentTaskEvents.pendingApproval
             ? () => {
-                setActiveApprovalTarget({
-                  agentRunId: agentTaskEvents.pendingApproval!.agentRunId,
-                  approvalRequestId: agentTaskEvents.pendingApproval!.requestId
-                })
-                setIsApprovalModalOpen(true)
-              }
+              setActiveApprovalTarget({
+                agentRunId: agentTaskEvents.pendingApproval!.agentRunId,
+                approvalRequestId: agentTaskEvents.pendingApproval!.requestId
+              })
+              setIsApprovalModalOpen(true)
+            }
             : undefined
         }
         hasPendingApproval={Boolean(agentTaskEvents.pendingApproval)}
         onSaveAsMemory={
           (agentTaskEvents.runStatus ?? agentTask.status) === 'completed'
             ? () => {
-                const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
-                setTaskSummaryModal({
-                  isOpen: true,
-                  content: lastAssistant?.content ?? 'Task completed successfully with findings.',
-                  taskTitle: 'Completed Agent Task'
-                })
-              }
+              const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
+              setTaskSummaryModal({
+                isOpen: true,
+                content: lastAssistant?.content ?? 'Task completed successfully with findings.',
+                taskTitle: 'Completed Agent Task'
+              })
+            }
             : undefined
         }
       />
@@ -500,7 +500,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
           justifyContent: 'space-between',
           padding: '12px 20px',
           borderBottom: '1px solid var(--color-border, #e2e8f0)',
-          backgroundColor: '#ffffff'
+          backgroundColor: 'var(--color-main-bg)'
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -689,7 +689,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
           style={{
             flex: 1,
             overflowY: 'auto',
-            backgroundColor: '#ffffff'
+            backgroundColor: 'var(--color-main-bg)'
           }}
           data-testid="bot-memories-view-container"
         >
@@ -705,7 +705,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
           display: viewMode === 'chat' ? 'flex' : 'none',
           flex: 1,
           overflow: 'hidden',
-          backgroundColor: '#ffffff'
+          backgroundColor: 'var(--color-main-bg)'
         }}
       >
         <main
@@ -716,7 +716,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
             display: 'flex',
             flexDirection: 'column',
             overflow: 'hidden',
-            backgroundColor: '#ffffff'
+            backgroundColor: 'var(--color-main-bg)'
           }}
         >
           {conversationLoading && !conversation ? (
@@ -774,7 +774,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
                   justifyContent: 'space-between',
                   padding: '10px 20px',
                   borderBottom: '1px solid var(--color-border, #e2e8f0)',
-                  backgroundColor: '#ffffff'
+                  backgroundColor: 'var(--color-main-bg)'
                 }}
               >
                 <div>

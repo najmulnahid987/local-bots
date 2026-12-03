@@ -28,7 +28,7 @@ export function BotMemoryUsageIndicator({
       className="bot-memory-usage-indicator"
       data-testid="bot-memory-usage-indicator"
       style={{
-        backgroundColor: '#ffffff',
+        backgroundColor: 'var(--color-main-bg)',
         border: '1px solid var(--color-border, #e2e8f0)',
         borderRadius: '8px',
         padding: '14px 16px',

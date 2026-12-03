@@ -1,17 +1,10 @@
 import { ReactElement, useEffect, useRef, useState } from 'react'
-import { useParams, useLocation, NavLink, Link, Outlet, Navigate } from 'react-router-dom'
-import {
-  FolderOpen,
-  Check,
-  AlertCircle,
-  Loader2,
-  LayoutDashboard,
-  FileText,
-  Bot,
-  Activity,
-  Settings
-} from 'lucide-react'
+import { useParams, useLocation, useNavigate, Link, Outlet, Navigate } from 'react-router-dom'
+import { FolderOpen, Check, AlertCircle, Loader2, ChevronRight, Plus } from 'lucide-react'
 import { useKnowledgeBases } from '../../contexts/KnowledgeBaseContext'
+import { useBots } from '../../hooks/useBots'
+import { getBotInitials } from './canvas/canvas-geometry'
+import { CreateBotModal } from '../bots/CreateBotModal'
 import type { KnowledgeBaseDto } from '../../../../shared/knowledge-bases'
 
 export interface WorkspaceOutletContext {
@@ -22,17 +15,10 @@ export interface WorkspaceOutletContext {
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-const TAB_LABELS: Record<string, string> = {
-  overview: 'Overview',
-  knowledge: 'Knowledge',
-  bots: 'Bots',
-  activity: 'Activity',
-  settings: 'Settings'
-}
-
 export function KnowledgeBaseWorkspaceLayout(): ReactElement {
-  const { kbId } = useParams<{ kbId: string }>()
+  const { kbId, botId } = useParams<{ kbId: string; botId?: string }>()
   const location = useLocation()
+  const navigate = useNavigate()
 
   const {
     knowledgeBases,
@@ -70,6 +56,16 @@ export function KnowledgeBaseWorkspaceLayout(): ReactElement {
   const [workspaceActivationError, setWorkspaceActivationError] = useState<string | null>(null)
 
   const isWorkspaceActivated = Boolean(kb && kb.archivedAt === null && activatedKbId === kb.id)
+  const segmentsForBots = location.pathname.split('/').filter(Boolean)
+  const kbSegIdx = kb ? segmentsForBots.indexOf(kb.id) : -1
+  const isBotConversationsRoute =
+    Boolean(botId) && kbSegIdx !== -1 && segmentsForBots[kbSegIdx + 1] === 'bots'
+
+  const { bots: kbBots, createBot, refresh: refreshBots } = useBots({
+    status: 'active',
+    enabled: Boolean(kb && kb.archivedAt === null && isWorkspaceActivated && isBotConversationsRoute)
+  })
+  const [isCreateBotOpen, setIsCreateBotOpen] = useState<boolean>(false)
 
   // Synchronize authoritative active workspace context in Main process
   useEffect(() => {
@@ -107,9 +103,9 @@ export function KnowledgeBaseWorkspaceLayout(): ReactElement {
       setActivatedKbId(null)
       try {
         if (window.api?.bots?.deactivateWorkspace) {
-          void window.api.bots.deactivateWorkspace().catch(() => {})
+          void window.api.bots.deactivateWorkspace().catch(() => { })
         } else if (window.api?.knowledgeBases?.deactivateWorkspace) {
-          void window.api.knowledgeBases.deactivateWorkspace().catch(() => {})
+          void window.api.knowledgeBases.deactivateWorkspace().catch(() => { })
         }
       } catch {
         // Ignore deactivation errors on unmount
@@ -191,135 +187,50 @@ export function KnowledgeBaseWorkspaceLayout(): ReactElement {
     )
   }
 
-  // Calculate current active tab for breadcrumbs
+  // Determine whether the Canvas view is currently active
   const segments = location.pathname.split('/').filter(Boolean)
   const tabIndex = segments.indexOf(kb.id)
   const currentTabSegment =
-    tabIndex !== -1 && segments[tabIndex + 1] ? segments[tabIndex + 1] : 'overview'
-  const activeTabLabel = TAB_LABELS[currentTabSegment] || 'Overview'
+    tabIndex !== -1 && segments[tabIndex + 1] ? segments[tabIndex + 1] : 'canvas'
+  const isCanvasTab = currentTabSegment === 'canvas'
 
-  return (
-    <div className="workspace-container" data-testid={`workspace-${kb.id}`}>
-      {/* Breadcrumb Navigation */}
-      <nav
-        aria-label="Breadcrumb"
-        className="kb-breadcrumb-nav"
-        data-testid="workspace-breadcrumbs"
-      >
-        <ol className="kb-breadcrumb-list">
-          <li className="kb-breadcrumb-item">
-            <Link
-              to="/knowledge-bases"
-              className="kb-breadcrumb-link"
-              data-testid="breadcrumb-link-kbs"
-            >
-              Knowledge Bases
-            </Link>
-          </li>
-          <li className="kb-breadcrumb-separator" aria-hidden="true">
-            /
-          </li>
-          <li className="kb-breadcrumb-item">
-            <Link
-              to={`/knowledge-bases/${kb.id}/overview`}
-              className="kb-breadcrumb-link"
-              data-testid="breadcrumb-link-workspace"
-            >
-              {kb.name}
-            </Link>
-          </li>
-          <li className="kb-breadcrumb-separator" aria-hidden="true">
-            /
-          </li>
-          <li
-            className="kb-breadcrumb-item current"
-            aria-current="page"
-            data-testid="breadcrumb-current-tab"
-          >
-            {activeTabLabel}
-          </li>
-        </ol>
-      </nav>
-
-      {/* Workspace Header */}
-      <header className="workspace-header">
-        <div className="workspace-header-title-row">
-          <div className="workspace-title-group">
-            <h1 className="workspace-title" data-testid="workspace-title">
-              {kb.name}
-            </h1>
-            <div className="kb-card-badges">
-              <span
-                className="status-badge status-badge-active"
-                data-testid="workspace-badge-active"
-              >
-                Active
-              </span>
-              <span
-                className="status-badge status-badge-active"
-                data-testid="workspace-badge-current"
-              >
-                <Check size={12} className="inline-icon" aria-hidden="true" /> Current Workspace
-              </span>
+  const workspaceBody = (
+    <div
+      className={`workspace-container ${isCanvasTab ? 'is-canvas-tab' : ''}`}
+      data-testid={`workspace-${kb.id}`}
+    >
+      {/* Workspace Header (omitted on Canvas so Canvas fills the whole page) */}
+      {!isCanvasTab && (
+        <header className="workspace-header">
+          <div className="workspace-header-title-row">
+            <div className="workspace-title-group">
+              <h1 className="workspace-title" data-testid="workspace-title">
+                {kb.name}
+              </h1>
+              <div className="kb-card-badges">
+                <span
+                  className="status-badge status-badge-active"
+                  data-testid="workspace-badge-active"
+                >
+                  Active
+                </span>
+                <span
+                  className="status-badge status-badge-active"
+                  data-testid="workspace-badge-current"
+                >
+                  <Check size={12} className="inline-icon" aria-hidden="true" /> Current Workspace
+                </span>
+              </div>
             </div>
           </div>
-        </div>
 
-        {kb.description && (
-          <p className="workspace-description" data-testid="workspace-description">
-            {kb.description}
-          </p>
-        )}
-
-        {/* Tab Navigation */}
-        <nav className="workspace-tab-bar" aria-label="Workspace tabs" role="tablist">
-          <NavLink
-            to={`/knowledge-bases/${kb.id}/overview`}
-            className={({ isActive }) => `workspace-tab ${isActive ? 'active' : ''}`}
-            role="tab"
-            aria-selected={currentTabSegment === 'overview'}
-            data-testid="tab-overview"
-          >
-            <LayoutDashboard size={15} className="inline-icon" aria-hidden="true" /> Overview
-          </NavLink>
-          <NavLink
-            to={`/knowledge-bases/${kb.id}/knowledge`}
-            className={({ isActive }) => `workspace-tab ${isActive ? 'active' : ''}`}
-            role="tab"
-            aria-selected={currentTabSegment === 'knowledge'}
-            data-testid="tab-knowledge"
-          >
-            <FileText size={15} className="inline-icon" aria-hidden="true" /> Knowledge
-          </NavLink>
-          <NavLink
-            to={`/knowledge-bases/${kb.id}/bots`}
-            className={({ isActive }) => `workspace-tab ${isActive ? 'active' : ''}`}
-            role="tab"
-            aria-selected={currentTabSegment === 'bots'}
-            data-testid="tab-bots"
-          >
-            <Bot size={15} className="inline-icon" aria-hidden="true" /> Bots
-          </NavLink>
-          <NavLink
-            to={`/knowledge-bases/${kb.id}/activity`}
-            className={({ isActive }) => `workspace-tab ${isActive ? 'active' : ''}`}
-            role="tab"
-            aria-selected={currentTabSegment === 'activity'}
-            data-testid="tab-activity"
-          >
-            <Activity size={15} className="inline-icon" aria-hidden="true" /> Activity
-          </NavLink>
-          <NavLink
-            to={`/knowledge-bases/${kb.id}/settings`}
-            className={({ isActive }) => `workspace-tab ${isActive ? 'active' : ''}`}
-            role="tab"
-            aria-selected={currentTabSegment === 'settings'}
-            data-testid="tab-settings"
-          >
-            <Settings size={15} className="inline-icon" aria-hidden="true" /> Settings
-          </NavLink>
-        </nav>
-      </header>
+          {kb.description && (
+            <p className="workspace-description" data-testid="workspace-description">
+              {kb.description}
+            </p>
+          )}
+        </header>
+      )}
 
       {/* Main Tab Content */}
       <main className="workspace-content" tabIndex={-1}>
@@ -331,6 +242,82 @@ export function KnowledgeBaseWorkspaceLayout(): ReactElement {
           }}
         />
       </main>
+    </div>
+  )
+
+  if (!isBotConversationsRoute) {
+    return workspaceBody
+  }
+
+  return (
+    <div className="kb-workspace-with-rail" data-testid="workspace-with-bots-rail">
+      <aside
+        className="kb-workspace-bots-rail"
+        aria-label="Bots in this Knowledge Base"
+        data-testid="chat-bots-panel"
+      >
+        <div className="kb-workspace-bots-rail-top">
+          <button
+            type="button"
+            className="kb-workspace-bots-rail-add-btn"
+            onClick={() => setIsCreateBotOpen(true)}
+            aria-label="Create Bot"
+            title="Create Bot"
+            data-testid="chat-bots-panel-create-btn"
+          >
+            <Plus size={15} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="kb-canvas-bot-list kb-workspace-bots-rail-list" role="list">
+          {kbBots.length === 0 ? (
+            <div className="empty-note" style={{ padding: '16px 12px' }}>
+              No active Bots in this Knowledge Base.
+            </div>
+          ) : (
+            kbBots.map((item) => {
+              const isSelected = item.id === botId
+              const subtitle = item.description.trim() || item.modelId
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="listitem"
+                  className={`kb-canvas-bot-item ${isSelected ? 'active' : ''}`}
+                  onClick={() => {
+                    if (item.id !== botId) {
+                      navigate(`/knowledge-bases/${kb.id}/bots/${item.id}/conversations`)
+                    }
+                  }}
+                  data-testid={`chat-panel-bot-${item.id}`}
+                >
+                  <span className="kb-canvas-bot-avatar" aria-hidden="true">
+                    {getBotInitials(item.name)}
+                  </span>
+                  <span className="kb-canvas-bot-copy">
+                    <strong>{item.name}</strong>
+                    <small>{subtitle}</small>
+                  </span>
+                  <ChevronRight size={15} className="chevron" aria-hidden="true" />
+                </button>
+              )
+            })
+          )}
+        </div>
+      </aside>
+
+      {workspaceBody}
+
+      <CreateBotModal
+        isOpen={isCreateBotOpen}
+        onClose={() => setIsCreateBotOpen(false)}
+        createBotFn={createBot}
+        knowledgeBaseName={kb.name}
+        onSuccess={(created) => {
+          void refreshBots()
+          navigate(`/knowledge-bases/${kb.id}/bots/${created.id}/conversations`)
+        }}
+      />
     </div>
   )
 }

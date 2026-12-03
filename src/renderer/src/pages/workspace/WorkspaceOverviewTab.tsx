@@ -1,33 +1,150 @@
-import { ReactElement } from 'react'
-import { useOutletContext, Link } from 'react-router-dom'
+import { ReactElement, useState } from 'react'
+import { useNavigate, useOutletContext } from 'react-router-dom'
 import {
   Sparkles,
   Bot,
   FileText,
   Activity,
   Layers,
-  RotateCw,
   AlertCircle,
-  Loader2
+  Loader2,
+  Search,
+  X,
+  FilePlus2,
+  Plus
 } from 'lucide-react'
 import type { KnowledgeBaseDto } from '../../../../shared/knowledge-bases'
+import type { BotDto } from '../../../../shared/bots'
 import { useKnowledgeBaseOverview } from '../../hooks/useKnowledgeBaseOverview'
+import { useKnowledgeDocuments } from '../../hooks/useKnowledgeDocuments'
+import { useBots } from '../../hooks/useBots'
 import { KnowledgeBaseRecentActivity } from '../../components/kb/KnowledgeBaseRecentActivity'
+import { DocumentPreviewModal } from '../../components/documents/DocumentPreviewModal'
+import { DocumentDeleteConfirmModal } from '../../components/documents/DocumentDeleteConfirmModal'
+import { DocumentDuplicateModal } from '../../components/documents/DocumentDuplicateModal'
+import { CreateBotModal } from '../../components/bots/CreateBotModal'
+import { EditBotModal } from '../../components/bots/EditBotModal'
+import { BotArchiveDialog } from '../../components/bots/BotArchiveDialog'
+import { BotUnarchiveDialog } from '../../components/bots/BotUnarchiveDialog'
+import { BotDeleteDialog } from '../../components/bots/BotDeleteDialog'
 import { formatBytes, formatCount } from '../../utils/formatters'
 
 export interface WorkspaceOutletContext {
   readonly knowledgeBase: KnowledgeBaseDto
+  readonly isWorkspaceActivated?: boolean
+  readonly workspaceActivationError?: string | null
 }
 
 export function WorkspaceOverviewTab(): ReactElement {
-  const { knowledgeBase } = useOutletContext<WorkspaceOutletContext>()
-  const { overview, loading, refreshing, error, refresh } = useKnowledgeBaseOverview(
-    knowledgeBase.id
-  )
+  const navigate = useNavigate()
+  const outletCtx = useOutletContext<WorkspaceOutletContext>()
+  const { knowledgeBase } = outletCtx
+  const isWorkspaceActivated = outletCtx.isWorkspaceActivated ?? true
+  const workspaceActivationError = outletCtx.workspaceActivationError ?? null
+  const { overview, loading, error, refresh } = useKnowledgeBaseOverview(knowledgeBase.id)
+  const {
+    bots,
+    refresh: refreshBots,
+    createBot,
+    getBot,
+    updateBot,
+    archiveBot,
+    unarchiveBot,
+    deleteBot
+  } = useBots({
+    enabled: Boolean(
+      isWorkspaceActivated &&
+      !workspaceActivationError &&
+      typeof window !== 'undefined' &&
+      window.api?.bots?.list
+    )
+  })
+  const {
+    importing,
+    importError,
+    importResult,
+    selectAndImport,
+    clearImportResult,
+    reindexingId,
+    reindexError,
+    reindexDocument,
+    deletingId,
+    deleteError,
+    deleteDocument,
+    clearErrors
+  } = useKnowledgeDocuments(knowledgeBase.id)
+
+  const [isCreateBotOpen, setIsCreateBotOpen] = useState<boolean>(false)
+  const [searchQuery, setSearchQuery] = useState<string>('')
+
+  const [previewSourceId, setPreviewSourceId] = useState<string | null>(null)
+  const [documentToDelete, setDocumentToDelete] = useState<{
+    readonly id: string
+    readonly name: string
+  } | null>(null)
+  const [editingBot, setEditingBot] = useState<BotDto | null>(null)
+  const [archivingBot, setArchivingBot] = useState<BotDto | null>(null)
+  const [unarchivingBot, setUnarchivingBot] = useState<BotDto | null>(null)
+  const [deletingBot, setDeletingBot] = useState<BotDto | null>(null)
+  const [botActionError, setBotActionError] = useState<string | null>(null)
+
+  const resolveBotById = async (botId: string): Promise<BotDto | null> => {
+    const existing = bots.find((b) => b.id === botId)
+    if (existing) return existing
+    try {
+      const fetched = await getBot(botId)
+      if (!fetched) {
+        setBotActionError('Could not load the selected Bot details.')
+      }
+      return fetched
+    } catch (err) {
+      setBotActionError(err instanceof Error ? err.message : 'Failed to load Bot details.')
+      return null
+    }
+  }
+
+  const handleImportKnowledge = async (allowDuplicate = false): Promise<void> => {
+    clearErrors()
+    clearImportResult()
+    const result = await selectAndImport(allowDuplicate)
+    if (result && result.status === 'completed') {
+      void refresh()
+    }
+  }
+
+  const docActionError = reindexError || deleteError || importError || botActionError
+
+  const handleReindex = async (sourceId: string): Promise<void> => {
+    clearErrors()
+    const ok = await reindexDocument(sourceId)
+    if (ok) {
+      void refresh()
+    }
+  }
+
+  const handleConfirmDelete = async (): Promise<void> => {
+    if (!documentToDelete) return
+    const ok = await deleteDocument(documentToDelete.id)
+    if (ok) {
+      setDocumentToDelete(null)
+      void refresh()
+    }
+  }
+
+  const trimmedQuery = searchQuery.trim().toLowerCase()
+  const filteredActivity =
+    overview && trimmedQuery
+      ? overview.recentActivity.filter(
+        (item) =>
+          item.title.toLowerCase().includes(trimmedQuery) ||
+          (item.detail?.toLowerCase().includes(trimmedQuery) ?? false) ||
+          item.type.toLowerCase().includes(trimmedQuery)
+      )
+      : overview?.recentActivity ?? []
 
   return (
     <div className="workspace-tab-panel" data-testid="workspace-overview-tab">
-      {/* Welcome & Refresh Header */}
+      {/* Welcome & Search Header */}
       <div className="workspace-overview-welcome">
         <div className="overview-welcome-header">
           <div className="overview-welcome-title-group">
@@ -42,25 +159,69 @@ export function WorkspaceOverviewTab(): ReactElement {
             </div>
           </div>
 
-          <div className="overview-welcome-actions">
+          <div className="overview-welcome-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <div className="overview-search-box">
+              <Search size={14} className="overview-search-icon" aria-hidden="true" />
+              <input
+                type="search"
+                className="overview-search-input"
+                placeholder="Search docs and bots..."
+                aria-label="Search docs and bots"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                data-testid="overview-search-input"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  className="overview-search-clear"
+                  aria-label="Clear search"
+                  onClick={() => setSearchQuery('')}
+                  data-testid="overview-search-clear"
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
             <button
               type="button"
               className="btn btn-secondary btn-sm"
-              onClick={() => void refresh()}
-              disabled={loading || refreshing}
-              title="Refresh workspace overview"
-              aria-label="Refresh workspace overview"
-              data-testid="btn-overview-refresh"
+              onClick={() => void handleImportKnowledge(false)}
+              disabled={importing}
+              data-testid="overview-add-knowledge-btn"
             >
-              <RotateCw
-                size={14}
-                className={`inline-icon ${refreshing ? 'spinner' : ''}`}
-                aria-hidden="true"
-              />
-              <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
+              <FilePlus2 size={14} className="inline-icon" aria-hidden="true" />
+              <span>{importing ? 'Adding...' : 'Add knowledge'}</span>
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => setIsCreateBotOpen(true)}
+              disabled={!isWorkspaceActivated || Boolean(workspaceActivationError)}
+              data-testid="overview-create-bot-btn"
+            >
+              <Plus size={14} className="inline-icon" aria-hidden="true" />
+              <span>Create Bot</span>
             </button>
           </div>
         </div>
+
+        {/* Document Action Error Alert */}
+        {docActionError && (
+          <div
+            className="section-alert section-alert-error"
+            role="alert"
+            data-testid="overview-doc-error"
+          >
+            <AlertCircle size={20} className="inline-icon text-danger" aria-hidden="true" />
+            <div className="alert-body">
+              <strong>Document operation failed</strong>
+              <span>{docActionError}</span>
+            </div>
+          </div>
+        )}
 
         {/* Error Alert */}
         {error && (
@@ -125,14 +286,6 @@ export function WorkspaceOverviewTab(): ReactElement {
                   </div>
                 </>
               )}
-
-              <Link
-                to={`/knowledge-bases/${knowledgeBase.id}/bots`}
-                className="overview-card-link"
-                data-testid="link-view-bots"
-              >
-                View Bots &rarr;
-              </Link>
             </div>
 
             {/* Card 2: Knowledge Documents */}
@@ -172,14 +325,6 @@ export function WorkspaceOverviewTab(): ReactElement {
                   </div>
                 </>
               )}
-
-              <Link
-                to={`/knowledge-bases/${knowledgeBase.id}/knowledge`}
-                className="overview-card-link"
-                data-testid="link-view-knowledge"
-              >
-                View Knowledge &rarr;
-              </Link>
             </div>
 
             {/* Card 3: Indexing Summary */}
@@ -226,10 +371,139 @@ export function WorkspaceOverviewTab(): ReactElement {
               <Activity size={18} className="text-secondary" aria-hidden="true" />
               <h3 className="overview-card-title">Recent Workspace Activity</h3>
             </div>
-            <KnowledgeBaseRecentActivity activity={overview.recentActivity} />
+            <KnowledgeBaseRecentActivity
+              activity={filteredActivity}
+              onPreviewDocument={(id) => setPreviewSourceId(id)}
+              onReindexDocument={(id) => void handleReindex(id)}
+              onDeleteDocument={(id, name) => setDocumentToDelete({ id, name })}
+              reindexingId={reindexingId}
+              deletingId={deletingId}
+              onSelectBot={(botId) =>
+                navigate(`/knowledge-bases/${knowledgeBase.id}/bots/${botId}/conversations`)
+              }
+              onBotMemories={(botId) =>
+                navigate(`/knowledge-bases/${knowledgeBase.id}/bots/${botId}/conversations?tab=memories`)
+              }
+              onEditBot={async (botId) => {
+                setBotActionError(null)
+                const bot = await resolveBotById(botId)
+                if (bot) setEditingBot(bot)
+              }}
+              onArchiveBot={async (botId) => {
+                setBotActionError(null)
+                const bot = await resolveBotById(botId)
+                if (bot) setArchivingBot(bot)
+              }}
+              onUnarchiveBot={async (botId) => {
+                setBotActionError(null)
+                const bot = await resolveBotById(botId)
+                if (bot) setUnarchivingBot(bot)
+              }}
+              onDeleteBot={async (botId) => {
+                setBotActionError(null)
+                const bot = await resolveBotById(botId)
+                if (bot) setDeletingBot(bot)
+              }}
+            />
           </div>
         </>
       )}
+
+      {/* Bot Management Modals */}
+      <EditBotModal
+        isOpen={Boolean(editingBot)}
+        bot={editingBot}
+        onClose={() => setEditingBot(null)}
+        updateBotFn={async (id, req) => {
+          const updated = await updateBot(id, req)
+          void refresh()
+          return updated
+        }}
+        knowledgeBaseName={knowledgeBase.name}
+      />
+
+      <BotArchiveDialog
+        isOpen={Boolean(archivingBot)}
+        bot={archivingBot}
+        onClose={() => setArchivingBot(null)}
+        onArchive={async (id) => {
+          const archived = await archiveBot(id)
+          void refresh()
+          void refreshBots()
+          return archived
+        }}
+      />
+
+      <BotUnarchiveDialog
+        isOpen={Boolean(unarchivingBot)}
+        bot={unarchivingBot}
+        onClose={() => setUnarchivingBot(null)}
+        onUnarchive={async (id) => {
+          const restored = await unarchiveBot(id)
+          void refresh()
+          void refreshBots()
+          return restored
+        }}
+      />
+
+      <BotDeleteDialog
+        isOpen={Boolean(deletingBot)}
+        bot={deletingBot}
+        onClose={() => setDeletingBot(null)}
+        onDelete={async (id) => {
+          const result = await deleteBot(id)
+          void refresh()
+          void refreshBots()
+          return result
+        }}
+      />
+
+      {/* Document Preview Modal */}
+      <DocumentPreviewModal
+        isOpen={previewSourceId !== null}
+        sourceId={previewSourceId}
+        knowledgeBaseId={knowledgeBase.id}
+        onClose={() => setPreviewSourceId(null)}
+      />
+
+      {/* Document Delete Confirmation Modal */}
+      <DocumentDeleteConfirmModal
+        isOpen={documentToDelete !== null}
+        documentName={documentToDelete?.name || ''}
+        sourceId={documentToDelete?.id}
+        isDeleting={deletingId !== null}
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setDocumentToDelete(null)}
+      />
+
+      <CreateBotModal
+        isOpen={isCreateBotOpen}
+        onClose={() => setIsCreateBotOpen(false)}
+        createBotFn={createBot}
+        knowledgeBaseName={knowledgeBase.name}
+        onSuccess={() => {
+          void refreshBots()
+          void refresh()
+        }}
+      />
+
+      <DocumentDuplicateModal
+        isOpen={importResult?.status === 'duplicate'}
+        existingFileName={
+          importResult?.status === 'duplicate'
+            ? importResult.existingSource.originalFileName
+            : undefined
+        }
+        existingFileSize={
+          importResult?.status === 'duplicate' ? importResult.existingSource.fileSize : undefined
+        }
+        isImporting={importing}
+        onConfirmDuplicate={async () => {
+          clearImportResult()
+          await handleImportKnowledge(true)
+        }}
+        onCancel={() => clearImportResult()}
+      />
     </div>
   )
 }

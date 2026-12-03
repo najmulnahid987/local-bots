@@ -1,0 +1,249 @@
+import { ReactElement, useEffect, useRef, useState } from 'react'
+import { useNavigate, useOutletContext } from 'react-router-dom'
+import { FilePlus2, Plus } from 'lucide-react'
+import type { WorkspaceOutletContext } from '../../components/kb/KnowledgeBaseWorkspaceLayout'
+import type { BotDto } from '../../../../shared/bots'
+import { useBots } from '../../hooks/useBots'
+import { useKnowledgeBaseOverview } from '../../hooks/useKnowledgeBaseOverview'
+import { useKnowledgeDocuments } from '../../hooks/useKnowledgeDocuments'
+import { CanvasViewport } from '../../components/kb/canvas/CanvasViewport'
+import { CanvasDetailsPanel } from '../../components/kb/canvas/CanvasDetailsPanel'
+import type { CanvasQuickPromptRequest } from '../../components/kb/canvas/CanvasSelectedBotCard'
+import { CreateBotModal } from '../../components/bots/CreateBotModal'
+import { DocumentDuplicateModal } from '../../components/documents/DocumentDuplicateModal'
+
+export function KnowledgeBaseCanvasPage(): ReactElement {
+  const navigate = useNavigate()
+  const outletCtx = useOutletContext<WorkspaceOutletContext>()
+  const knowledgeBase = outletCtx.knowledgeBase
+  const isWorkspaceActivated = outletCtx.isWorkspaceActivated ?? true
+  const workspaceActivationError = outletCtx.workspaceActivationError ?? null
+
+  const {
+    bots,
+    isLoading: botsLoading,
+    error: botsError,
+    refresh: refreshBots,
+    createBot
+  } = useBots({
+    status: 'active',
+    enabled: isWorkspaceActivated && !workspaceActivationError
+  })
+
+  const { overview, refresh: refreshOverview } = useKnowledgeBaseOverview(knowledgeBase.id)
+
+  const {
+    importing,
+    importError,
+    importResult,
+    selectAndImport,
+    clearErrors: clearDocErrors,
+    clearImportResult
+  } = useKnowledgeDocuments(knowledgeBase.id)
+
+  const promptSeqRef = useRef<number>(0)
+  const [selectedBotId, setSelectedBotId] = useState<string | null>(null)
+  const [quickChatBotId, setQuickChatBotId] = useState<string | null>(null)
+  const [pendingQuickPrompt, setPendingQuickPrompt] = useState<CanvasQuickPromptRequest | null>(null)
+  const [prevKbId, setPrevKbId] = useState<string>(knowledgeBase.id)
+  if (knowledgeBase.id !== prevKbId) {
+    setPrevKbId(knowledgeBase.id)
+    setSelectedBotId(null)
+    setQuickChatBotId(null)
+    setPendingQuickPrompt(null)
+  }
+  const [isCreateOpen, setIsCreateOpen] = useState<boolean>(false)
+  const [isPanelOpen, setIsPanelOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 960 : true
+  )
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return
+    const mql = window.matchMedia('(max-width: 959px)')
+    const onChange = (e: MediaQueryListEvent): void => {
+      setIsPanelOpen(!e.matches)
+    }
+    mql.addEventListener('change', onChange)
+    return () => mql.removeEventListener('change', onChange)
+  }, [])
+
+  const handleHoverCanvasBot = (bot: BotDto): void => {
+    setQuickChatBotId(bot.id)
+  }
+
+  const handleSelectCanvasBot = (bot: BotDto): void => {
+    setSelectedBotId(bot.id)
+    setQuickChatBotId(bot.id)
+    setIsPanelOpen(true)
+  }
+
+  const handleSelectListBot = (bot: BotDto): void => {
+    setSelectedBotId(bot.id)
+    setIsPanelOpen(true)
+  }
+
+  const handleSendQuickChatPrompt = (bot: BotDto, text: string): void => {
+    setSelectedBotId(bot.id)
+    setIsPanelOpen(true)
+    setQuickChatBotId(null)
+    setPendingQuickPrompt({
+      id: `${Date.now()}-${++promptSeqRef.current}`,
+      botId: bot.id,
+      text
+    })
+  }
+
+  const handleOpenBotConversation = (bot: BotDto): void => {
+    setSelectedBotId(bot.id)
+    if (bot.status !== 'archived') {
+      navigate(`/knowledge-bases/${knowledgeBase.id}/bots/${bot.id}/conversations`)
+    }
+  }
+
+  const handleImportKnowledge = async (allowDuplicate = false): Promise<void> => {
+    clearDocErrors()
+    clearImportResult()
+    const result = await selectAndImport(allowDuplicate)
+    if (result && result.status === 'completed') {
+      void refreshOverview()
+    }
+  }
+
+  const combinedError = workspaceActivationError || botsError
+  const isCanvasLoading = (!isWorkspaceActivated && !workspaceActivationError) || botsLoading
+  const documentCount = overview?.documents.total ?? 0
+
+  return (
+    <div className="kb-canvas-shell" data-testid="workspace-canvas-tab">
+      {/* Interactive SVG Constellation Canvas */}
+      <CanvasViewport
+        key={knowledgeBase.id}
+        knowledgeBase={knowledgeBase}
+        bots={bots}
+        isLoading={isCanvasLoading}
+        error={combinedError}
+        selectedBotId={selectedBotId}
+        quickChatBotId={quickChatBotId}
+        isPanelOpen={isPanelOpen}
+        onTogglePanel={() => setIsPanelOpen((prev) => !prev)}
+        onHoverBot={handleHoverCanvasBot}
+        onSelectBot={handleSelectCanvasBot}
+        onSendQuickChatPrompt={handleSendQuickChatPrompt}
+        onOpenBotConversation={handleOpenBotConversation}
+        onCloseQuickChat={() => setQuickChatBotId(null)}
+        onCreateBot={() => setIsCreateOpen(true)}
+        onRetry={() => void refreshBots()}
+      />
+
+      {/* Top-Left Floating Workspace Header */}
+      <div className="kb-canvas-float-head" data-testid="canvas-float-header">
+        <div>
+          <div className="kb-canvas-eyebrow">
+            <span>Knowledge Base Canvas</span>
+            <span className="kb-canvas-status-pill" data-testid="canvas-bot-count-status">
+              {bots.length} {bots.length === 1 ? 'active Bot' : 'active Bots'}
+            </span>
+          </div>
+          <h2 className="kb-canvas-title" data-testid="canvas-kb-title">
+            {knowledgeBase.name}
+          </h2>
+          {knowledgeBase.description && (
+            <p className="kb-canvas-subtitle">{knowledgeBase.description}</p>
+          )}
+        </div>
+
+        <div className="kb-canvas-metric-row">
+          <div className="kb-canvas-metric">
+            <strong data-testid="canvas-metric-bots">{bots.length}</strong>
+            <span>Connected Bots</span>
+          </div>
+          <div className="kb-canvas-metric">
+            <strong data-testid="canvas-metric-docs">{documentCount}</strong>
+            <span>Knowledge files</span>
+          </div>
+        </div>
+
+        <div className="kb-canvas-head-actions">
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => void handleImportKnowledge(false)}
+            disabled={importing}
+            data-testid="canvas-add-knowledge-btn"
+          >
+            <FilePlus2 size={14} className="inline-icon" aria-hidden="true" />
+            <span>{importing ? 'Adding...' : 'Add knowledge'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => setIsCreateOpen(true)}
+            disabled={!isWorkspaceActivated || Boolean(workspaceActivationError)}
+            data-testid="canvas-create-bot-btn"
+          >
+            <Plus size={14} className="inline-icon" aria-hidden="true" />
+            <span>Create Bot</span>
+          </button>
+        </div>
+
+        {importError && (
+          <div
+            className="section-alert section-alert-error"
+            role="alert"
+            style={{ padding: '8px 10px', fontSize: '12px' }}
+            data-testid="canvas-import-error"
+          >
+            {importError}
+          </div>
+        )}
+      </div>
+
+      {/* Right-Side Collapsible Details Panel */}
+      <CanvasDetailsPanel
+        bots={bots}
+        selectedBotId={selectedBotId}
+        pendingPrompt={pendingQuickPrompt}
+        onPendingPromptHandled={(promptId) => {
+          setPendingQuickPrompt((prev) => (prev?.id === promptId ? null : prev))
+        }}
+        isOpen={isPanelOpen}
+        onSelectBot={handleSelectListBot}
+        onCloseSelectedBot={() => setSelectedBotId(null)}
+        onOpenBotOverview={handleOpenBotConversation}
+        onCreateBot={() => setIsCreateOpen(true)}
+      />
+
+      {/* Create Bot Workflow Modal */}
+      <CreateBotModal
+        isOpen={isCreateOpen}
+        onClose={() => setIsCreateOpen(false)}
+        createBotFn={createBot}
+        knowledgeBaseName={knowledgeBase.name}
+        onSuccess={() => {
+          void refreshBots()
+          void refreshOverview()
+        }}
+      />
+
+      {/* Duplicate Document Confirmation Modal */}
+      <DocumentDuplicateModal
+        isOpen={importResult?.status === 'duplicate'}
+        existingFileName={
+          importResult?.status === 'duplicate'
+            ? importResult.existingSource.originalFileName
+            : undefined
+        }
+        existingFileSize={
+          importResult?.status === 'duplicate' ? importResult.existingSource.fileSize : undefined
+        }
+        isImporting={importing}
+        onConfirmDuplicate={async () => {
+          clearImportResult()
+          await handleImportKnowledge(true)
+        }}
+        onCancel={() => clearImportResult()}
+      />
+    </div>
+  )
+}

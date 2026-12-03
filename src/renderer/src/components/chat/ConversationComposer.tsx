@@ -124,7 +124,7 @@ export function ConversationComposer({
       style={{
         padding: '16px 20px',
         borderTop: '1px solid var(--color-border, #e2e8f0)',
-        backgroundColor: '#ffffff',
+        backgroundColor: 'var(--color-main-bg)',
         display: 'flex',
         flexDirection: 'column',
         gap: '8px'

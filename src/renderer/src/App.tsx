@@ -8,11 +8,10 @@ import { ActivityPage } from './pages/ActivityPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { KnowledgeBaseWorkspaceLayout } from './components/kb/KnowledgeBaseWorkspaceLayout'
 import { WorkspaceOverviewTab } from './pages/workspace/WorkspaceOverviewTab'
-import { WorkspaceKnowledgeTab } from './pages/workspace/WorkspaceKnowledgeTab'
-import { WorkspaceBotsPage } from './pages/workspace/WorkspaceBotsPage'
 import { BotConversationsWorkspacePage } from './pages/workspace/BotConversationsWorkspacePage'
 import { WorkspaceActivityTab } from './pages/workspace/WorkspaceActivityTab'
 import { WorkspaceSettingsTab } from './pages/workspace/WorkspaceSettingsTab'
+import { KnowledgeBaseCanvasPage } from './pages/workspace/KnowledgeBaseCanvasPage'
 
 export default function App(): ReactElement {
   return (
@@ -24,13 +23,14 @@ export default function App(): ReactElement {
             <Route path="/home" element={<HomePage />} />
             <Route path="/knowledge-bases" element={<KnowledgeBasesPage />} />
             <Route path="/knowledge-bases/:kbId" element={<KnowledgeBaseWorkspaceLayout />}>
-              <Route index element={<Navigate to="overview" replace />} />
+              <Route index element={<Navigate to="canvas" replace />} />
               <Route path="overview" element={<WorkspaceOverviewTab />} />
-              <Route path="knowledge" element={<WorkspaceKnowledgeTab />} />
-              <Route path="bots" element={<WorkspaceBotsPage />} />
+              <Route path="knowledge" element={<Navigate to="../overview" replace />} />
+              <Route path="bots" element={<Navigate to="../overview" replace />} />
               <Route path="bots/:botId/conversations" element={<BotConversationsWorkspacePage />} />
               <Route path="activity" element={<WorkspaceActivityTab />} />
               <Route path="settings" element={<WorkspaceSettingsTab />} />
+              <Route path="canvas" element={<KnowledgeBaseCanvasPage />} />
             </Route>
             <Route path="/activity" element={<ActivityPage />} />
             <Route path="/settings" element={<SettingsPage />} />

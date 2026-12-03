@@ -341,7 +341,7 @@ export function BotMemoryList({
           style={{
             padding: '36px 16px',
             textAlign: 'center',
-            backgroundColor: '#ffffff',
+            backgroundColor: 'var(--color-main-bg)',
             borderRadius: '8px',
             border: '1px dashed #e2e8f0',
             color: '#64748b',

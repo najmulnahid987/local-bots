@@ -32,7 +32,7 @@ export function BotMemoryCard({
       className={`bot-memory-card ${isPinned ? 'bot-memory-card-pinned' : ''}`}
       data-testid={`bot-memory-card-${memory.id}`}
       style={{
-        backgroundColor: '#ffffff',
+        backgroundColor: 'var(--color-main-bg)',
         border: isPinned ? '1px solid #c7d2fe' : '1px solid var(--color-border, #e2e8f0)',
         borderLeft: isPinned ? '4px solid #6366f1' : '4px solid #94a3b8',
         borderRadius: '8px',

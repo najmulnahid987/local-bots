@@ -10,7 +10,9 @@ import {
   Brain,
   ShieldCheck,
   Globe,
-  ExternalLink
+  ExternalLink,
+  Copy,
+  Check
 } from 'lucide-react'
 import {
   isSafeHttpUrl,
@@ -188,6 +190,14 @@ export const ConversationMessage = memo(function ConversationMessage({
 }: ConversationMessageProps): ReactElement {
   const [showTaskActivity, setShowTaskActivity] = useState<boolean>(false)
   const [showClaimProvenance, setShowClaimProvenance] = useState<boolean>(false)
+  const [copied, setCopied] = useState<boolean>(false)
+
+  const handleCopy = (): void => {
+    if (!message.content) return
+    void navigator.clipboard?.writeText(message.content).catch(() => {})
+    setCopied(true)
+    window.setTimeout(() => setCopied(false), 1500)
+  }
 
   const isUser = message.role === 'user'
   const isAssistant = message.role === 'assistant'
@@ -243,26 +253,26 @@ export const ConversationMessage = memo(function ConversationMessage({
             {formattedTime && <span>• {formattedTime}</span>}
             {(message.metadata?.executionMode === 'agent' ||
               Boolean(message.metadata?.agentRunId)) && (
-              <span
-                className="chat-execution-mode-pill"
-                data-testid={`message-execution-mode-${message.id}`}
-                title="Executed via explicit Agent Task mode"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '3px',
-                  padding: '1px 6px',
-                  borderRadius: '999px',
-                  fontSize: '10px',
-                  fontWeight: 500,
-                  backgroundColor: '#f1f5f9',
-                  color: '#475569',
-                  border: '1px solid #cbd5e1'
-                }}
-              >
-                <span>Agent Task</span>
-              </span>
-            )}
+                <span
+                  className="chat-execution-mode-pill"
+                  data-testid={`message-execution-mode-${message.id}`}
+                  title="Executed via explicit Agent Task mode"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    padding: '1px 6px',
+                    borderRadius: '999px',
+                    fontSize: '10px',
+                    fontWeight: 500,
+                    backgroundColor: '#f1f5f9',
+                    color: '#475569',
+                    border: '1px solid #cbd5e1'
+                  }}
+                >
+                  <span>Agent Task</span>
+                </span>
+              )}
             {(() => {
               const badge = getGroundingBadgeMeta(message.metadata?.groundingMode)
               if (!badge) return null
@@ -722,36 +732,67 @@ export const ConversationMessage = memo(function ConversationMessage({
           </div>
         )}
 
-        {/* Action: Save Assistant Response/Findings as Bot Memory */}
-        {isAssistant && message.content && onSaveAsMemory && (
+        {/* Actions: Copy Message & Save Assistant Response/Findings as Bot Memory */}
+        {isAssistant && message.content && (
           <div
             style={{
               marginTop: '8px',
               display: 'flex',
-              justifyContent: 'flex-end'
+              justifyContent: 'flex-end',
+              alignItems: 'center',
+              gap: '6px'
             }}
           >
             <button
               type="button"
               className="btn btn-ghost btn-xs"
-              data-testid={`save-memory-btn-${message.id}`}
-              onClick={() => onSaveAsMemory(message.content)}
-              title="Save key findings from this response as Bot Memory"
+              data-testid={`copy-message-btn-${message.id}`}
+              onClick={handleCopy}
+              title={copied ? 'Copied' : 'Copy message'}
+              aria-label={copied ? 'Copied message' : 'Copy message'}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '4px',
                 fontSize: '11px',
-                color: '#64748b',
+                color: copied ? '#16a34a' : '#64748b',
                 padding: '2px 6px',
                 borderRadius: '4px',
                 border: '1px solid transparent',
                 cursor: 'pointer'
               }}
             >
-              <Brain size={12} aria-hidden="true" />
-              <span>Save as Memory</span>
+              {copied ? (
+                <Check size={12} aria-hidden="true" />
+              ) : (
+                <Copy size={12} aria-hidden="true" />
+              )}
+              <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
+
+            {onSaveAsMemory && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                data-testid={`save-memory-btn-${message.id}`}
+                onClick={() => onSaveAsMemory(message.content)}
+                title="Save key findings from this response as Bot Memory"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  fontSize: '11px',
+                  color: '#64748b',
+                  padding: '2px 6px',
+                  borderRadius: '4px',
+                  border: '1px solid transparent',
+                  cursor: 'pointer'
+                }}
+              >
+                <Brain size={12} aria-hidden="true" />
+                <span>Save as Memory</span>
+              </button>
+            )}
           </div>
         )}
       </div>

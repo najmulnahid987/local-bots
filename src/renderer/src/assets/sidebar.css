@@ -1,0 +1,811 @@
+/* ==========================================================================
+   Orbit Sidebar Styles
+   Source of Truth: Orbit Sidebar.html & Orbit Sidebar.md
+   ========================================================================== */
+
+.sidebar,
+.app-sidebar {
+  /* ---------- Tokens (Light Theme Default) ---------- */
+  --bg: #f6f6f4;
+  --stage: #ffffff;
+  --border: #e7e7e3;
+  --text: #1c1c1a;
+  --text-2: #4b4b47;
+  --muted: #8b8b85;
+  --hover: rgba(0, 0, 0, 0.045);
+  --active: rgba(0, 0, 0, 0.075);
+  --scroll: rgba(0, 0, 0, 0.16);
+
+  --sb-w: clamp(232px, 22vw, 280px);
+  --sb-w-collapsed: 56px;
+  --pad: 8px;
+  --row-h: 34px;
+  --logo-h: 22px;
+  --mark-h: 22px;
+  --radius: 7px;
+  --dur: 200ms;
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  /* ---------- Shell ---------- */
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: var(--sb-w);
+  min-width: 0;
+  height: 100vh;
+  background: var(--bg);
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+  user-select: none;
+  font: 400 13.5px/1.4 var(--font);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
+  transition: width var(--dur) var(--ease);
+  box-sizing: border-box;
+}
+
+/* Dark Theme Tokens */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .sidebar,
+  :root:not([data-theme="light"]) .app-sidebar {
+    --bg: #1b1b1a;
+    --stage: #121211;
+    --border: #2a2a28;
+    --text: #ececea;
+    --text-2: #b4b4af;
+    --muted: #87877f;
+    --hover: rgba(255, 255, 255, 0.055);
+    --active: rgba(255, 255, 255, 0.095);
+    --scroll: rgba(255, 255, 255, 0.18);
+  }
+}
+
+:root[data-theme="dark"] .sidebar,
+:root[data-theme="dark"] .app-sidebar,
+.sidebar[data-theme="dark"],
+.app-sidebar[data-theme="dark"] {
+  --bg: #1b1b1a;
+  --stage: #121211;
+  --border: #2a2a28;
+  --text: #ececea;
+  --text-2: #b4b4af;
+  --muted: #87877f;
+  --hover: rgba(255, 255, 255, 0.055);
+  --active: rgba(255, 255, 255, 0.095);
+  --scroll: rgba(255, 255, 255, 0.18);
+}
+
+/* Collapsed Shell */
+.sidebar.is-collapsed,
+.app-sidebar.is-collapsed {
+  width: var(--sb-w-collapsed) !important;
+  min-width: var(--sb-w-collapsed) !important;
+  max-width: var(--sb-w-collapsed) !important;
+}
+
+/* Icons */
+.sidebar .icon,
+.app-sidebar .icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+:where(.sidebar .icon-btn, .sidebar .nav-item, .sidebar .recent):focus-visible,
+:where(.app-sidebar .icon-btn, .app-sidebar .nav-item, .app-sidebar .recent):focus-visible {
+  outline: 1.5px solid var(--muted);
+  outline-offset: -1.5px;
+}
+
+/* ---------- Header ---------- */
+.sidebar .sb-header,
+.app-sidebar .sb-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 52px;
+  padding: 0 var(--pad);
+  -webkit-app-region: drag;
+}
+
+.sidebar .brand,
+.app-sidebar .brand,
+.sidebar .sb-actions,
+.app-sidebar .sb-actions,
+.sidebar .icon-btn,
+.app-sidebar .icon-btn,
+.sidebar button,
+.app-sidebar button,
+.sidebar a,
+.app-sidebar a {
+  -webkit-app-region: no-drag;
+}
+
+.sidebar .brand,
+.app-sidebar .brand {
+  flex: none;
+  display: block;
+  margin-left: 11px;
+  line-height: 0;
+  text-decoration: none;
+}
+
+.sidebar .brand svg,
+.app-sidebar .brand svg {
+  display: block;
+  height: var(--logo-h);
+  aspect-ratio: 1334 / 417;
+  width: auto;
+}
+
+.sidebar .logo-ink,
+.app-sidebar .logo-ink {
+  fill: var(--text);
+}
+
+.sidebar .logo-red,
+.app-sidebar .logo-red {
+  fill: #dc0005;
+}
+
+.sidebar .sb-actions,
+.app-sidebar .sb-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.sidebar .icon-btn,
+.app-sidebar .icon-btn {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  background: none;
+  padding: 0;
+  cursor: pointer;
+  border-radius: var(--radius);
+  color: var(--muted);
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.sidebar .icon-btn:hover,
+.app-sidebar .icon-btn:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+/* Collapsed Header */
+.sidebar.is-collapsed .sb-header,
+.app-sidebar.is-collapsed .sb-header {
+  flex-direction: column;
+  justify-content: flex-start;
+  height: auto;
+  padding: 12px var(--pad) 4px;
+}
+
+.sidebar.is-collapsed .brand,
+.app-sidebar.is-collapsed .brand {
+  display: none;
+}
+
+.sidebar.is-collapsed .sb-actions,
+.app-sidebar.is-collapsed .sb-actions {
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sidebar.is-collapsed .icon-btn,
+.app-sidebar.is-collapsed .icon-btn {
+  width: 40px;
+  height: var(--row-h);
+}
+
+/* ---------- Navigation ---------- */
+.sidebar .sb-nav,
+.app-sidebar .sb-nav {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px var(--pad) 0;
+}
+
+.sidebar .nav-item,
+.sidebar .recent,
+.app-sidebar .nav-item,
+.app-sidebar .recent {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: var(--row-h);
+  padding: 0 11px;
+  border-radius: var(--radius);
+  border: 0;
+  background: none;
+  overflow: hidden;
+  text-decoration: none;
+  font: inherit;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.sidebar .nav-item,
+.app-sidebar .nav-item {
+  gap: 10px;
+  color: var(--text-2);
+}
+
+.sidebar .nav-item .icon,
+.app-sidebar .nav-item .icon {
+  color: var(--muted);
+  transition: color var(--dur) var(--ease);
+}
+
+.sidebar .nav-item:hover,
+.sidebar .recent:hover,
+.app-sidebar .nav-item:hover,
+.app-sidebar .recent:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.sidebar .nav-item:hover .icon,
+.app-sidebar .nav-item:hover .icon {
+  color: var(--text);
+}
+
+.sidebar .nav-item[aria-current],
+.sidebar .nav-item.active,
+.sidebar .recent[aria-current],
+.sidebar .recent.active,
+.app-sidebar .nav-item[aria-current],
+.app-sidebar .nav-item.active,
+.app-sidebar .recent[aria-current],
+.app-sidebar .recent.active {
+  background: var(--active);
+  color: var(--text);
+}
+
+.sidebar .nav-item[aria-current] .icon,
+.sidebar .nav-item.active .icon,
+.app-sidebar .nav-item[aria-current] .icon,
+.app-sidebar .nav-item.active .icon {
+  color: var(--text);
+}
+
+.sidebar .nav-item[aria-current] .label,
+.sidebar .nav-item.active .label,
+.app-sidebar .nav-item[aria-current] .label,
+.app-sidebar .nav-item.active .label {
+  font-weight: 500;
+}
+
+.sidebar .label,
+.app-sidebar .label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  transition: opacity var(--dur) var(--ease);
+}
+
+.sidebar.is-collapsed .nav-item .label,
+.app-sidebar.is-collapsed .nav-item .label {
+  opacity: 0;
+  visibility: hidden;
+  width: 0;
+  pointer-events: none;
+}
+
+/* ---------- Recents Section ---------- */
+.sidebar .recents,
+.app-sidebar .recents {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--pad);
+  transition: opacity var(--dur) var(--ease), visibility var(--dur);
+}
+
+.sidebar.is-collapsed .recents,
+.app-sidebar.is-collapsed .recents {
+  opacity: 0;
+  visibility: hidden;
+  display: none !important;
+  pointer-events: none;
+}
+
+.sidebar .section-label,
+.app-sidebar .section-label {
+  flex: none;
+  padding: 16px 11px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0;
+}
+
+.sidebar .recent-list,
+.app-sidebar .recent-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 0 12px 0;
+  margin: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll) transparent;
+}
+
+.sidebar .recent-list::-webkit-scrollbar,
+.app-sidebar .recent-list::-webkit-scrollbar {
+  width: 8px;
+}
+
+.sidebar .recent-list::-webkit-scrollbar-thumb,
+.app-sidebar .recent-list::-webkit-scrollbar-thumb {
+  background: var(--scroll);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.sidebar .recent,
+.app-sidebar .recent {
+  color: var(--text-2);
+}
+
+.sidebar .recent .label,
+.app-sidebar .recent .label {
+  flex: 1;
+  text-align: left;
+}
+
+.sidebar .recent-row,
+.app-sidebar .recent-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sidebar .recent-row .recent,
+.app-sidebar .recent-row .recent {
+  padding-right: 34px;
+}
+
+.sidebar .recent-actions,
+.app-sidebar .recent-actions {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+}
+
+.sidebar.is-collapsed .recent-actions,
+.app-sidebar.is-collapsed .recent-actions {
+  display: none;
+}
+
+.sidebar .recent-menu-btn,
+.app-sidebar .recent-menu-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur) var(--ease), background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.sidebar .recent-row:hover .recent-menu-btn,
+.sidebar .recent-row:focus-within .recent-menu-btn,
+.sidebar .recent-row.is-menu-open .recent-menu-btn,
+.app-sidebar .recent-row:hover .recent-menu-btn,
+.app-sidebar .recent-row:focus-within .recent-menu-btn,
+.app-sidebar .recent-row.is-menu-open .recent-menu-btn {
+  opacity: 1;
+}
+
+.sidebar .recent-menu-btn:hover,
+.sidebar .recent-row.is-menu-open .recent-menu-btn,
+.app-sidebar .recent-menu-btn:hover,
+.app-sidebar .recent-row.is-menu-open .recent-menu-btn {
+  background: var(--active);
+  color: var(--text);
+}
+
+.orbit-recent-menu {
+  --menu-bg: #ffffff;
+  --menu-border: #e7e7e3;
+  --menu-text: #4b4b47;
+  --menu-text-hover: #1c1c1a;
+  --menu-hover: rgba(0, 0, 0, 0.055);
+  --menu-divider: #ecece8;
+  --menu-danger: #dc2626;
+  --menu-danger-hover: rgba(220, 38, 38, 0.08);
+  position: fixed;
+  z-index: 950;
+  width: 168px;
+  padding: 5px;
+  border-radius: 9px;
+  background: var(--menu-bg);
+  border: 1px solid var(--menu-border);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .orbit-recent-menu {
+    --menu-bg: #1e1e1c;
+    --menu-border: #2f2f2c;
+    --menu-text: #b4b4af;
+    --menu-text-hover: #ececea;
+    --menu-hover: rgba(255, 255, 255, 0.075);
+    --menu-divider: #2c2c29;
+    --menu-danger: #f87171;
+    --menu-danger-hover: rgba(248, 113, 113, 0.14);
+  }
+}
+
+:root[data-theme="dark"] .orbit-recent-menu {
+  --menu-bg: #1e1e1c;
+  --menu-border: #2f2f2c;
+  --menu-text: #b4b4af;
+  --menu-text-hover: #ececea;
+  --menu-hover: rgba(255, 255, 255, 0.075);
+  --menu-divider: #2c2c29;
+  --menu-danger: #f87171;
+  --menu-danger-hover: rgba(248, 113, 113, 0.14);
+}
+
+.orbit-recent-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--menu-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.orbit-recent-menu-item:hover {
+  background: var(--menu-hover);
+  color: var(--menu-text-hover);
+}
+
+.orbit-recent-menu-item.is-danger {
+  color: var(--menu-danger);
+}
+
+.orbit-recent-menu-item.is-danger:hover {
+  background: var(--menu-danger-hover);
+  color: var(--menu-danger);
+}
+
+.orbit-recent-menu-divider {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--menu-divider);
+}
+
+/* ---------- Workspace Section & Quick-Switcher in Orbit Aesthetic ---------- */
+.sidebar .sidebar-workspace-section,
+.app-sidebar .sidebar-workspace-section {
+  padding: 4px var(--pad) 6px var(--pad);
+  position: relative;
+}
+
+.sidebar.is-collapsed .sidebar-workspace-section,
+.app-sidebar.is-collapsed .sidebar-workspace-section {
+  display: none;
+}
+
+.sidebar .sidebar-workspace-header,
+.app-sidebar .sidebar-workspace-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 6px;
+  margin-bottom: 2px;
+}
+
+.sidebar .sidebar-workspace-label,
+.app-sidebar .sidebar-workspace-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.sidebar .sidebar-workspace-card,
+.app-sidebar .sidebar-workspace-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 10px;
+  height: var(--row-h);
+  background: var(--hover);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  transition: background var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+
+.sidebar .sidebar-workspace-card:hover,
+.app-sidebar .sidebar-workspace-card:hover {
+  background: var(--active);
+}
+
+.sidebar .sidebar-workspace-link,
+.app-sidebar .sidebar-workspace-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  text-decoration: none;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.sidebar .sidebar-workspace-name,
+.app-sidebar .sidebar-workspace-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar .sidebar-workspace-switcher-trigger,
+.app-sidebar .sidebar-workspace-switcher-trigger {
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 4px;
+  border-radius: calc(var(--radius) - 3px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+}
+
+.sidebar .sidebar-workspace-switcher-trigger:hover,
+.app-sidebar .sidebar-workspace-switcher-trigger:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.sidebar .workspace-switcher-dropdown,
+.app-sidebar .workspace-switcher-dropdown {
+  position: absolute;
+  top: 100%;
+  left: var(--pad);
+  right: var(--pad);
+  margin-top: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.28);
+  z-index: 50;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.sidebar .workspace-switcher-list,
+.app-sidebar .workspace-switcher-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sidebar .workspace-switcher-empty,
+.app-sidebar .workspace-switcher-empty {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.sidebar .workspace-switcher-item,
+.app-sidebar .workspace-switcher-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: calc(var(--radius) - 2px);
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.sidebar .workspace-switcher-item:hover,
+.app-sidebar .workspace-switcher-item:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.sidebar .workspace-switcher-item.active,
+.app-sidebar .workspace-switcher-item.active {
+  background: var(--active);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.sidebar .workspace-switcher-item-name,
+.app-sidebar .workspace-switcher-item-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sidebar .workspace-switcher-footer,
+.app-sidebar .workspace-switcher-footer {
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+
+.sidebar .workspace-switcher-manage-link,
+.app-sidebar .workspace-switcher-manage-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: calc(var(--radius) - 2px);
+  color: var(--muted);
+  font-size: 12px;
+  text-decoration: none;
+  transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.sidebar .workspace-switcher-manage-link:hover,
+.app-sidebar .workspace-switcher-manage-link:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.sidebar .sidebar-workspace-empty,
+.app-sidebar .sidebar-workspace-empty {
+  padding: 6px 10px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.sidebar .sidebar-workspace-empty-text,
+.app-sidebar .sidebar-workspace-empty-text {
+  color: var(--muted);
+}
+
+.sidebar .sidebar-workspace-empty-link,
+.app-sidebar .sidebar-workspace-empty-link {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+.sidebar .sidebar-workspace-empty-link:hover,
+.app-sidebar .sidebar-workspace-empty-link:hover {
+  color: var(--text);
+}
+
+/* ---------- User Section ---------- */
+.sidebar .sb-user,
+.app-sidebar .sb-user {
+  flex: none;
+  padding: 10px var(--pad);
+  border-top: 1px solid var(--border);
+}
+
+.sidebar .sb-user__row,
+.app-sidebar .sb-user__row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 9px;
+  overflow: hidden;
+}
+
+.sidebar .sb-user__avatar,
+.app-sidebar .sb-user__avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--active);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.sidebar .sb-user .label,
+.app-sidebar .sb-user .label {
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.sidebar.is-collapsed .sb-user .label,
+.app-sidebar.is-collapsed .sb-user .label {
+  opacity: 0;
+  visibility: hidden;
+  width: 0;
+  pointer-events: none;
+}
+
+/* ---------- Accessibility & Motion ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .sidebar,
+  .app-sidebar,
+  .sidebar .icon-btn,
+  .sidebar .nav-item,
+  .sidebar .recent,
+  .sidebar .label,
+  .sidebar .recents,
+  .sidebar .nav-item .icon,
+  .app-sidebar .icon-btn,
+  .app-sidebar .nav-item,
+  .app-sidebar .recent,
+  .app-sidebar .label,
+  .app-sidebar .recents,
+  .app-sidebar .nav-item .icon {
+    transition: none !important;
+  }
+}

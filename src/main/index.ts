@@ -96,7 +96,8 @@ function createWindow(): void {
     height: 670,
     show: false,
     autoHideMenuBar: true,
-    ...(process.platform === 'linux' ? { icon } : {}),
+    title: '',
+    icon,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -112,6 +113,10 @@ function createWindow(): void {
 
   mainWindow.on('ready-to-show', () => {
     mainWindow?.show()
+  })
+
+  mainWindow.on('page-title-updated', (event) => {
+    event.preventDefault()
   })
 
   mainWindow.on('closed', () => {
@@ -317,7 +322,7 @@ function createWindow(): void {
 // initialization and is ready to create browser windows.
 app.whenReady().then(async () => {
   // Set app user model id for windows
-  electronApp.setAppUserModelId('com.electron')
+  electronApp.setAppUserModelId('com.orbit.app')
 
   // Deny all browser permission requests (camera, microphone, geolocation, notifications, etc.)
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {

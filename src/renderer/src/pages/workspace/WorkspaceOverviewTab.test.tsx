@@ -146,8 +146,7 @@ describe('Renderer Page: WorkspaceOverviewTab (Phase 4 Step 4.6C)', () => {
     expect(screen.getByTestId('bots-active-count').textContent).toContain('2 active')
     expect(screen.getByTestId('bots-archived-count').textContent).toContain('1 archived')
 
-    const botsLink = screen.getByTestId('link-view-bots')
-    expect(botsLink.getAttribute('href')).toBe(`/knowledge-bases/${activeKb.id}/bots`)
+    expect(screen.queryByTestId('link-view-bots')).toBeNull()
   })
 
   it('3. renders bot empty state when workspace has 0 bots', async () => {
@@ -174,9 +173,7 @@ describe('Renderer Page: WorkspaceOverviewTab (Phase 4 Step 4.6C)', () => {
     expect(screen.getByTestId('docs-processing-count').textContent).toContain('1 processing')
     expect(screen.getByTestId('docs-failed-count').textContent).toContain('1 failed')
     expect(screen.getByTestId('docs-bytes-count').textContent).toBe('5.0 MB')
-
-    const docsLink = screen.getByTestId('link-view-knowledge')
-    expect(docsLink.getAttribute('href')).toBe(`/knowledge-bases/${activeKb.id}/knowledge`)
+    expect(screen.queryByTestId('link-view-knowledge')).toBeNull()
   })
 
   it('5. renders document empty state when workspace has 0 documents', async () => {
@@ -255,19 +252,34 @@ describe('Renderer Page: WorkspaceOverviewTab (Phase 4 Step 4.6C)', () => {
     expect(screen.queryByTestId('overview-error-state')).toBeNull()
   })
 
-  it('10. allows manual refresh via header refresh button', async () => {
+  it('10. removes Refresh and Import Document buttons and filters docs/bots via search bar', async () => {
     renderTab()
 
     await waitFor(() => {
       expect(screen.getByTestId('card-bots-stats')).toBeDefined()
     })
 
-    const refreshBtn = screen.getByTestId('btn-overview-refresh')
-    fireEvent.click(refreshBtn)
+    expect(screen.queryByTestId('btn-overview-refresh')).toBeNull()
+    expect(screen.queryByTestId('btn-import-document')).toBeNull()
 
-    await waitFor(() => {
-      expect(getOverviewMock).toHaveBeenCalledTimes(2)
-    })
+    const searchInput = screen.getByTestId('overview-search-input') as HTMLInputElement
+    expect(screen.getByText('Alpha Bot')).toBeDefined()
+    expect(screen.getByText('manual.pdf')).toBeDefined()
+
+    // Filter to doc only
+    fireEvent.change(searchInput, { target: { value: 'manual' } })
+    expect(screen.getByText('manual.pdf')).toBeDefined()
+    expect(screen.queryByText('Alpha Bot')).toBeNull()
+
+    // Filter to bot only
+    fireEvent.change(searchInput, { target: { value: 'Alpha Bot' } })
+    expect(screen.getByText('Alpha Bot')).toBeDefined()
+    expect(screen.queryByText('manual.pdf')).toBeNull()
+
+    // Clear search
+    fireEvent.click(screen.getByTestId('overview-search-clear'))
+    expect(screen.getByText('Alpha Bot')).toBeDefined()
+    expect(screen.getByText('manual.pdf')).toBeDefined()
   })
 
   describe('formatBytes helper', () => {

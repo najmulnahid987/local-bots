@@ -1,0 +1,892 @@
+/* ==========================================================================
+   Orbit Knowledge Base Canvas Workspace Styles
+   Reference: orbit-knowledge-base-workspace.html
+   ========================================================================== */
+
+.workspace-container.is-canvas-tab {
+  max-width: none;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.workspace-container.is-canvas-tab .workspace-content {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Canvas Shell */
+.kb-canvas-shell {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border-radius: 0;
+  border: 0;
+  background-color: var(--color-main-bg);
+  overflow: hidden;
+  box-shadow: none;
+}
+
+/* Dotted Canvas Surface */
+.kb-canvas-area {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+  cursor: grab;
+  background-color: var(--color-main-bg);
+  background-image: radial-gradient(rgba(28, 28, 26, 0.14) 1.1px, transparent 1.3px);
+  overflow: hidden;
+}
+
+.kb-canvas-area:active {
+  cursor: grabbing;
+}
+
+.kb-canvas-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: hidden;
+  user-select: none;
+}
+
+/* Constellation Outline & Spokes */
+.kb-canvas-hull {
+  stroke: #aab8cd;
+  stroke-width: 2.2;
+  fill: rgba(87, 117, 210, 0.06);
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  filter: drop-shadow(0 5px 9px rgba(89, 112, 177, 0.09));
+  transition: stroke 0.25s ease, fill 0.25s ease;
+}
+
+.kb-canvas-spoke {
+  stroke: #c5cedc;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  transition: stroke 0.25s ease, opacity 0.25s ease;
+}
+
+/* Center Knowledge Base Hub */
+.kb-canvas-hub-card {
+  fill: #ffffff;
+  stroke: #e0e7f2;
+  stroke-width: 1.4;
+  filter: drop-shadow(0 8px 18px rgba(44, 64, 103, 0.09));
+}
+
+.kb-canvas-hub-kicker {
+  fill: #8491a5;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 1.35px;
+}
+
+.kb-canvas-hub-name {
+  fill: #182230;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.kb-canvas-hub-meta {
+  fill: #718096;
+  font-size: 10.5px;
+}
+
+.kb-canvas-point-dot {
+  fill: #7189d9;
+  stroke: #ffffff;
+  stroke-width: 3.5;
+  filter: drop-shadow(0 3px 7px rgba(113, 137, 217, 0.35));
+}
+
+/* Bot Nodes */
+.kb-canvas-bot-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.kb-canvas-bot-shadow {
+  fill: #dce4f5;
+  opacity: 0.8;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 0.2s ease, opacity 0.2s ease, fill 0.2s ease;
+}
+
+.kb-canvas-bot-ring {
+  fill: none;
+  stroke: #b8c7e5;
+  stroke-width: 1.1;
+  opacity: 0.7;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 0.2s ease, stroke 0.2s ease, opacity 0.2s ease;
+}
+
+.kb-canvas-bot-core {
+  fill: #ffffff;
+  stroke: #4f6df0;
+  stroke-width: 2.2;
+  transform-box: fill-box;
+  transform-origin: center;
+  filter: drop-shadow(0 4px 12px rgba(79, 109, 240, 0.16));
+  transition:
+    transform 0.2s ease,
+    fill 0.18s ease,
+    stroke 0.18s ease,
+    stroke-width 0.18s ease,
+    filter 0.2s ease;
+}
+
+.kb-canvas-bot-node:hover .kb-canvas-bot-core,
+.kb-canvas-bot-node:focus-visible .kb-canvas-bot-core,
+.kb-canvas-bot-node.selected .kb-canvas-bot-core {
+  transform: scale(1.16);
+  fill: #ffffff;
+  stroke: #4f6df0;
+  stroke-width: 2.8;
+  filter: drop-shadow(0 6px 18px rgba(79, 109, 240, 0.28));
+}
+
+.kb-canvas-bot-node:hover .kb-canvas-bot-ring,
+.kb-canvas-bot-node:focus-visible .kb-canvas-bot-ring,
+.kb-canvas-bot-node.selected .kb-canvas-bot-ring {
+  transform: scale(1.18);
+  stroke: #7e96eb;
+  opacity: 0.95;
+}
+
+.kb-canvas-bot-node:hover .kb-canvas-bot-shadow,
+.kb-canvas-bot-node.selected .kb-canvas-bot-shadow {
+  transform: scale(1.18);
+  fill: rgba(79, 109, 240, 0.22);
+}
+
+.kb-canvas-bot-node:focus-visible .kb-canvas-bot-core {
+  stroke: #3159ed;
+  stroke-width: 3.2;
+}
+
+.kb-canvas-bot-label-bg {
+  fill: #ffffff;
+  stroke: #e1e7f0;
+  stroke-width: 1;
+  filter: drop-shadow(0 5px 10px rgba(38, 57, 91, 0.08));
+  transition: fill 0.2s ease, stroke 0.2s ease;
+}
+
+.kb-canvas-bot-node:hover .kb-canvas-bot-label-bg,
+.kb-canvas-bot-node.selected .kb-canvas-bot-label-bg {
+  stroke: #9aace9;
+  fill: #f7f8ff;
+}
+
+.kb-canvas-bot-label-text {
+  fill: #34445c;
+  font-size: 11px;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/* Floating Header Overlay (Top-Left) */
+.kb-canvas-float-head {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  z-index: 5;
+  max-width: min(440px, calc(100% - 28px));
+  background: var(--color-main-bg);
+  backdrop-filter: blur(8px);
+  border: 1px solid var(--color-border);
+  border-radius: 14px;
+  padding: 14px 16px;
+  box-shadow: 0 12px 32px rgba(28, 43, 66, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kb-canvas-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: var(--color-text-secondary);
+}
+
+.kb-canvas-status-pill {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: none;
+  letter-spacing: 0;
+  border-radius: 999px;
+  padding: 3px 9px;
+  background: #eaf8f3;
+  color: #148363;
+}
+
+.kb-canvas-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  letter-spacing: -0.02em;
+}
+
+.kb-canvas-subtitle {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.kb-canvas-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Zoom Controls Bar (Bottom-Left) */
+.kb-canvas-zoom-bar {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--color-main-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  padding: 6px 8px;
+  box-shadow: 0 12px 32px rgba(28, 43, 66, 0.08);
+  font-size: 11px;
+  color: var(--color-text-secondary);
+}
+
+.kb-canvas-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 0;
+  background: #f1f4f9;
+  border-radius: 8px;
+  min-width: 30px;
+  height: 30px;
+  padding: 0 9px;
+  color: #46556b;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.kb-canvas-zoom-btn:hover {
+  background: #edf1ff;
+  color: #4f70e8;
+}
+
+.kb-canvas-zoom-btn.active {
+  background: #4f70e8;
+  color: #ffffff;
+}
+
+.kb-canvas-zoom-label {
+  min-width: 40px;
+  text-align: center;
+  font-weight: 700;
+  color: #34445c;
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-canvas-zoom-hint {
+  margin-left: 6px;
+  padding-right: 4px;
+  white-space: nowrap;
+}
+
+/* Right-Side Details Panel Column */
+.kb-canvas-side-column {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  bottom: 14px;
+  width: 296px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  pointer-events: none;
+  transition: width 180ms ease;
+}
+
+.kb-canvas-side-column.has-selected-bot {
+  top: 28px;
+  padding-top: 8px;
+  width: min(344px, calc(100vw - 48px));
+  gap: 26px;
+  overflow: hidden;
+}
+
+.kb-canvas-side-column.has-selected-bot .kb-canvas-bot-list-panel {
+  flex: none;
+}
+
+.kb-canvas-side-column.has-selected-bot .kb-canvas-bot-list {
+  max-height: 170px;
+}
+
+.kb-canvas-panel {
+  pointer-events: auto;
+  flex: none;
+  background: var(--color-main-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  box-shadow: 0 8px 24px rgba(28, 43, 66, 0.06);
+}
+
+.kb-canvas-panel-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  margin: 0 0 4px;
+}
+
+.kb-canvas-metric-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.kb-canvas-metric {
+  background: #f7f9fc;
+  border: 1px solid #edf1f6;
+  border-radius: 11px;
+  padding: 9px 12px;
+}
+
+.kb-canvas-metric strong {
+  display: block;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.kb-canvas-metric span {
+  display: block;
+  font-size: 10.5px;
+  color: var(--color-text-secondary);
+  margin-top: 2px;
+}
+
+.kb-canvas-bot-list-panel {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.kb-canvas-bot-list-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 16px;
+  border-bottom: 1px solid #edf0f5;
+}
+
+.kb-canvas-bot-list-subtitle {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  margin-top: 2px;
+}
+
+.kb-canvas-bot-list {
+  padding: 7px;
+  display: grid;
+  gap: 4px;
+  max-height: 240px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.kb-canvas-bot-item {
+  border: 0;
+  background: transparent;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 140ms ease;
+}
+
+.kb-canvas-bot-item:hover,
+.kb-canvas-bot-item.active {
+  background: #f2f5ff;
+}
+
+.kb-canvas-bot-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: #eef1ff;
+  color: #4f70e8;
+  display: grid;
+  place-items: center;
+  font-weight: 700;
+  font-size: 11px;
+  flex: none;
+}
+
+.kb-canvas-bot-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.kb-canvas-bot-copy strong {
+  display: block;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-canvas-bot-copy small {
+  display: block;
+  font-size: 10.5px;
+  color: var(--color-text-secondary);
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Selected Bot Conversation Card (under Bots in this KB) */
+.kb-canvas-selected-bot-card {
+  flex: 1 1 auto;
+  max-height: clamp(420px, 74vh, 640px);
+  min-height: 320px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.kb-canvas-selected-bot-head {
+  flex: none;
+  padding: 11px 14px 10px;
+  border-bottom: 1px solid var(--color-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kb-canvas-selected-bot-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kb-canvas-selected-bot-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kb-canvas-selected-bot-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-canvas-selected-bot-pill {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #eaf8f3;
+  color: #148363;
+  line-height: 1.2;
+}
+
+.kb-canvas-selected-bot-pill.is-archived {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.kb-canvas-selected-bot-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.kb-canvas-selected-bot-overview-btn {
+  border: 0;
+  background: #e0f2fe;
+  color: #0369a1;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 4px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.kb-canvas-selected-bot-overview-btn:hover {
+  background: #bae6fd;
+  color: #075985;
+}
+
+.kb-canvas-selected-bot-close-btn {
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.kb-canvas-selected-bot-close-btn:hover {
+  background: #eff2f7;
+  color: var(--color-text-primary);
+}
+
+.kb-canvas-selected-bot-model-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.kb-canvas-selected-bot-model-icon {
+  color: #94a3b8;
+  flex: none;
+}
+
+.kb-canvas-selected-bot-model-pill {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: #eff2f7;
+  color: #475569;
+}
+
+.kb-canvas-selected-bot-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.kb-canvas-selected-bot-body .chat-messages-container {
+  padding: 12px 14px !important;
+}
+
+/* Loading, Empty, Error Overlays */
+.kb-canvas-overlay-state {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  pointer-events: none;
+}
+
+.kb-canvas-overlay-card {
+  pointer-events: auto;
+  max-width: 380px;
+  background: var(--color-main-bg);
+  border: 1px solid var(--color-border);
+  border-radius: 16px;
+  padding: 24px;
+  text-align: center;
+  box-shadow: 0 12px 32px rgba(28, 43, 66, 0.08);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.kb-canvas-overlay-card h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--color-text-primary);
+}
+
+.kb-canvas-overlay-card p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--color-text-secondary);
+  line-height: 1.5;
+}
+
+/* Inline Floating Quick Chat (clicked Bot node) */
+.kb-canvas-qc {
+  --qc-blue: #4f6df0;
+  --qc-ink: #1c2a40;
+  --qc-line: #dfe4ec;
+  position: absolute;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: auto;
+  animation: kb-qc-enter 0.18s ease both;
+}
+
+@keyframes kb-qc-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.kb-canvas-qc-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kb-canvas-qc-input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  border: 1px solid var(--qc-line);
+  border-radius: 99px;
+  padding: 0 20px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--qc-ink);
+  background: #ffffff;
+  outline: none;
+  box-shadow: 0 6px 20px rgba(34, 52, 78, 0.08);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.kb-canvas-qc-input::placeholder {
+  color: #a7b0bd;
+}
+
+.kb-canvas-qc-input:focus {
+  border-color: #c3cce0;
+  box-shadow: 0 8px 24px rgba(79, 109, 240, 0.14);
+}
+
+.kb-canvas-qc-icon-btn {
+  border: 0;
+  background: none;
+  padding: 5px;
+  color: #3f4a5c;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  border-radius: 99px;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.kb-canvas-qc-icon-btn:hover:not(:disabled) {
+  color: var(--qc-blue);
+  background: rgba(79, 109, 240, 0.08);
+}
+
+.kb-canvas-qc-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.kb-canvas-qc-icon-btn svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.kb-canvas-qc-expand-btn {
+  color: #7d889b;
+}
+
+.kb-canvas-qc-msgs {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.kb-canvas-qc-msg {
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 8px 13px;
+  border-radius: 14px;
+  max-width: 88%;
+  box-shadow: 0 4px 14px rgba(34, 52, 78, 0.07);
+  word-break: break-word;
+}
+
+.kb-canvas-qc-msg.user {
+  align-self: flex-end;
+  background: var(--qc-blue);
+  color: #ffffff;
+  border-bottom-right-radius: 4px;
+}
+
+.kb-canvas-qc-msg.bot {
+  align-self: flex-start;
+  background: #ffffff;
+  color: var(--qc-ink);
+  border: 1px solid #e3e8f0;
+  border-bottom-left-radius: 4px;
+}
+
+.kb-canvas-qc-msg.error {
+  align-self: stretch;
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+
+/* Dark Theme Support */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .kb-canvas-qc-input {
+    background: #22252b;
+    border-color: #363b47;
+    color: #ececea;
+  }
+  :root:not([data-theme='light']) .kb-canvas-qc-msg.bot {
+    background: #22252b;
+    border-color: #363b47;
+    color: #ececea;
+  }
+  :root:not([data-theme='light']) .kb-canvas-qc-icon-btn {
+    color: #cbd5e1;
+  }
+  :root:not([data-theme='light']) .kb-canvas-shell,
+  :root:not([data-theme='light']) .kb-canvas-area {
+    background-color: var(--color-main-bg);
+    background-image: radial-gradient(rgba(236, 236, 234, 0.14) 1.1px, transparent 1.3px);
+  }
+  :root:not([data-theme='light']) .kb-canvas-float-head,
+  :root:not([data-theme='light']) .kb-canvas-zoom-bar,
+  :root:not([data-theme='light']) .kb-canvas-panel,
+  :root:not([data-theme='light']) .kb-canvas-overlay-card {
+    background: var(--color-main-bg);
+    border-color: #2c303a;
+  }
+  :root:not([data-theme='light']) .kb-canvas-metric {
+    background: rgba(255, 255, 255, 0.04);
+    border-color: #2c303a;
+  }
+  :root:not([data-theme='light']) .kb-canvas-hub-card,
+  :root:not([data-theme='light']) .kb-canvas-bot-core,
+  :root:not([data-theme='light']) .kb-canvas-bot-label-bg {
+    fill: #21242b;
+    stroke: #3b4252;
+  }
+  :root:not([data-theme='light']) .kb-canvas-hub-name,
+  :root:not([data-theme='light']) .kb-canvas-bot-label-text {
+    fill: #ececea;
+  }
+}
+
+:root[data-theme='dark'] .kb-canvas-shell,
+:root[data-theme='dark'] .kb-canvas-area {
+  background-color: var(--color-main-bg);
+  background-image: radial-gradient(rgba(236, 236, 234, 0.14) 1.1px, transparent 1.3px);
+}
+
+/* Responsive adjustments */
+@media (max-width: 960px) {
+  .workspace-container.is-canvas-tab {
+    padding: 0;
+  }
+  .kb-canvas-float-head {
+    top: 10px;
+    left: 10px;
+    padding: 10px 12px;
+    max-width: calc(100% - 20px);
+  }
+  .kb-canvas-subtitle,
+  .kb-canvas-zoom-hint {
+    display: none;
+  }
+  .kb-canvas-zoom-bar {
+    left: 10px;
+    bottom: 10px;
+  }
+  .kb-canvas-side-column {
+    top: auto;
+    left: 10px;
+    right: 10px;
+    bottom: 58px;
+    width: auto;
+    max-height: 36vh;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-canvas-hull,
+  .kb-canvas-spoke,
+  .kb-canvas-bot-core,
+  .kb-canvas-bot-ring,
+  .kb-canvas-bot-shadow,
+  .kb-canvas-bot-label-bg,
+  .kb-canvas-qc {
+    transition: none !important;
+    animation: none !important;
+  }
+}
