@@ -1,12 +1,19 @@
 import { ReactElement, useEffect, useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { FolderPlus, Loader2 } from 'lucide-react'
+import { Cpu, FolderPlus, Loader2 } from 'lucide-react'
 import { useKnowledgeBases } from '../../contexts/KnowledgeBaseContext'
+import { useOnboarding } from '../../hooks/useOnboarding'
 import { CreateKnowledgeBaseModal } from './CreateKnowledgeBaseModal'
 
 export function DefaultWorkspaceRedirect(): ReactElement {
   const { knowledgeBases, activeKnowledgeBase, selectKnowledgeBase, loading, initialized } =
     useKnowledgeBases()
+  const {
+    loading: onboardingLoading,
+    initialized: onboardingInitialized,
+    shouldShowOnboardingOnLaunch,
+    reopenOnboarding
+  } = useOnboarding()
   const navigate = useNavigate()
   const location = useLocation()
   const [isCreateOpen, setIsCreateOpen] = useState<boolean>(false)
@@ -24,7 +31,7 @@ export function DefaultWorkspaceRedirect(): ReactElement {
     }
   }, [targetKb, activeKnowledgeBase?.id, selectKnowledgeBase])
 
-  if (loading && !initialized) {
+  if ((loading && !initialized) || (onboardingLoading && !onboardingInitialized)) {
     return (
       <div className="page-container" data-testid="default-workspace-loading">
         <div className="section-loading-state" role="status">
@@ -33,6 +40,10 @@ export function DefaultWorkspaceRedirect(): ReactElement {
         </div>
       </div>
     )
+  }
+
+  if (shouldShowOnboardingOnLaunch) {
+    return <Navigate to="/onboarding" replace />
   }
 
   if (targetKb) {
@@ -68,6 +79,18 @@ export function DefaultWorkspaceRedirect(): ReactElement {
             >
               <FolderPlus size={16} className="inline-icon" aria-hidden="true" /> New Orbit
             </button>
+            {typeof window.api?.ollamaOnboarding?.reopenOnboarding === 'function' && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => {
+                  void reopenOnboarding().finally(() => navigate('/onboarding'))
+                }}
+                data-testid="btn-open-local-ai-setup"
+              >
+                <Cpu size={16} className="inline-icon" aria-hidden="true" /> Local AI Setup
+              </button>
+            )}
           </div>
         </div>
       </section>

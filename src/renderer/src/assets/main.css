@@ -1885,7 +1885,32 @@
   margin: 0;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.btn-link {
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: var(--color-accent);
+  font: inherit;
+  font-size: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.btn-link:hover {
+  opacity: 0.85;
+}
+
+@media (max-width: 640px) {
+  .settings-metadata-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
+  }
 }
 
 /* ==========================================================================

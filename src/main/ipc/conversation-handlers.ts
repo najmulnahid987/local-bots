@@ -40,6 +40,9 @@ export interface ConversationIpcHandlerOptions {
   turnService: ConversationTurnService
   streamManager?: ConversationStreamManager
   activeContext?: ActiveWorkspaceContext
+  botRepository?: import('../database/repositories/bot-repository').BotRepository
+  conversationRepository?: import('../database/repositories/conversation-repository').ConversationRepository
+  providerManager?: import('../providers/provider-manager/provider-manager-service').ProviderManagerService
 }
 
 /**
@@ -53,7 +56,33 @@ export interface ConversationIpcHandlerOptions {
  * 4. Scoped cancellation restricted strictly to the requesting window.
  */
 export function registerConversationIpcHandlers(options: ConversationIpcHandlerOptions): void {
-  const { getMainWindow, conversationManager, turnService, activeContext } = options
+  const {
+    getMainWindow,
+    conversationManager,
+    turnService,
+    activeContext,
+    botRepository,
+    conversationRepository,
+    providerManager
+  } = options
+
+  const refreshBotOllamaModelsIfNeeded = async (conversationId: string): Promise<void> => {
+    if (!providerManager || !botRepository) return
+    const resolvedConvRepo =
+      conversationRepository ??
+      (
+        conversationManager as unknown as {
+          conversationRepo?: import('../database/repositories/conversation-repository').ConversationRepository
+        }
+      ).conversationRepo
+    if (!resolvedConvRepo) return
+    const conv = resolvedConvRepo.getByIdOnly(conversationId)
+    if (!conv) return
+    const bot = botRepository.getByIdOnly(conv.botId)
+    if (bot?.providerConnectionId) {
+      await providerManager.refreshOllamaModelsIfConnected(bot.providerConnectionId)
+    }
+  }
   let streamManager = options.streamManager
   if (!streamManager) {
     const resolvedConversationRepo =
@@ -254,6 +283,7 @@ export function registerConversationIpcHandlers(options: ConversationIpcHandlerO
       try {
         const { mainWindow, sessionId } = assertAuthorizedSender(event)
         const payload = validateConversationIpcPayload(conversationSendMessageIpcSchema, rawPayload)
+        await refreshBotOllamaModelsIfNeeded(payload.conversationId)
         const senderFrame = event.senderFrame as unknown as WebFrameWithPostMessage
         return await streamManager.startSendStream(
           mainWindow,
@@ -276,6 +306,7 @@ export function registerConversationIpcHandlers(options: ConversationIpcHandlerO
       try {
         const { mainWindow, sessionId } = assertAuthorizedSender(event)
         const payload = validateConversationIpcPayload(conversationRetryIpcSchema, rawPayload)
+        await refreshBotOllamaModelsIfNeeded(payload.conversationId)
         const senderFrame = event.senderFrame as unknown as WebFrameWithPostMessage
         return await streamManager.startRetryStream(
           mainWindow,

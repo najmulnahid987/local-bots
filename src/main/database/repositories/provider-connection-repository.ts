@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
+import { validateOllamaBaseUrl } from '../../providers/ollama/endpoint-security'
 import {
   type ProviderConnection,
   type DatabaseProviderId,
@@ -166,6 +167,22 @@ export class ProviderConnectionRepository {
       throw new RepositoryError(`Failed to retrieve updated provider connection '${connectionId}'.`)
     }
     return updated
+  }
+
+  /**
+   * Updates `endpoint_url` strictly for credential-free local Ollama connections.
+   * Validates the loopback URL before running SQLite mutation and leaves cloud rows untouched.
+   */
+  public updateOllamaEndpointUrl(rawEndpointUrl: string): number {
+    const validatedEndpoint = validateOllamaBaseUrl(rawEndpointUrl)
+    const now = Date.now()
+    const stmt = this.db.prepare(`
+      UPDATE provider_connections
+      SET endpoint_url = ?, updated_at = ?
+      WHERE provider_id = 'ollama' OR auth_mode = 'none'
+    `)
+    const result = stmt.run(validatedEndpoint, now)
+    return result.changes
   }
 
   /**

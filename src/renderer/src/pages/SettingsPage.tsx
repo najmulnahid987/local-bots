@@ -1,19 +1,79 @@
-import { ReactElement } from 'react'
+import { ReactElement, useState } from 'react'
 import { ProviderConnectionsSection } from '../components/settings/ProviderConnectionsSection'
+import { OllamaSettingsSection } from '../components/settings/OllamaSettingsSection'
 import { DatabaseHealthSection } from '../components/settings/DatabaseHealthSection'
 import { PrivacyTransparencySection } from '../components/settings/PrivacyTransparencySection'
 
-export function SettingsPage(): ReactElement {
+export type SettingsSectionId = 'all' | 'ollama' | 'providers' | 'database' | 'privacy'
+
+export interface SettingsPageProps {
+  readonly initialSection?: SettingsSectionId
+}
+
+const SETTINGS_TABS: ReadonlyArray<{ readonly id: SettingsSectionId; readonly label: string }> = [
+  { id: 'all', label: 'All Settings' },
+  { id: 'ollama', label: 'Ollama — Local AI' },
+  { id: 'providers', label: 'AI Providers' },
+  { id: 'database', label: 'Database & Diagnostics' },
+  { id: 'privacy', label: 'Privacy & Storage' }
+]
+
+export function SettingsPage({ initialSection = 'all' }: SettingsPageProps = {}): ReactElement {
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>(initialSection)
+  const [trackedInitialSection, setTrackedInitialSection] =
+    useState<SettingsSectionId>(initialSection)
+
+  if (initialSection !== trackedInitialSection) {
+    setTrackedInitialSection(initialSection)
+    setActiveSection(initialSection)
+  }
+
+  const handleSelectTab = (tabId: SettingsSectionId): void => {
+    setActiveSection(tabId)
+    if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function') {
+      const nextHash = tabId === 'all' ? '#/settings' : `#/settings/${tabId}`
+      window.history.replaceState(null, '', nextHash)
+    }
+  }
+
+  const showOllama = activeSection === 'all' || activeSection === 'ollama'
+  const showProviders = activeSection === 'all' || activeSection === 'providers'
+  const showDatabase = activeSection === 'all' || activeSection === 'database'
+  const showPrivacy = activeSection === 'all' || activeSection === 'privacy'
+
   return (
     <div className="page-container">
       <header className="page-header">
         <h1 className="page-title">Settings</h1>
         <p className="page-description">Manage your application preferences.</p>
+
+        <nav
+          aria-label="Settings sections"
+          style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '14px' }}
+          data-testid="settings-section-nav"
+        >
+          {SETTINGS_TABS.map((tab) => {
+            const isSelected = activeSection === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                className={isSelected ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+                aria-current={isSelected ? 'page' : undefined}
+                onClick={() => handleSelectTab(tab.id)}
+                data-testid={`settings-nav-${tab.id}`}
+              >
+                {tab.label}
+              </button>
+            )
+          })}
+        </nav>
       </header>
 
-      <ProviderConnectionsSection />
-      <DatabaseHealthSection />
-      <PrivacyTransparencySection />
+      {showOllama && <OllamaSettingsSection />}
+      {showProviders && <ProviderConnectionsSection />}
+      {showDatabase && <DatabaseHealthSection />}
+      {showPrivacy && <PrivacyTransparencySection />}
     </div>
   )
 }

@@ -70,3 +70,8 @@ export {
   OllamaModelManagerService,
   type OllamaModelManagerServiceOptions
 } from './ollama-model-manager-service'
+export {
+  OnboardingService,
+  ONBOARDING_SETTING_KEYS,
+  type OnboardingServiceOptions
+} from './onboarding-service'

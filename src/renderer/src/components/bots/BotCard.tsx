@@ -15,9 +15,11 @@ import {
   resolveBotResponsePolicy,
   type BotDto
 } from '../../../../shared/bots'
+import type { ProviderId } from '../../../../shared/providers'
 
 export interface BotCardProps {
   readonly bot: BotDto
+  readonly providerId?: ProviderId
   readonly onSelect?: (bot: BotDto) => void
   readonly onClick?: (bot: BotDto) => void
   readonly onEdit?: (bot: BotDto) => void
@@ -43,6 +45,7 @@ function formatToolName(tool: string): string {
 
 export function BotCard({
   bot,
+  providerId,
   onSelect,
   onClick,
   onEdit,
@@ -220,10 +223,14 @@ export function BotCard({
             <span
               className="bot-meta-item bot-meta-connected"
               data-testid="bot-provider-status"
-              title="Assigned to a configured provider connection"
+              title={
+                providerId === 'ollama'
+                  ? 'Runs locally via Ollama with no API key'
+                  : 'Assigned to a configured provider connection'
+              }
             >
               <CheckCircle2 size={12} className="inline-icon text-success" aria-hidden="true" />
-              Connected
+              {providerId === 'ollama' ? 'Local AI (Ollama)' : 'Connected'}
             </span>
           ) : (
             <span

@@ -1,5 +1,6 @@
 import type { OllamaServerHealthDto, OllamaHealthState } from '../../../shared/ollama-runtime'
 import type { OllamaRunningModelDto } from '../../../shared/ollama-recommendations'
+import type { LocalModelTestResultDto } from '../../../shared/ollama-onboarding'
 import type {
   ConnectionTestResult,
   GenerateTextOptions,
@@ -50,6 +51,7 @@ function composeTimeoutAbortSignal(
   signal: AbortSignal
   isTimedOut: () => boolean
   isCallerAborted: () => boolean
+  touch: () => void
   cleanup: () => void
 } {
   const controller = new AbortController()
@@ -62,6 +64,23 @@ function composeTimeoutAbortSignal(
       clearTimeout(timer)
       timer = undefined
     }
+  }
+
+  const scheduleTimeout = (): void => {
+    clearTimer()
+    timer = setTimeout(() => {
+      timer = undefined
+      if (callerAborted || controller.signal.aborted) {
+        return
+      }
+      timedOut = true
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort)
+      }
+      controller.abort(
+        new DOMException(`Ollama request timed out after ${timeoutMs}ms.`, 'TimeoutError')
+      )
+    }, timeoutMs)
   }
 
   const onCallerAbort = (): void => {
@@ -82,30 +101,24 @@ function composeTimeoutAbortSignal(
         signal: controller.signal,
         isTimedOut: () => false,
         isCallerAborted: () => true,
+        touch: () => {},
         cleanup: () => {}
       }
     }
     callerSignal.addEventListener('abort', onCallerAbort, { once: true })
   }
 
-  timer = setTimeout(() => {
-    timer = undefined
-    if (callerAborted || controller.signal.aborted) {
-      return
-    }
-    timedOut = true
-    if (callerSignal) {
-      callerSignal.removeEventListener('abort', onCallerAbort)
-    }
-    controller.abort(
-      new DOMException(`Ollama request timed out after ${timeoutMs}ms.`, 'TimeoutError')
-    )
-  }, timeoutMs)
+  scheduleTimeout()
 
   return {
     signal: controller.signal,
     isTimedOut: () => timedOut,
     isCallerAborted: () => callerAborted,
+    touch: () => {
+      if (!timedOut && !callerAborted && !controller.signal.aborted) {
+        scheduleTimeout()
+      }
+    },
     cleanup: () => {
       clearTimer()
       if (callerSignal) {
@@ -242,6 +255,7 @@ export class OllamaAdapter implements ProviderAdapter {
   private readonly showTimeoutMs: number
   private readonly generationTimeoutMs: number
   private readonly pullTimeoutMs: number
+  private readonly thinkingCapabilityCache = new Map<string, boolean>()
 
   constructor(options: OllamaAdapterOptions = {}) {
     this.baseURL = validateOllamaBaseUrl(options.baseURL ?? OLLAMA_DEFAULT_BASE_URL)
@@ -388,7 +402,12 @@ export class OllamaAdapter implements ProviderAdapter {
         this.showTimeoutMs,
         signal
       )
-      return parseOllamaShowResponse(data)
+      const show = parseOllamaShowResponse(data)
+      const supportsThinking =
+        Array.isArray(show.capabilities) &&
+        show.capabilities.some((c) => typeof c === 'string' && c.toLowerCase() === 'thinking')
+      this.thinkingCapabilityCache.set(`${baseUrl}|${idCheck.data}`, supportsThinking)
+      return show
     } catch (err) {
       throw new ProviderAdapterError(sanitizeOllamaError(err, { modelId: idCheck.data }))
     }
@@ -914,6 +933,9 @@ export class OllamaAdapter implements ProviderAdapter {
           break
         }
 
+        // Extend active streaming deadline whenever Ollama delivers live bytes
+        composed.touch()
+
         buffer += decoder.decode(value, { stream: true })
         const lines = buffer.split(/\r?\n/)
         buffer = lines.pop() ?? ''
@@ -1066,6 +1088,181 @@ export class OllamaAdapter implements ProviderAdapter {
     }
   }
 
+  /**
+   * Executes a minimal, bounded local inference verification against POST /api/chat
+   * using only the validated local Ollama endpoint (never cloud, never persisted).
+   */
+  public async testLocalModelInference(
+    modelId: string,
+    options: {
+      readonly endpointUrl?: string
+      readonly prompt?: string
+      readonly maxTokens?: number
+      readonly timeoutMs?: number
+      readonly signal?: AbortSignal
+    } = {}
+  ): Promise<LocalModelTestResultDto> {
+    const startMs = performance.now()
+    const idCheck = ollamaModelIdSchema.safeParse(modelId)
+    if (!idCheck.success) {
+      return {
+        success: false,
+        modelId: modelId.trim(),
+        endpointUrl: this.baseURL,
+        latencyMs: 0,
+        error: {
+          code: 'INVALID_REQUEST',
+          message: 'Invalid Ollama model identifier.',
+          retryable: false
+        },
+        testedAt: Date.now()
+      }
+    }
+
+    let baseUrl: string
+    try {
+      baseUrl = this.resolveTargetBaseUrl(options.endpointUrl)
+    } catch (err) {
+      const sanitized = sanitizeOllamaError(err, { modelId: idCheck.data })
+      return {
+        success: false,
+        modelId: idCheck.data,
+        endpointUrl: this.baseURL,
+        latencyMs: Math.max(0, Math.round(performance.now() - startMs)),
+        error: {
+          code: sanitized.code,
+          message: sanitized.message,
+          retryable: sanitized.retryable
+        },
+        testedAt: Date.now()
+      }
+    }
+
+    const prompt = options.prompt ?? 'Reply with exactly: Orbit is ready.'
+    const maxTokens = Math.min(64, Math.max(8, options.maxTokens ?? 32))
+    const timeoutMs = Math.min(45_000, Math.max(2_000, options.timeoutMs ?? 25_000))
+
+    try {
+      // Confirm model identity and chat capability via /api/show first
+      const showData = await this.showModel(idCheck.data, baseUrl, options.signal)
+      if (!isOllamaChatCapable(showData)) {
+        return {
+          success: false,
+          modelId: idCheck.data,
+          endpointUrl: baseUrl,
+          latencyMs: Math.max(0, Math.round(performance.now() - startMs)),
+          error: {
+            code: 'UNSUPPORTED_CAPABILITY',
+            message: `Model '${idCheck.data}' does not advertise chat completion support (it may be an embedding-only model).`,
+            retryable: false
+          },
+          testedAt: Date.now()
+        }
+      }
+
+      const supportsThinking =
+        Array.isArray(showData.capabilities) &&
+        showData.capabilities.some((c) => typeof c === 'string' && c.toLowerCase() === 'thinking')
+
+      const payload: Record<string, unknown> = {
+        model: idCheck.data,
+        messages: [{ role: 'user', content: prompt }],
+        stream: false,
+        ...(supportsThinking ? { think: false } : {}),
+        options: {
+          temperature: 0,
+          num_predict: maxTokens
+        }
+      }
+
+      const { data } = await this.fetchJson<unknown>(
+        baseUrl,
+        '/api/chat',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        },
+        timeoutMs,
+        options.signal
+      )
+
+      const parsed = ollamaChatResponseSchema.safeParse(data)
+      if (!parsed.success) {
+        return {
+          success: false,
+          modelId: idCheck.data,
+          endpointUrl: baseUrl,
+          latencyMs: Math.max(0, Math.round(performance.now() - startMs)),
+          error: {
+            code: 'SERVER_ERROR',
+            message: 'Ollama /api/chat returned a malformed verification response.',
+            retryable: true
+          },
+          testedAt: Date.now()
+        }
+      }
+
+      if (parsed.data.error) {
+        const sanitized = sanitizeOllamaError(
+          { message: parsed.data.error },
+          { modelId: idCheck.data }
+        )
+        return {
+          success: false,
+          modelId: idCheck.data,
+          endpointUrl: baseUrl,
+          latencyMs: Math.max(0, Math.round(performance.now() - startMs)),
+          error: {
+            code: sanitized.code,
+            message: sanitized.message,
+            retryable: sanitized.retryable
+          },
+          testedAt: Date.now()
+        }
+      }
+
+      const content = parsed.data.message?.content?.trim() ?? ''
+      if (!content) {
+        return {
+          success: false,
+          modelId: idCheck.data,
+          endpointUrl: baseUrl,
+          latencyMs: Math.max(0, Math.round(performance.now() - startMs)),
+          error: {
+            code: 'SERVER_ERROR',
+            message: `Model '${idCheck.data}' did not produce a non-empty verification reply.`,
+            retryable: true
+          },
+          testedAt: Date.now()
+        }
+      }
+
+      return {
+        success: true,
+        modelId: idCheck.data,
+        endpointUrl: baseUrl,
+        responseText: content.slice(0, 200),
+        latencyMs: Math.max(0, Math.round(performance.now() - startMs)),
+        testedAt: Date.now()
+      }
+    } catch (err) {
+      const sanitized = sanitizeOllamaError(err, { modelId: idCheck.data })
+      return {
+        success: false,
+        modelId: idCheck.data,
+        endpointUrl: baseUrl,
+        latencyMs: Math.max(0, Math.round(performance.now() - startMs)),
+        error: {
+          code: sanitized.code,
+          message: sanitized.message,
+          retryable: sanitized.retryable
+        },
+        testedAt: Date.now()
+      }
+    }
+  }
+
   private async verifyRequestedCapabilities(
     baseUrl: string,
     options: GenerateTextOptions
@@ -1114,9 +1311,33 @@ export class OllamaAdapter implements ProviderAdapter {
     }
   }
 
+  private shouldDisableThinkingForChat(baseUrl: string, options: GenerateTextOptions): boolean {
+    const trimmedId = options.modelId.trim()
+    const cacheKey = `${baseUrl}|${trimmedId}`
+    if (this.thinkingCapabilityCache.has(cacheKey)) {
+      return this.thinkingCapabilityCache.get(cacheKey) === true
+    }
+
+    const descriptor =
+      (options.connectionId
+        ? providerRegistry.getModel('ollama', trimmedId, options.connectionId)
+        : undefined) ?? providerRegistry.getModels('ollama').find((m) => m.id === trimmedId)
+
+    if (descriptor) {
+      const supportsThinking =
+        descriptor.providerCapabilities?.reasoning === true ||
+        Boolean(descriptor.capabilitiesList?.some((c) => c.toLowerCase() === 'thinking'))
+      this.thinkingCapabilityCache.set(cacheKey, supportsThinking)
+      return supportsThinking
+    }
+
+    return false
+  }
+
   private buildChatRequestBody(
     options: GenerateTextOptions,
-    stream: boolean
+    stream: boolean,
+    disableThinking = false
   ): Record<string, unknown> {
     const modelOptions: Record<string, unknown> = {}
     if (typeof options.temperature === 'number' && Number.isFinite(options.temperature)) {
@@ -1129,7 +1350,8 @@ export class OllamaAdapter implements ProviderAdapter {
     const body: Record<string, unknown> = {
       model: options.modelId.trim(),
       messages: buildOllamaChatMessages(options),
-      stream
+      stream,
+      ...(disableThinking ? { think: false } : {})
     }
 
     if (Object.keys(modelOptions).length > 0) {
@@ -1169,7 +1391,11 @@ export class OllamaAdapter implements ProviderAdapter {
     const baseUrl = this.resolveTargetBaseUrl(options.endpointUrl)
     await this.verifyRequestedCapabilities(baseUrl, options)
 
-    const requestBody = this.buildChatRequestBody(options, false)
+    const requestBody = this.buildChatRequestBody(
+      options,
+      false,
+      this.shouldDisableThinkingForChat(baseUrl, options)
+    )
 
     try {
       const { data } = await this.fetchJson<unknown>(
@@ -1208,8 +1434,13 @@ export class OllamaAdapter implements ProviderAdapter {
       }
 
       const toolCalls = extractOllamaToolCalls(parsed.data)
+      const msgContent = parsed.data.message.content ?? ''
+      const fallbackThinking =
+        !msgContent && (!toolCalls || toolCalls.length === 0)
+          ? (parsed.data.message.thinking?.trim() ?? '')
+          : ''
       return {
-        text: parsed.data.message.content ?? '',
+        text: msgContent || fallbackThinking,
         ...(toolCalls ? { toolCalls } : {}),
         finishReason: mapOllamaFinishReason(parsed.data.done_reason, toolCalls),
         usage: extractOllamaUsage(parsed.data)
@@ -1252,7 +1483,11 @@ export class OllamaAdapter implements ProviderAdapter {
     }
 
     const composed = composeTimeoutAbortSignal(this.generationTimeoutMs, options.abortSignal)
-    const requestBody = this.buildChatRequestBody(options, true)
+    const requestBody = this.buildChatRequestBody(
+      options,
+      true,
+      this.shouldDisableThinkingForChat(baseUrl, options)
+    )
 
     let response: Response
     try {
@@ -1320,6 +1555,9 @@ export class OllamaAdapter implements ProviderAdapter {
     const decoder = new TextDecoder('utf-8', { fatal: false })
     let buffer = ''
     let doneReceived = false
+    let hasEmittedContent = false
+    let hasEmittedToolCall = false
+    let accumulatedThinking = ''
 
     const processLine = (rawLine: string): { chunks: StreamTextChunk[]; terminal: boolean } => {
       const trimmed = rawLine.trim()
@@ -1373,13 +1611,20 @@ export class OllamaAdapter implements ProviderAdapter {
       }
 
       const chunks: StreamTextChunk[] = []
+      const thinkingDelta = data.message?.thinking
+      if (typeof thinkingDelta === 'string' && thinkingDelta.length > 0) {
+        accumulatedThinking += thinkingDelta
+      }
+
       const textDelta = data.message?.content
       if (typeof textDelta === 'string' && textDelta.length > 0) {
+        hasEmittedContent = true
         chunks.push({ type: 'text-delta', textDelta })
       }
 
       const toolCalls = extractOllamaToolCalls(data)
       if (toolCalls) {
+        hasEmittedToolCall = true
         for (const tc of toolCalls) {
           chunks.push({ type: 'tool-call', toolCall: tc })
         }
@@ -1387,6 +1632,10 @@ export class OllamaAdapter implements ProviderAdapter {
 
       if (data.done === true) {
         doneReceived = true
+        if (!hasEmittedContent && !hasEmittedToolCall && accumulatedThinking.trim().length > 0) {
+          hasEmittedContent = true
+          chunks.push({ type: 'text-delta', textDelta: accumulatedThinking.trim() })
+        }
         chunks.push({
           type: 'finish',
           finishReason: mapOllamaFinishReason(data.done_reason, toolCalls),
@@ -1430,6 +1679,9 @@ export class OllamaAdapter implements ProviderAdapter {
         if (done) {
           break
         }
+
+        // Extend active streaming deadline whenever Ollama delivers live bytes
+        composed.touch()
 
         buffer += decoder.decode(value, { stream: true })
         const lines = buffer.split(/\r?\n/)

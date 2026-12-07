@@ -1,10 +1,12 @@
 import { ReactElement } from 'react'
 import { Bot, Loader2, AlertCircle, RefreshCw } from 'lucide-react'
 import type { BotDto } from '../../../../shared/bots'
+import type { ProviderId } from '../../../../shared/providers'
 import { BotCard } from './BotCard'
 
 export interface BotListProps {
   readonly bots: readonly BotDto[]
+  readonly providerByConnectionId?: Readonly<Record<string, ProviderId>>
   readonly isLoading?: boolean
   readonly error?: string | null
   readonly onRetry?: () => void
@@ -21,6 +23,7 @@ export interface BotListProps {
 
 export function BotList({
   bots,
+  providerByConnectionId,
   isLoading = false,
   error = null,
   onRetry,
@@ -101,6 +104,9 @@ export function BotList({
         <div key={bot.id} role="listitem" className="bot-grid-item">
           <BotCard
             bot={bot}
+            providerId={
+              bot.providerConnectionId ? providerByConnectionId?.[bot.providerConnectionId] : undefined
+            }
             onSelect={onSelectBot}
             onEdit={onEditBot}
             onArchive={onArchiveBot}

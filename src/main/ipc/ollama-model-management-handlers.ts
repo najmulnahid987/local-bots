@@ -271,7 +271,9 @@ export function registerOllamaModelManagementIpcHandlers(
         assertAuthorizedSender(event)
         const parsed = ollamaDeleteConfirmRequestSchema.safeParse(rawPayload)
         if (!parsed.success) {
-          throw makeValidationError('Model deletion requires explicit confirmation and a valid model ID.')
+          throw makeValidationError(
+            'Model deletion requires explicit confirmation and a valid model ID.'
+          )
         }
         return await managerService.deleteModel(parsed.data.modelId, parsed.data.confirmed)
       } catch (err) {

@@ -5,7 +5,7 @@ export const OLLAMA_DOCS_API_URL = 'https://docs.ollama.com/api'
 export const DEFAULT_OLLAMA_CONNECTION_TEST_TIMEOUT_MS = 5_000
 export const DEFAULT_OLLAMA_DISCOVERY_TIMEOUT_MS = 10_000
 export const DEFAULT_OLLAMA_SHOW_TIMEOUT_MS = 5_000
-export const DEFAULT_OLLAMA_GENERATION_TIMEOUT_MS = 120_000
+export const DEFAULT_OLLAMA_GENERATION_TIMEOUT_MS = 180_000
 export const DEFAULT_OLLAMA_PULL_TIMEOUT_MS = 1_800_000
 
 const SAFE_OLLAMA_MODEL_ID_REGEX = /^[a-zA-Z0-9._:/-]+$/
@@ -158,4 +158,5 @@ export interface OllamaAdapterOptions {
   readonly discoveryTimeoutMs?: number
   readonly showTimeoutMs?: number
   readonly generationTimeoutMs?: number
+  readonly pullTimeoutMs?: number
 }

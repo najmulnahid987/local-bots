@@ -134,6 +134,8 @@ import {
   OLLAMA_RECOMMENDATIONS_IPC_CHANNELS,
   OllamaRuntimeBridgeError,
   type OllamaRuntimeApi,
+  type OllamaEndpointConfigDto,
+  type OllamaUpdateEndpointResultDto,
   type OllamaRuntimeStatusDto,
   type OllamaServerHealthDto,
   type OllamaStartResultDto,
@@ -153,7 +155,14 @@ import {
   type OllamaInstalledModelsListResultDto,
   type OllamaModelDetailsResultDto,
   type OllamaDeletePreflightDto,
-  type OllamaDeleteResultDto
+  type OllamaDeleteResultDto,
+  OLLAMA_ONBOARDING_IPC_CHANNELS,
+  OllamaOnboardingBridgeError,
+  type OllamaOnboardingApi,
+  type PersistedOnboardingStateDto,
+  type UpdateOnboardingStateInput,
+  type LocalModelTestResultDto,
+  type ProviderId
 } from '../shared/ipc'
 
 /**
@@ -1638,6 +1647,22 @@ export function createOllamaRuntimeApi(ipc: typeof ipcRenderer): OllamaRuntimeAp
       } catch (err) {
         throw normalizeOllamaRuntimeBridgeError(err)
       }
+    },
+
+    getEndpoint: async (): Promise<OllamaEndpointConfigDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_RUNTIME_IPC_CHANNELS.GET_ENDPOINT)
+      } catch (err) {
+        throw normalizeOllamaRuntimeBridgeError(err)
+      }
+    },
+
+    updateEndpoint: async (endpointUrl: string): Promise<OllamaUpdateEndpointResultDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_RUNTIME_IPC_CHANNELS.UPDATE_ENDPOINT, { endpointUrl })
+      } catch (err) {
+        throw normalizeOllamaRuntimeBridgeError(err)
+      }
     }
   }
 }
@@ -1786,6 +1811,99 @@ export function createOllamaModelsApi(ipc: typeof ipcRenderer): OllamaModelManag
   }
 }
 
+export function normalizeOllamaOnboardingBridgeError(error: unknown): OllamaOnboardingBridgeError {
+  if (error instanceof OllamaOnboardingBridgeError) {
+    return error
+  }
+  const rawMsg = error instanceof Error ? error.message : String(error)
+  const jsonMatch = rawMsg.match(/\{[\s\S]*"code"[\s\S]*"message"[\s\S]*\}/)
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        code?: string
+        message?: string
+        retryable?: boolean
+      }
+      if (parsed.code && parsed.message) {
+        return new OllamaOnboardingBridgeError(
+          parsed.message,
+          parsed.code,
+          Boolean(parsed.retryable)
+        )
+      }
+    } catch {
+      // Fall through to default normalization
+    }
+  }
+
+  return new OllamaOnboardingBridgeError(rawMsg, 'OLLAMA_ONBOARDING_ERROR', false)
+}
+
+export function createOllamaOnboardingApi(ipc: typeof ipcRenderer): OllamaOnboardingApi {
+  return {
+    getState: async (): Promise<PersistedOnboardingStateDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_ONBOARDING_IPC_CHANNELS.GET_STATE)
+      } catch (err) {
+        throw normalizeOllamaOnboardingBridgeError(err)
+      }
+    },
+
+    updateState: async (
+      input: UpdateOnboardingStateInput
+    ): Promise<PersistedOnboardingStateDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_ONBOARDING_IPC_CHANNELS.UPDATE_STATE, input)
+      } catch (err) {
+        throw normalizeOllamaOnboardingBridgeError(err)
+      }
+    },
+
+    completeLocalSetup: async (modelId: string): Promise<PersistedOnboardingStateDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_ONBOARDING_IPC_CHANNELS.COMPLETE_LOCAL, { modelId })
+      } catch (err) {
+        throw normalizeOllamaOnboardingBridgeError(err)
+      }
+    },
+
+    completeCloudSetup: async (providerId?: ProviderId): Promise<PersistedOnboardingStateDto> => {
+      try {
+        return await ipc.invoke(
+          OLLAMA_ONBOARDING_IPC_CHANNELS.COMPLETE_CLOUD,
+          providerId ? { providerId } : undefined
+        )
+      } catch (err) {
+        throw normalizeOllamaOnboardingBridgeError(err)
+      }
+    },
+
+    dismissOnboarding: async (): Promise<PersistedOnboardingStateDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_ONBOARDING_IPC_CHANNELS.DISMISS)
+      } catch (err) {
+        throw normalizeOllamaOnboardingBridgeError(err)
+      }
+    },
+
+    reopenOnboarding: async (): Promise<PersistedOnboardingStateDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_ONBOARDING_IPC_CHANNELS.REOPEN)
+      } catch (err) {
+        throw normalizeOllamaOnboardingBridgeError(err)
+      }
+    },
+
+    testLocalModel: async (modelId: string): Promise<LocalModelTestResultDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_ONBOARDING_IPC_CHANNELS.TEST_LOCAL_MODEL, { modelId })
+      } catch (err) {
+        throw normalizeOllamaOnboardingBridgeError(err)
+      }
+    }
+  }
+}
+
 // Bounded, typed APIs exposed to the Renderer
 export const api = {
   ping: (request: PingRequest): Promise<PingResponse> => {
@@ -1794,6 +1912,7 @@ export const api = {
   providers: createProvidersApi(ipcRenderer),
   ollamaRuntime: createOllamaRuntimeApi(ipcRenderer),
   ollamaModels: createOllamaModelsApi(ipcRenderer),
+  ollamaOnboarding: createOllamaOnboardingApi(ipcRenderer),
   knowledgeBases: createKnowledgeBasesApi(ipcRenderer),
   knowledgeDocuments: createKnowledgeDocumentsApi(ipcRenderer),
   bots: createBotsApi(ipcRenderer),

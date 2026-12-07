@@ -14,7 +14,7 @@ import type {
 } from '../../../shared/ollama-model-management'
 import type { ModelDescriptorDto } from '../../../shared/providers'
 import type { ProviderError } from '../types'
-import { OLLAMA_DEFAULT_BASE_URL } from './endpoint-security'
+import { OLLAMA_DEFAULT_BASE_URL, validateOllamaBaseUrl } from './endpoint-security'
 import { ProviderAdapterError, sanitizeOllamaError } from './errors'
 import type { HardwareDetectionService } from './hardware-detection-service'
 import { LocalModelCatalog } from './local-model-catalog'
@@ -88,7 +88,7 @@ export class OllamaModelManagerService {
   private readonly runtimeService: OllamaRuntimeService
   private readonly hardwareService: HardwareDetectionService
   private readonly catalog: LocalModelCatalog
-  private readonly endpointUrl: string
+  private endpointUrl: string
   private readonly listBotsReferencingModel: (modelId: string) => readonly OllamaBotReferenceDto[]
   private readonly generateOperationId: () => string
   private readonly nowFn: () => number
@@ -102,10 +102,19 @@ export class OllamaModelManagerService {
     this.runtimeService = options.runtimeService
     this.hardwareService = options.hardwareService
     this.catalog = options.catalog ?? new LocalModelCatalog()
-    this.endpointUrl = options.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL
+    this.endpointUrl = validateOllamaBaseUrl(options.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
     this.listBotsReferencingModel = options.listBotsReferencingModel ?? (() => [])
     this.generateOperationId = options.generateOperationId ?? randomUUID
     this.nowFn = options.nowFn ?? Date.now
+  }
+
+  public getEndpointUrl(): string {
+    return this.endpointUrl
+  }
+
+  public setEndpointUrl(rawEndpointUrl?: string): string {
+    this.endpointUrl = validateOllamaBaseUrl(rawEndpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
+    return this.endpointUrl
   }
 
   public getPullStatus(): OllamaPullProgressDto | null {
@@ -716,8 +725,7 @@ export class OllamaModelManagerService {
       throw new ProviderAdapterError({
         code: 'NETWORK_ERROR',
         message:
-          preList.errorMessage ??
-          'Cannot delete model because Ollama server could not be reached.',
+          preList.errorMessage ?? 'Cannot delete model because Ollama server could not be reached.',
         retryable: true
       })
     }

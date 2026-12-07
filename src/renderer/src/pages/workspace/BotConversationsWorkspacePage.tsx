@@ -13,13 +13,17 @@ import {
   X,
   Brain,
   MessageSquare,
-  CheckCircle2
+  CheckCircle2,
+  Play,
+  ExternalLink,
+  Settings
 } from 'lucide-react'
 import {
   getBotResponsePolicyMeta,
   resolveBotResponsePolicy,
   type BotDto
 } from '../../../../shared/bots'
+import type { OllamaRuntimeStatusDto } from '../../../../shared/ollama-runtime'
 import type {
   CitationDto,
   ResolvedCitationTargetDto,
@@ -53,6 +57,10 @@ export function BotConversationsWorkspacePage(): ReactElement {
   const [botLoading, setBotLoading] = useState<boolean>(Boolean(isValidBotId && botId))
   const [botError, setBotError] = useState<string | null>(null)
   const [isClearDialogOpen, setIsClearDialogOpen] = useState<boolean>(false)
+  const [isLocalOllamaBot, setIsLocalOllamaBot] = useState<boolean>(false)
+  const [localRuntimeStatus, setLocalRuntimeStatus] = useState<OllamaRuntimeStatusDto | null>(null)
+  const [isRecoveringOllama, setIsRecoveringOllama] = useState<boolean>(false)
+  const [ollamaRecoveryNotice, setOllamaRecoveryNotice] = useState<string | null>(null)
 
   const botRequestIdRef = useRef<number>(0)
 
@@ -84,6 +92,21 @@ export function BotConversationsWorkspacePage(): ReactElement {
             setBot(fetched)
             if (!fetched) {
               setBotError('The requested Bot does not exist or has been deleted.')
+            } else if (fetched.providerConnectionId && window.api?.providers?.listConnections) {
+              void window.api.providers
+                .listConnections()
+                .then((conns) => {
+                  if (!isCurrent) return
+                  const matched = conns.find((c) => c.id === fetched.providerConnectionId)
+                  setIsLocalOllamaBot(
+                    Boolean(matched && (matched.providerId === 'ollama' || matched.authMode === 'none'))
+                  )
+                })
+                .catch(() => {
+                  // Non-blocking
+                })
+            } else {
+              setIsLocalOllamaBot(false)
             }
           }
         } else {
@@ -258,6 +281,59 @@ export function BotConversationsWorkspacePage(): ReactElement {
   })
   const [memoryNotification, setMemoryNotification] = useState<string | null>(null)
 
+  // Check local Ollama runtime lazily when a local Bot hits an execution error (no noisy polling)
+  const activeExecutionError = turnError?.message ?? agentTask.error ?? null
+  useEffect(() => {
+    if (!isLocalOllamaBot || !activeExecutionError || !window.api?.ollamaRuntime?.detectRuntime) {
+      return
+    }
+    let isCurrent = true
+    void window.api.ollamaRuntime
+      .detectRuntime()
+      .then((status) => {
+        if (isCurrent) {
+          setLocalRuntimeStatus(status)
+        }
+      })
+      .catch(() => {
+        // Non-blocking
+      })
+    return () => {
+      isCurrent = false
+    }
+  }, [isLocalOllamaBot, activeExecutionError])
+
+  const effectiveLocalRuntimeStatus =
+    isLocalOllamaBot && activeExecutionError ? localRuntimeStatus : null
+
+  const handleStartLocalOllama = async (): Promise<void> => {
+    if (!window.api?.ollamaRuntime?.startRuntime) return
+    setIsRecoveringOllama(true)
+    setOllamaRecoveryNotice(null)
+    try {
+      const res = await window.api.ollamaRuntime.startRuntime()
+      setLocalRuntimeStatus(res.status)
+      if (res.success) {
+        setOllamaRecoveryNotice('Ollama started cleanly. You can retry your message now.')
+      } else {
+        setOllamaRecoveryNotice(res.errorMessage ?? 'Unable to start Ollama automatically.')
+      }
+    } catch (err: unknown) {
+      setOllamaRecoveryNotice(err instanceof Error ? err.message : 'Unable to start Ollama.')
+    } finally {
+      setIsRecoveringOllama(false)
+    }
+  }
+
+  const handleDownloadOllama = async (): Promise<void> => {
+    if (!window.api?.ollamaRuntime?.openDownloadPage) return
+    try {
+      await window.api.ollamaRuntime.openDownloadPage()
+    } catch {
+      // Non-blocking
+    }
+  }
+
   // Re-attach any active background agent run discovered in SQLite if not yet tracked in store
   const { activeRunId: activeAgentRunId, attachRun: attachAgentRun } = agentTask
   useEffect(() => {
@@ -324,11 +400,11 @@ export function BotConversationsWorkspacePage(): ReactElement {
   const effectiveApprovalTarget =
     activeApprovalTarget ??
     (agentTaskEvents.pendingApproval &&
-    dismissedApprovalId !== agentTaskEvents.pendingApproval.requestId
+      dismissedApprovalId !== agentTaskEvents.pendingApproval.requestId
       ? {
-          agentRunId: agentTaskEvents.pendingApproval.agentRunId,
-          approvalRequestId: agentTaskEvents.pendingApproval.requestId
-        }
+        agentRunId: agentTaskEvents.pendingApproval.agentRunId,
+        approvalRequestId: agentTaskEvents.pendingApproval.requestId
+      }
       : null)
   const effectiveApprovalModalOpen =
     Boolean(effectiveApprovalTarget) &&
@@ -562,25 +638,25 @@ export function BotConversationsWorkspacePage(): ReactElement {
         onReviewApproval={
           agentTaskEvents.pendingApproval
             ? () => {
-                setActiveApprovalTarget({
-                  agentRunId: agentTaskEvents.pendingApproval!.agentRunId,
-                  approvalRequestId: agentTaskEvents.pendingApproval!.requestId
-                })
-                setIsApprovalModalOpen(true)
-              }
+              setActiveApprovalTarget({
+                agentRunId: agentTaskEvents.pendingApproval!.agentRunId,
+                approvalRequestId: agentTaskEvents.pendingApproval!.requestId
+              })
+              setIsApprovalModalOpen(true)
+            }
             : undefined
         }
         hasPendingApproval={Boolean(agentTaskEvents.pendingApproval)}
         onSaveAsMemory={
           (agentTaskEvents.runStatus ?? agentTask.status) === 'completed'
             ? () => {
-                const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
-                setTaskSummaryModal({
-                  isOpen: true,
-                  content: lastAssistant?.content ?? 'Task completed successfully with findings.',
-                  taskTitle: 'Completed Agent Task'
-                })
-              }
+              const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
+              setTaskSummaryModal({
+                isOpen: true,
+                content: lastAssistant?.content ?? 'Task completed successfully with findings.',
+                taskTitle: 'Completed Agent Task'
+              })
+            }
             : undefined
         }
       />
@@ -664,6 +740,15 @@ export function BotConversationsWorkspacePage(): ReactElement {
                 <Cpu size={12} className="inline-icon" aria-hidden="true" />
                 <code className="bot-model-code">{bot.modelId}</code>
               </span>
+              {isLocalOllamaBot && (
+                <span
+                  className="status-badge status-badge-active"
+                  data-testid="bot-local-ai-badge"
+                  style={{ marginLeft: '6px', fontSize: '10.5px', padding: '1px 6px' }}
+                >
+                  Local AI · Ollama
+                </span>
+              )}
               {bot.description ? ` — ${bot.description}` : ''}
             </p>
           </div>
@@ -1007,7 +1092,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
                 </div>
               )}
 
-              {/* Generation Error Alert with Retry Action */}
+              {/* Generation Error Alert with Retry & Local Ollama Recovery Actions */}
               {turnError && (
                 <div
                   className="section-alert section-alert-error"
@@ -1019,35 +1104,97 @@ export function BotConversationsWorkspacePage(): ReactElement {
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
+                    flexWrap: 'wrap',
                     gap: '12px'
                   }}
                 >
-                  <span>
-                    Generation Error: {turnError.message}
-                    {turnError.retryable ? ' (Retryable)' : ''}
-                  </span>
+                  <div>
+                    <span>
+                      Generation Error: {turnError.message}
+                      {turnError.retryable ? ' (Retryable)' : ''}
+                    </span>
+                    {ollamaRecoveryNotice && (
+                      <div style={{ marginTop: '4px', fontSize: '11.5px', opacity: 0.9 }}>
+                        {ollamaRecoveryNotice}
+                      </div>
+                    )}
+                  </div>
 
-                  {canRetry && (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      data-testid="retry-turn-btn"
-                      aria-label="Retry generation"
-                      onClick={() => void handleRetry()}
-                      disabled={isGenerating || isTaskActive || isArchived}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        flexShrink: 0,
-                        padding: '3px 8px',
-                        fontSize: '11.5px'
-                      }}
-                    >
-                      <RotateCcw size={12} className="inline-icon" aria-hidden="true" />
-                      <span>Retry</span>
-                    </button>
-                  )}
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    {isLocalOllamaBot &&
+                      effectiveLocalRuntimeStatus?.classification === 'installed_stopped' && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          data-testid="chat-start-ollama-btn"
+                          disabled={isRecoveringOllama}
+                          onClick={() => void handleStartLocalOllama()}
+                          style={{ fontSize: '11.5px', padding: '3px 8px' }}
+                        >
+                          <Play size={12} className="inline-icon" aria-hidden="true" />
+                          <span>{isRecoveringOllama ? 'Starting Ollama...' : 'Start Ollama'}</span>
+                        </button>
+                      )}
+
+                    {isLocalOllamaBot &&
+                      effectiveLocalRuntimeStatus?.classification === 'not_installed' && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          data-testid="chat-download-ollama-btn"
+                          onClick={() => void handleDownloadOllama()}
+                          style={{ fontSize: '11.5px', padding: '3px 8px' }}
+                        >
+                          <ExternalLink size={12} className="inline-icon" aria-hidden="true" />
+                          <span>Download Ollama</span>
+                        </button>
+                      )}
+
+                    {isLocalOllamaBot && (
+                      <>
+                        <Link
+                          to={`/knowledge-bases/${kbId}/bots`}
+                          className="btn btn-secondary btn-sm"
+                          data-testid="chat-edit-bot-settings-link"
+                          style={{ fontSize: '11.5px', padding: '3px 8px' }}
+                        >
+                          <Settings size={12} className="inline-icon" aria-hidden="true" />
+                          <span>Bot Settings</span>
+                        </Link>
+                        <Link
+                          to="/settings/ollama"
+                          className="btn btn-secondary btn-sm"
+                          data-testid="chat-open-ollama-settings-link"
+                          style={{ fontSize: '11.5px', padding: '3px 8px' }}
+                        >
+                          <Cpu size={12} className="inline-icon" aria-hidden="true" />
+                          <span>Ollama Settings</span>
+                        </Link>
+                      </>
+                    )}
+
+                    {canRetry && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        data-testid="retry-turn-btn"
+                        aria-label="Retry generation"
+                        onClick={() => void handleRetry()}
+                        disabled={isGenerating || isTaskActive || isArchived}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          flexShrink: 0,
+                          padding: '3px 8px',
+                          fontSize: '11.5px'
+                        }}
+                      >
+                        <RotateCcw size={12} className="inline-icon" aria-hidden="true" />
+                        <span>Retry</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1057,9 +1204,43 @@ export function BotConversationsWorkspacePage(): ReactElement {
                   className="section-alert section-alert-error"
                   role="alert"
                   data-testid="agent-task-error-alert"
-                  style={{ margin: '8px 20px 0 20px', fontSize: '12px' }}
+                  style={{
+                    margin: '8px 20px 0 20px',
+                    fontSize: '12px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '10px'
+                  }}
                 >
                   <span>Agent Task Error: {agentTask.error}</span>
+                  {isLocalOllamaBot && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      {effectiveLocalRuntimeStatus?.classification === 'installed_stopped' && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          data-testid="agent-start-ollama-btn"
+                          disabled={isRecoveringOllama}
+                          onClick={() => void handleStartLocalOllama()}
+                          style={{ fontSize: '11.5px', padding: '3px 8px' }}
+                        >
+                          <Play size={12} className="inline-icon" aria-hidden="true" />
+                          <span>{isRecoveringOllama ? 'Starting Ollama...' : 'Start Ollama'}</span>
+                        </button>
+                      )}
+                      <Link
+                        to={`/knowledge-bases/${kbId}/bots`}
+                        className="btn btn-secondary btn-sm"
+                        data-testid="agent-edit-bot-settings-link"
+                        style={{ fontSize: '11.5px', padding: '3px 8px' }}
+                      >
+                        <Settings size={12} className="inline-icon" aria-hidden="true" />
+                        <span>Bot Settings</span>
+                      </Link>
+                    </div>
+                  )}
                 </div>
               )}
 

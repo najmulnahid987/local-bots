@@ -110,6 +110,7 @@ export interface BotIpcHandlerOptions {
   getMainWindow: () => BrowserWindowLike | BrowserWindow | null
   botManager: BotManagerService
   activeContext?: ActiveWorkspaceContext
+  providerManager?: import('../providers/provider-manager/provider-manager-service').ProviderManagerService
 }
 
 /**
@@ -117,7 +118,7 @@ export interface BotIpcHandlerOptions {
  * Enforces sender validation, session isolation, and strict input schema validation on every call.
  */
 export function registerBotIpcHandlers(options: BotIpcHandlerOptions): void {
-  const { getMainWindow, botManager, activeContext } = options
+  const { getMainWindow, botManager, activeContext, providerManager } = options
 
   const assertAuthorizedSender = (
     event: IpcSenderEventLike
@@ -175,6 +176,9 @@ export function registerBotIpcHandlers(options: BotIpcHandlerOptions): void {
     try {
       const { sessionId } = assertAuthorizedSender(event)
       const payload = validateBotIpcPayload(botCreateIpcSchema, rawPayload)
+      if (providerManager && payload.providerConnectionId) {
+        await providerManager.refreshOllamaModelsIfConnected(payload.providerConnectionId)
+      }
       return botManager.createBot(sessionId, payload)
     } catch (err) {
       throw formatBotIpcError(err)
@@ -187,6 +191,15 @@ export function registerBotIpcHandlers(options: BotIpcHandlerOptions): void {
     try {
       const { sessionId } = assertAuthorizedSender(event)
       const { id, input } = validateBotIpcPayload(botUpdateIpcSchema, rawPayload)
+      if (providerManager) {
+        const effectiveConnId =
+          input.providerConnectionId !== undefined
+            ? input.providerConnectionId
+            : botManager.getBot(sessionId, id)?.providerConnectionId
+        if (effectiveConnId) {
+          await providerManager.refreshOllamaModelsIfConnected(effectiveConnId)
+        }
+      }
       return botManager.updateBot(sessionId, id, input)
     } catch (err) {
       throw formatBotIpcError(err)

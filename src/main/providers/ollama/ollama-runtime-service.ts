@@ -97,7 +97,7 @@ export class OllamaRuntimeService {
   private readonly adapter: OllamaAdapter
   private readonly providerManager?: ProviderManagerService
   private readonly platformProbe: OllamaPlatformProbe
-  private readonly endpointUrl: string
+  private endpointUrl: string
   private readonly openExternalUrl: (url: string) => Promise<void>
   private readonly startupTimeoutMs: number
   private readonly pollIntervalsMs: readonly number[]
@@ -114,6 +114,19 @@ export class OllamaRuntimeService {
     this.openExternalUrl = options.openExternalUrl ?? defaultOpenExternalUrl
     this.startupTimeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS
     this.pollIntervalsMs = options.pollIntervalsMs ?? DEFAULT_POLL_INTERVALS_MS
+  }
+
+  public getEndpointUrl(): string {
+    return this.endpointUrl
+  }
+
+  public setEndpointUrl(rawEndpointUrl?: string): string {
+    const validated = validateOllamaBaseUrl(rawEndpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
+    if (validated !== this.endpointUrl) {
+      this.endpointUrl = validated
+      this.latestStatus = null
+    }
+    return this.endpointUrl
   }
 
   public async checkHealth(signal?: AbortSignal): Promise<OllamaServerHealthDto> {

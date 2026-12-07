@@ -11,7 +11,8 @@ import type {
   DeletionApi,
   PrivacyApi,
   OllamaRuntimeApi,
-  OllamaModelManagementApi
+  OllamaModelManagementApi,
+  OllamaOnboardingApi
 } from '../shared/ipc'
 import type { AgentApi } from './index'
 
@@ -31,6 +32,7 @@ export interface AppApi {
   privacy?: PrivacyApi
   ollamaRuntime?: OllamaRuntimeApi
   ollamaModels?: OllamaModelManagementApi
+  ollamaOnboarding?: OllamaOnboardingApi
 }
 
 declare global {

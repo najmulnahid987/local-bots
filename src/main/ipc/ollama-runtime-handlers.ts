@@ -2,11 +2,14 @@ import { ipcMain, BrowserWindow } from 'electron'
 import {
   OLLAMA_RUNTIME_IPC_CHANNELS,
   ollamaRuntimeEmptyRequestSchema,
+  ollamaUpdateEndpointRequestSchema,
+  type OllamaEndpointConfigDto,
   type OllamaModelDiscoveryResultDto,
   type OllamaOpenDownloadResultDto,
   type OllamaRuntimeStatusDto,
   type OllamaServerHealthDto,
-  type OllamaStartResultDto
+  type OllamaStartResultDto,
+  type OllamaUpdateEndpointResultDto
 } from '../../shared/ollama-runtime'
 import {
   OLLAMA_RECOMMENDATIONS_IPC_CHANNELS,
@@ -18,6 +21,7 @@ import {
 import { HardwareDetectionService } from '../providers/ollama/hardware-detection-service'
 import { ModelRecommendationService } from '../providers/ollama/model-recommendation-service'
 import { OllamaRuntimeService } from '../providers/ollama/ollama-runtime-service'
+import { OLLAMA_DEFAULT_BASE_URL, validateOllamaBaseUrl } from '../providers/ollama/endpoint-security'
 import { sanitizeOllamaError } from '../providers/ollama/errors'
 import { validateIpcSender, type BrowserWindowLike, type IpcSenderEventLike } from '../security'
 
@@ -68,6 +72,7 @@ export interface OllamaRuntimeIpcServices {
   readonly runtimeService: OllamaRuntimeService
   readonly hardwareService?: HardwareDetectionService
   readonly recommendationService?: ModelRecommendationService
+  readonly onEndpointUpdated?: (endpointUrl: string) => Promise<void> | void
 }
 
 /**
@@ -91,6 +96,10 @@ export function registerOllamaRuntimeIpcHandlers(
     servicesOrRuntime instanceof OllamaRuntimeService
       ? undefined
       : servicesOrRuntime.recommendationService
+  const onEndpointUpdated =
+    servicesOrRuntime instanceof OllamaRuntimeService
+      ? undefined
+      : servicesOrRuntime.onEndpointUpdated
   const assertAuthorizedSender = (event: IpcSenderEventLike): BrowserWindowLike => {
     const mainWindow = getMainWindow()
     if (!validateIpcSender(event, mainWindow)) {
@@ -257,6 +266,63 @@ export function registerOllamaRuntimeIpcHandlers(
         return await resolvedRecommendations.getRecommendations({
           forceRefreshHardware: parsed.data?.forceRefreshHardware
         })
+      } catch (err) {
+        throw formatOllamaRuntimeIpcError(err)
+      }
+    }
+  )
+
+  // 9. Get Validated Loopback Endpoint Configuration (Step 14.7)
+  ipcMain.removeHandler(OLLAMA_RUNTIME_IPC_CHANNELS.GET_ENDPOINT)
+  ipcMain.handle(
+    OLLAMA_RUNTIME_IPC_CHANNELS.GET_ENDPOINT,
+    async (event, rawPayload: unknown): Promise<OllamaEndpointConfigDto> => {
+      try {
+        assertAuthorizedSender(event)
+        validateEmptyRequest(rawPayload)
+        const endpointUrl = runtimeService.getEndpointUrl()
+        return {
+          endpointUrl,
+          defaultEndpointUrl: OLLAMA_DEFAULT_BASE_URL,
+          isDefault: endpointUrl === OLLAMA_DEFAULT_BASE_URL
+        }
+      } catch (err) {
+        throw formatOllamaRuntimeIpcError(err)
+      }
+    }
+  )
+
+  // 10. Validate & Update Loopback Endpoint Configuration (Step 14.7)
+  ipcMain.removeHandler(OLLAMA_RUNTIME_IPC_CHANNELS.UPDATE_ENDPOINT)
+  ipcMain.handle(
+    OLLAMA_RUNTIME_IPC_CHANNELS.UPDATE_ENDPOINT,
+    async (event, rawPayload: unknown): Promise<OllamaUpdateEndpointResultDto> => {
+      try {
+        assertAuthorizedSender(event)
+        const parsed = ollamaUpdateEndpointRequestSchema.safeParse(rawPayload)
+        if (!parsed.success) {
+          throw new Error(
+            JSON.stringify({
+              code: 'INVALID_REQUEST',
+              message: 'Enter a valid local loopback Ollama endpoint URL.',
+              retryable: false
+            })
+          )
+        }
+
+        const validatedEndpoint = validateOllamaBaseUrl(parsed.data.endpointUrl)
+        runtimeService.setEndpointUrl(validatedEndpoint)
+        if (onEndpointUpdated) {
+          await onEndpointUpdated(validatedEndpoint)
+        }
+        const runtimeStatus = await runtimeService.detectRuntime()
+        return {
+          success: true,
+          endpointUrl: validatedEndpoint,
+          defaultEndpointUrl: OLLAMA_DEFAULT_BASE_URL,
+          isDefault: validatedEndpoint === OLLAMA_DEFAULT_BASE_URL,
+          runtimeStatus
+        }
       } catch (err) {
         throw formatOllamaRuntimeIpcError(err)
       }

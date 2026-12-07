@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Cpu,
+  Download,
   HardDrive,
   Info,
   Loader2,
@@ -14,6 +15,7 @@ import {
 import type {
   ExistingModelAssessmentDto,
   GpuVendor,
+  LocalModelCatalogEntryDto,
   LocalModelRecommendationsResultDto,
   RecommendationCategory,
   RecommendationSuitability,
@@ -42,6 +44,8 @@ export interface OllamaRecommendationsPanelProps {
   readonly compact?: boolean
   readonly onRefreshHardware?: () => void
   readonly onSelectModel?: (choice: SelectedLocalModelChoice) => void
+  readonly onRequestDownload?: (entry: LocalModelCatalogEntryDto) => void
+  readonly activeDownloadModelId?: string | null
 }
 
 const CATEGORY_META: Record<
@@ -235,11 +239,15 @@ function ExistingModelCard({
 function CatalogModelCard({
   item,
   isSelected,
-  onSelect
+  onSelect,
+  onRequestDownload,
+  isDownloadActive = false
 }: {
   readonly item: RecommendedModelDto
   readonly isSelected: boolean
   readonly onSelect: () => void
+  readonly onRequestDownload?: () => void
+  readonly isDownloadActive?: boolean
 }): ReactElement {
   const suitMeta = formatSuitabilityLabel(item.suitability)
   const downloadLabel = formatGiB(item.entry.official.estimatedDownloadBytes)
@@ -330,21 +338,36 @@ function CatalogModelCard({
         </div>
       </details>
 
-      <button
-        type="button"
-        className={isSelected ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
-        aria-pressed={isSelected}
-        onClick={onSelect}
-        data-testid={`select-recommended-model-${item.entry.id}`}
-      >
-        {isSelected
-          ? item.isAlreadyInstalled
-            ? 'Selected installed model'
-            : 'Selected for next step'
-          : item.isAlreadyInstalled
-            ? 'Select installed model'
-            : 'Choose this model'}
-      </button>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+        <button
+          type="button"
+          className={isSelected ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+          aria-pressed={isSelected}
+          onClick={onSelect}
+          data-testid={`select-recommended-model-${item.entry.id}`}
+        >
+          {isSelected
+            ? item.isAlreadyInstalled
+              ? 'Selected installed model'
+              : 'Selected for next step'
+            : item.isAlreadyInstalled
+              ? 'Select installed model'
+              : 'Choose this model'}
+        </button>
+
+        {!item.isAlreadyInstalled && onRequestDownload && (
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={isDownloadActive}
+            onClick={onRequestDownload}
+            data-testid={`btn-download-catalog-model-${item.entry.id}`}
+          >
+            <Download size={13} className="inline-icon" aria-hidden="true" />
+            {isDownloadActive ? 'Downloading...' : 'Download'}
+          </button>
+        )}
+      </div>
     </div>
   )
 }
@@ -356,7 +379,9 @@ export function OllamaRecommendationsPanel({
   selectedModelId = null,
   compact = false,
   onRefreshHardware,
-  onSelectModel
+  onSelectModel,
+  onRequestDownload,
+  activeDownloadModelId = null
 }: OllamaRecommendationsPanelProps): ReactElement {
   const [showTechnicalDetails, setShowTechnicalDetails] = useState<boolean>(false)
 
@@ -702,6 +727,13 @@ export function OllamaRecommendationsPanel({
                         key={item.entry.id}
                         item={item}
                         isSelected={selectedModelId === item.entry.id}
+                        isDownloadActive={Boolean(
+                          activeDownloadModelId &&
+                          activeDownloadModelId.toLowerCase() === item.entry.id.toLowerCase()
+                        )}
+                        onRequestDownload={
+                          onRequestDownload ? () => onRequestDownload(item.entry) : undefined
+                        }
                         onSelect={() =>
                           onSelectModel?.({
                             kind: 'catalog',

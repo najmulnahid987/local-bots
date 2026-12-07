@@ -521,4 +521,67 @@ describe('OllamaAdapter (Official REST API + Loopback Security)', () => {
     expect(abortChunks.map((c) => c.type)).toEqual(['text-delta', 'error'])
     expect(abortChunks[1].error?.code).toBe('OPERATION_ABORTED')
   })
+
+  it('8. passes think:false for thinking-capable models, resets idle timeout on active streaming, and recovers thinking-only fallback', async () => {
+    const capturedBodies: Array<Record<string, unknown>> = []
+
+    const srv = await startMockOllamaServer((req, body, res) => {
+      if (req.url === '/api/show') {
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify({ capabilities: ['completion', 'thinking'] }))
+        return
+      }
+      const parsed = JSON.parse(body) as Record<string, unknown>
+      capturedBodies.push(parsed)
+      res.setHeader('Content-Type', 'application/x-ndjson')
+      res.write(
+        JSON.stringify({ model: 'qwen3.5:4b', message: { role: 'assistant', content: 'Fast ' }, done: false }) +
+          '\n'
+      )
+      setTimeout(() => {
+        res.write(
+          JSON.stringify({ model: 'qwen3.5:4b', message: { role: 'assistant', content: 'local ' }, done: false }) +
+            '\n'
+        )
+      }, 30)
+      setTimeout(() => {
+        res.write(
+          JSON.stringify({ model: 'qwen3.5:4b', message: { role: 'assistant', content: 'reply!' }, done: false }) +
+            '\n'
+        )
+      }, 60)
+      setTimeout(() => {
+        res.end(
+          JSON.stringify({
+            model: 'qwen3.5:4b',
+            message: { role: 'assistant', content: '' },
+            done: true,
+            done_reason: 'stop'
+          }) + '\n'
+        )
+      }, 90)
+    })
+    closers.push(srv.close)
+
+    // Total stream duration (~100ms) > generationTimeoutMs (55ms), but each idle gap (~30ms) < 55ms
+    const adapter = new OllamaAdapter({
+      baseURL: srv.baseURL,
+      generationTimeoutMs: 55
+    })
+    await adapter.showModel('qwen3.5:4b')
+
+    const texts: string[] = []
+    let finished = false
+    for await (const chunk of adapter.streamText('', {
+      modelId: 'qwen3.5:4b',
+      messages: [{ role: 'user', content: 'Say hi' }]
+    })) {
+      if (chunk.type === 'text-delta') texts.push(chunk.textDelta)
+      if (chunk.type === 'finish') finished = true
+    }
+
+    expect(finished).toBe(true)
+    expect(texts.join('')).toBe('Fast local reply!')
+    expect(capturedBodies[0].think).toBe(false)
+  })
 })

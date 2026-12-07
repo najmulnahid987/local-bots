@@ -10,7 +10,7 @@ import type {
   HardwareStorageDto,
   OllamaRunningModelDto
 } from '../../../shared/ollama-recommendations'
-import { OLLAMA_DEFAULT_BASE_URL } from './endpoint-security'
+import { OLLAMA_DEFAULT_BASE_URL, validateOllamaBaseUrl } from './endpoint-security'
 import type { OllamaAdapter } from './ollama-adapter'
 import {
   DefaultOllamaPlatformProbe,
@@ -352,7 +352,7 @@ function buildCompatibilitySummary(
 export class HardwareDetectionService {
   private readonly platformProbe: OllamaPlatformProbe
   private readonly adapter?: OllamaAdapter
-  private readonly endpointUrl: string
+  private endpointUrl: string
   private readonly cacheTtlMs: number
   private readonly probeTimeoutMs: number
   private readonly nowFn: () => number
@@ -363,10 +363,23 @@ export class HardwareDetectionService {
   constructor(options: HardwareDetectionServiceOptions = {}) {
     this.platformProbe = options.platformProbe ?? new DefaultOllamaPlatformProbe()
     this.adapter = options.adapter
-    this.endpointUrl = options.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL
+    this.endpointUrl = validateOllamaBaseUrl(options.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS
     this.probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS
     this.nowFn = options.nowFn ?? Date.now
+  }
+
+  public getEndpointUrl(): string {
+    return this.endpointUrl
+  }
+
+  public setEndpointUrl(rawEndpointUrl?: string): string {
+    const validated = validateOllamaBaseUrl(rawEndpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
+    if (validated !== this.endpointUrl) {
+      this.endpointUrl = validated
+      this.cachedProfile = null
+    }
+    return this.endpointUrl
   }
 
   public getCachedProfile(): HardwareProfileDto | null {

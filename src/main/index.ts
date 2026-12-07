@@ -10,6 +10,8 @@ import {
   registerFailingOllamaRuntimeIpcHandlers,
   registerOllamaModelManagementIpcHandlers,
   registerFailingOllamaModelManagementIpcHandlers,
+  registerOllamaOnboardingIpcHandlers,
+  registerFailingOllamaOnboardingIpcHandlers,
   registerKnowledgeBaseIpcHandlers,
   registerFailingKnowledgeBaseIpcHandlers,
   registerDocumentIpcHandlers,
@@ -82,6 +84,8 @@ import { OllamaAdapter } from './providers/ollama/ollama-adapter'
 import { HardwareDetectionService } from './providers/ollama/hardware-detection-service'
 import { ModelRecommendationService } from './providers/ollama/model-recommendation-service'
 import { OllamaModelManagerService } from './providers/ollama/ollama-model-manager-service'
+import { ONBOARDING_SETTING_KEYS, OnboardingService } from './providers/ollama/onboarding-service'
+import { OLLAMA_DEFAULT_BASE_URL, validateOllamaBaseUrl } from './providers/ollama/endpoint-security'
 import { sanitizeErrorMessage } from './providers/provider-manager/errors'
 import { sanitizeDocumentErrorMessage } from './ipc/document-validation'
 import { BackupExportManager } from './services/backup-export-manager'
@@ -350,6 +354,7 @@ app.whenReady().then(async () => {
 
   // Initialize persistent SQLite database and execute migrations before window creation
   let db
+  let appliedMigrationVersions: readonly number[]
   let connectionRepo: ProviderConnectionRepository
   let kbRepo: KnowledgeBaseRepository
   let activeWorkspaceContext: ActiveWorkspaceContext
@@ -370,6 +375,7 @@ app.whenReady().then(async () => {
 
     db = databaseManager.getDatabase()
     const migrationResult = runMigrations(db, migrations)
+    appliedMigrationVersions = migrationResult.appliedVersions
     console.log('[MIGRATIONS_COMPLETED]', JSON.stringify(migrationResult))
 
     connectionRepo = new ProviderConnectionRepository(db)
@@ -426,29 +432,53 @@ app.whenReady().then(async () => {
 
     const ollamaPlatformProbe = new DefaultOllamaPlatformProbe()
     const ollamaAdapter = new OllamaAdapter()
+    let initialOllamaEndpoint = OLLAMA_DEFAULT_BASE_URL
+    try {
+      const savedEndpointRow = db
+        .prepare('SELECT value FROM app_settings WHERE key = ?')
+        .get(ONBOARDING_SETTING_KEYS.SELECTED_LOCAL_ENDPOINT) as { value?: string } | undefined
+      if (savedEndpointRow?.value) {
+        initialOllamaEndpoint = validateOllamaBaseUrl(savedEndpointRow.value)
+      }
+    } catch {
+      initialOllamaEndpoint = OLLAMA_DEFAULT_BASE_URL
+    }
+
     ollamaRuntimeService = new OllamaRuntimeService({
       adapter: ollamaAdapter,
       providerManager,
-      platformProbe: ollamaPlatformProbe
+      platformProbe: ollamaPlatformProbe,
+      endpointUrl: initialOllamaEndpoint
     })
     const ollamaHardwareService = new HardwareDetectionService({
       platformProbe: ollamaPlatformProbe,
-      adapter: ollamaAdapter
+      adapter: ollamaAdapter,
+      endpointUrl: initialOllamaEndpoint
     })
     const ollamaRecommendationService = new ModelRecommendationService({
       hardwareService: ollamaHardwareService,
       runtimeService: ollamaRuntimeService,
-      adapter: ollamaAdapter
+      adapter: ollamaAdapter,
+      endpointUrl: initialOllamaEndpoint
     })
+    let ollamaOnboardingService: OnboardingService | null = null
     registerOllamaRuntimeIpcHandlers(() => mainWindow, {
       runtimeService: ollamaRuntimeService,
       hardwareService: ollamaHardwareService,
-      recommendationService: ollamaRecommendationService
+      recommendationService: ollamaRecommendationService,
+      onEndpointUpdated: async (validatedEndpoint: string) => {
+        ollamaHardwareService.setEndpointUrl(validatedEndpoint)
+        ollamaRecommendationService.setEndpointUrl(validatedEndpoint)
+        ollamaModelManagerService?.setEndpointUrl(validatedEndpoint)
+        ollamaOnboardingService?.setEndpointUrl(validatedEndpoint, true)
+        await providerManager?.updateOllamaEndpointUrl(validatedEndpoint)
+      }
     })
     ollamaModelManagerService = new OllamaModelManagerService({
       adapter: ollamaAdapter,
       runtimeService: ollamaRuntimeService,
       hardwareService: ollamaHardwareService,
+      endpointUrl: initialOllamaEndpoint,
       listBotsReferencingModel: (modelId: string) => {
         try {
           const rows = db
@@ -481,6 +511,14 @@ app.whenReady().then(async () => {
       }
     })
     registerOllamaModelManagementIpcHandlers(() => mainWindow, ollamaModelManagerService)
+    ollamaOnboardingService = new OnboardingService({
+      db,
+      adapter: ollamaAdapter,
+      providerManager,
+      endpointUrl: initialOllamaEndpoint,
+      appliedMigrationVersions
+    })
+    registerOllamaOnboardingIpcHandlers(() => mainWindow, ollamaOnboardingService)
   } catch (providerError) {
     console.error(
       '[PROVIDER_SUBSYSTEM_INITIALIZATION_FAILED]',
@@ -494,6 +532,10 @@ app.whenReady().then(async () => {
     registerFailingOllamaModelManagementIpcHandlers(
       () => mainWindow,
       'Ollama model management subsystem failed to initialize.'
+    )
+    registerFailingOllamaOnboardingIpcHandlers(
+      () => mainWindow,
+      'Ollama onboarding subsystem failed to initialize.'
     )
   }
 
@@ -594,7 +636,8 @@ app.whenReady().then(async () => {
     registerBotIpcHandlers({
       getMainWindow: () => mainWindow,
       botManager,
-      activeContext: activeWorkspaceContext
+      activeContext: activeWorkspaceContext,
+      providerManager: providerManager ?? undefined
     })
     console.log('[BOT_SUBSYSTEM_INITIALIZED]')
   } catch (botError) {
@@ -669,7 +712,10 @@ app.whenReady().then(async () => {
       getMainWindow: () => mainWindow,
       conversationManager,
       turnService,
-      activeContext: activeWorkspaceContext
+      activeContext: activeWorkspaceContext,
+      botRepository: botRepo,
+      conversationRepository: conversationRepo,
+      providerManager
     })
     console.log('[CONVERSATION_SUBSYSTEM_INITIALIZED]')
   } catch (convError) {
@@ -811,7 +857,8 @@ app.whenReady().then(async () => {
       workspaceFolderService,
       activeContext: activeWorkspaceContext,
       knowledgeBaseRepository: kbRepo,
-      providerConnectionRepository: connectionRepo
+      providerConnectionRepository: connectionRepo,
+      providerManager: providerManager ?? undefined
     })
     console.log('[AGENT_SUBSYSTEM_INITIALIZED]')
   } catch (agentError) {

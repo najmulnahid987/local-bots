@@ -109,6 +109,24 @@ export interface OllamaModelDiscoveryResultDto {
   readonly errorMessage?: string
 }
 
+export interface OllamaEndpointConfigDto {
+  readonly endpointUrl: string
+  readonly defaultEndpointUrl: string
+  readonly isDefault: boolean
+}
+
+export interface OllamaUpdateEndpointRequest {
+  readonly endpointUrl: string
+}
+
+export interface OllamaUpdateEndpointResultDto {
+  readonly success: boolean
+  readonly endpointUrl: string
+  readonly defaultEndpointUrl: string
+  readonly isDefault: boolean
+  readonly runtimeStatus: OllamaRuntimeStatusDto
+}
+
 export const OLLAMA_RUNTIME_IPC_CHANNELS = {
   DETECT_RUNTIME: 'ollama:runtime:detect',
   GET_STATUS: 'ollama:runtime:get-status',
@@ -116,7 +134,9 @@ export const OLLAMA_RUNTIME_IPC_CHANNELS = {
   START_RUNTIME: 'ollama:runtime:start',
   START_PROGRESS: 'ollama:runtime:start-progress',
   OPEN_DOWNLOAD_PAGE: 'ollama:runtime:open-download-page',
-  CONNECT_AND_DISCOVER_MODELS: 'ollama:runtime:connect-and-discover'
+  CONNECT_AND_DISCOVER_MODELS: 'ollama:runtime:connect-and-discover',
+  GET_ENDPOINT: 'ollama:runtime:get-endpoint',
+  UPDATE_ENDPOINT: 'ollama:runtime:update-endpoint'
 } as const
 
 export type OllamaRuntimeIpcChannel =
@@ -126,6 +146,12 @@ export type OllamaRuntimeIpcChannel =
  * Empty strict payload schemas: Renderer never supplies paths, commands, or URLs.
  */
 export const ollamaRuntimeEmptyRequestSchema = z.undefined().or(z.object({}).strict().optional())
+
+export const ollamaUpdateEndpointRequestSchema = z
+  .object({
+    endpointUrl: z.string().trim().min(1).max(256)
+  })
+  .strict()
 
 export interface OllamaRuntimeApi {
   detectRuntime(): Promise<OllamaRuntimeStatusDto>
@@ -139,6 +165,8 @@ export interface OllamaRuntimeApi {
   getRecommendations(
     options?: ModelRecommendationsRequest
   ): Promise<LocalModelRecommendationsResultDto>
+  getEndpoint?(): Promise<OllamaEndpointConfigDto>
+  updateEndpoint?(endpointUrl: string): Promise<OllamaUpdateEndpointResultDto>
 }
 
 export class OllamaRuntimeBridgeError extends Error {

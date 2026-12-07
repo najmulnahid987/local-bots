@@ -26,7 +26,8 @@ import type { WorkspaceFolderService, BrowserWindowLike } from './workspace-fold
 import type { BrowserWindow } from 'electron'
 import type { ActiveWorkspaceContext, SessionId } from './active-workspace-context'
 import type { ConversationTurnService } from './conversation-turn-service'
-import { providerRegistry } from '../providers/provider-registry'
+import { providerRegistry, type ProviderRegistry } from '../providers/provider-registry'
+import type { ProviderId } from '../providers/types'
 import { KnowledgeBaseOnlyPolicy } from './knowledge-base-only-policy'
 import { estimateTokenCount } from '../documents/chunking/semantic-chunker'
 
@@ -169,6 +170,7 @@ export interface AgentTaskServiceDependencies {
   readonly workspaceFolderService: WorkspaceFolderService
   readonly activeWorkspaceContext?: ActiveWorkspaceContext
   readonly turnService?: ConversationTurnService
+  readonly registry?: ProviderRegistry
 }
 
 // ============================================================================
@@ -276,6 +278,7 @@ export class AgentTaskService {
   private readonly workspaceFolderService: WorkspaceFolderService
   private readonly activeWorkspaceContext?: ActiveWorkspaceContext
   private readonly turnService?: ConversationTurnService
+  private readonly registry: ProviderRegistry
 
   private readonly activeTasks = new Map<string, ActiveTask>() // keyed by agentRunId
   private readonly activeTasksByConversation = new Map<string, string>() // conversationId -> agentRunId
@@ -312,6 +315,7 @@ export class AgentTaskService {
     this.workspaceFolderService = deps.workspaceFolderService
     this.activeWorkspaceContext = deps.activeWorkspaceContext
     this.turnService = deps.turnService
+    this.registry = deps.registry ?? providerRegistry
   }
 
   /**
@@ -444,7 +448,9 @@ export class AgentTaskService {
         'PROVIDER_CONNECTION_NOT_FOUND'
       )
     }
-    if (!connection.credentialRef) {
+    const providerId = connection.providerId as ProviderId
+    const isCredentialFree = connection.authMode === 'none' || providerId === 'ollama'
+    if (!isCredentialFree && !connection.credentialRef) {
       throw new AgentTaskError(
         `Provider connection '${connection.id}' has no stored credential reference.`,
         'CREDENTIALS_NOT_FOUND'
@@ -452,10 +458,10 @@ export class AgentTaskService {
     }
 
     const targetModelId = bot.modelId ?? connection.providerId
-    const modelMeta = providerRegistry.getModel(connection.providerId, targetModelId, connection.id)
+    const modelMeta = this.registry.getModel(connection.providerId, targetModelId, connection.id)
     if (!modelMeta || modelMeta.providerCapabilities?.tools !== true) {
       throw new AgentTaskError(
-        `Model '${targetModelId}' on provider '${connection.providerId}' does not support native tool calling.`,
+        `Model '${targetModelId}' on provider '${connection.providerId}' does not support native tool calling required for Agent tasks. Switch this Bot to a tool-capable model or use Chat mode instead.`,
         'MODEL_NOT_SUPPORTED'
       )
     }
@@ -507,14 +513,16 @@ export class AgentTaskService {
         throw new AgentTaskError('Task cancelled before execution.', 'TASK_CANCELLED', agentRunId)
       }
 
-      // 10. Verify Stored Credentials
-      try {
-        await this.credentialVault.retrieve(connection.credentialRef)
-      } catch {
-        throw new AgentTaskError(
-          `API key credentials not found or unreadable for provider connection '${connection.id}'.`,
-          'CREDENTIALS_NOT_FOUND'
-        )
+      // 10. Verify Stored Credentials (skipped for credential-free local connections such as Ollama)
+      if (!isCredentialFree) {
+        try {
+          await this.credentialVault.retrieve(connection.credentialRef!)
+        } catch {
+          throw new AgentTaskError(
+            `API key credentials not found or unreadable for provider connection '${connection.id}'.`,
+            'CREDENTIALS_NOT_FOUND'
+          )
+        }
       }
 
       // 11. Prepare Conversation History
@@ -570,7 +578,14 @@ export class AgentTaskService {
       }
 
       // 14. Execute BoundedAgentRuntime
+      const isLocalOllama = connection.authMode === 'none' || connection.providerId === 'ollama'
       const effectiveRuntimeOptions: BoundedAgentRunOptions = {
+        ...(isLocalOllama
+          ? {
+              stepTimeoutMs: options?.runtimeOptions?.stepTimeoutMs ?? 180_000,
+              runTimeoutMs: options?.runtimeOptions?.runTimeoutMs ?? 600_000
+            }
+          : {}),
         ...options?.runtimeOptions,
         onEvent: options?.onEvent ?? options?.runtimeOptions?.onEvent
       }

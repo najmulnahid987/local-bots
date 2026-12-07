@@ -1,8 +1,9 @@
-import { ReactElement, useState } from 'react'
+import { ReactElement, useCallback, useEffect, useMemo, useState } from 'react'
 import { useOutletContext, useNavigate } from 'react-router-dom'
 import { Plus, RotateCw, AlertCircle, Loader2, Network } from 'lucide-react'
 import type { WorkspaceOutletContext } from '../../components/kb/KnowledgeBaseWorkspaceLayout'
 import type { BotDto, BotStatus } from '../../../../shared/bots'
+import type { ProviderConnectionSummary, ProviderId } from '../../../../shared/providers'
 import { useBots } from '../../hooks/useBots'
 import { BotList } from '../../components/bots/BotList'
 import { CreateBotModal } from '../../components/bots/CreateBotModal'
@@ -46,6 +47,44 @@ export function WorkspaceBotsPage(): ReactElement {
   const [archivingBot, setArchivingBot] = useState<BotDto | null>(null)
   const [unarchivingBot, setUnarchivingBot] = useState<BotDto | null>(null)
   const [deletingBot, setDeletingBot] = useState<BotDto | null>(null)
+  const [connections, setConnections] = useState<readonly ProviderConnectionSummary[]>([])
+
+  const refreshConnections = useCallback(async () => {
+    if (!window.api?.providers?.listConnections) return
+    try {
+      const list = await window.api.providers.listConnections()
+      setConnections(list)
+    } catch {
+      // Non-blocking
+    }
+  }, [])
+
+  useEffect(() => {
+    let isCurrent = true
+    const api = window.api?.providers?.listConnections
+    if (!api) return
+    void (async () => {
+      try {
+        const list = await api()
+        if (isCurrent) {
+          setConnections(list)
+        }
+      } catch {
+        // Non-blocking
+      }
+    })()
+    return () => {
+      isCurrent = false
+    }
+  }, [])
+
+  const providerByConnectionId = useMemo<Record<string, ProviderId>>(() => {
+    const map: Record<string, ProviderId> = {}
+    for (const conn of connections) {
+      map[conn.id] = conn.providerId
+    }
+    return map
+  }, [connections])
 
   const kbName = knowledgeBase?.name ?? 'Current Knowledge Base'
 
@@ -207,6 +246,7 @@ export function WorkspaceBotsPage(): ReactElement {
       {/* Bot List / Grid Display */}
       <BotList
         bots={bots}
+        providerByConnectionId={providerByConnectionId}
         isLoading={isLoading}
         error={error}
         onRetry={() => void refresh()}
@@ -233,7 +273,10 @@ export function WorkspaceBotsPage(): ReactElement {
       {/* Modal Dialogs */}
       <CreateBotModal
         isOpen={isCreateOpen}
-        onClose={() => setIsCreateOpen(false)}
+        onClose={() => {
+          setIsCreateOpen(false)
+          void refreshConnections()
+        }}
         createBotFn={createBot}
         knowledgeBaseName={knowledgeBase?.name}
         withoutKnowledgeBase={withoutKnowledgeBase}
@@ -242,7 +285,10 @@ export function WorkspaceBotsPage(): ReactElement {
       <EditBotModal
         isOpen={Boolean(editingBot)}
         bot={editingBot}
-        onClose={() => setEditingBot(null)}
+        onClose={() => {
+          setEditingBot(null)
+          void refreshConnections()
+        }}
         updateBotFn={updateBot}
         knowledgeBaseName={knowledgeBase?.name}
         withoutKnowledgeBase={withoutKnowledgeBase}

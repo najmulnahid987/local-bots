@@ -85,11 +85,7 @@ export interface OllamaInstalledModelEntryDto {
 }
 
 export type OllamaInstalledListStatus =
-  | 'ready'
-  | 'empty'
-  | 'server_unavailable'
-  | 'discovery_failed'
-  | 'malformed_response'
+  'ready' | 'empty' | 'server_unavailable' | 'discovery_failed' | 'malformed_response'
 
 export interface OllamaInstalledModelsListResultDto {
   readonly status: OllamaInstalledListStatus

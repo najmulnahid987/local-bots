@@ -53,6 +53,7 @@ export interface AgentIpcHandlerOptions {
   activeContext?: ActiveWorkspaceContext
   knowledgeBaseRepository?: KnowledgeBaseRepository
   providerConnectionRepository?: ProviderConnectionRepository
+  providerManager?: import('../providers/provider-manager/provider-manager-service').ProviderManagerService
 }
 
 /**
@@ -185,6 +186,9 @@ export function registerAgentIpcHandlers(options: AgentIpcHandlerOptions): void 
 
         // Pre-flight check: Model Native Tool Calling Capability
         if (bot.providerConnectionId) {
+          if (options.providerManager) {
+            await options.providerManager.refreshOllamaModelsIfConnected(bot.providerConnectionId)
+          }
           let providerId = 'openai'
           if (options.providerConnectionRepository) {
             const conn = options.providerConnectionRepository.getById(bot.providerConnectionId)
@@ -193,12 +197,16 @@ export function registerAgentIpcHandlers(options: AgentIpcHandlerOptions): void 
             }
           }
           const targetModelId = bot.modelId ?? providerId
-          const modelMeta = providerRegistry.getModel(providerId, targetModelId)
+          const modelMeta = providerRegistry.getModel(
+            providerId,
+            targetModelId,
+            bot.providerConnectionId
+          )
           if (!modelMeta || modelMeta.providerCapabilities?.tools !== true) {
             throw new Error(
               JSON.stringify({
                 code: 'MODEL_NOT_SUPPORTED',
-                message: `Model '${targetModelId}' on provider '${providerId}' does not support native tool calling.`
+                message: `Model '${targetModelId}' on provider '${providerId}' does not support native tool calling required for Agent tasks. Switch this Bot to a tool-capable model or use Chat mode instead.`
               })
             )
           }

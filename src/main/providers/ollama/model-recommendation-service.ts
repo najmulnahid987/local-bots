@@ -10,7 +10,7 @@ import type {
 } from '../../../shared/ollama-recommendations'
 import type { ModelDescriptorDto } from '../../../shared/providers'
 import type { OllamaRuntimeStatusDto } from '../../../shared/ollama-runtime'
-import { OLLAMA_DEFAULT_BASE_URL } from './endpoint-security'
+import { OLLAMA_DEFAULT_BASE_URL, validateOllamaBaseUrl } from './endpoint-security'
 import type { HardwareDetectionService } from './hardware-detection-service'
 import { LocalModelCatalog } from './local-model-catalog'
 import type { OllamaAdapter } from './ollama-adapter'
@@ -476,7 +476,7 @@ export class ModelRecommendationService {
   private readonly runtimeService: OllamaRuntimeService
   private readonly adapter?: OllamaAdapter
   private readonly catalog: LocalModelCatalog
-  private readonly endpointUrl: string
+  private endpointUrl: string
   private readonly nowFn: () => number
 
   constructor(options: ModelRecommendationServiceOptions) {
@@ -484,8 +484,17 @@ export class ModelRecommendationService {
     this.runtimeService = options.runtimeService
     this.adapter = options.adapter
     this.catalog = options.catalog ?? new LocalModelCatalog()
-    this.endpointUrl = options.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL
+    this.endpointUrl = validateOllamaBaseUrl(options.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
     this.nowFn = options.nowFn ?? Date.now
+  }
+
+  public getEndpointUrl(): string {
+    return this.endpointUrl
+  }
+
+  public setEndpointUrl(rawEndpointUrl?: string): string {
+    this.endpointUrl = validateOllamaBaseUrl(rawEndpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
+    return this.endpointUrl
   }
 
   public async getRecommendations(

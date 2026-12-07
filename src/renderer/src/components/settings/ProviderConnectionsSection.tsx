@@ -1,5 +1,5 @@
 import { ReactElement, useState, useEffect, useCallback } from 'react'
-import { Plus, RefreshCw, Loader2, AlertCircle, CheckCircle2 } from 'lucide-react'
+import { Plus, RefreshCw, Loader2, AlertCircle, CheckCircle2, Cpu } from 'lucide-react'
 import type { ProviderCatalogDto, ProviderConnectionSummary } from '../../../../shared/providers'
 import { ProviderConnectionCard } from './ProviderConnectionCard'
 import { AddProviderConnectionDialog } from './AddProviderConnectionDialog'
@@ -146,6 +146,34 @@ export function ProviderConnectionsSection(): ReactElement {
             <Plus size={16} className="inline-icon" aria-hidden="true" />
             Add Connection
           </button>
+          {typeof window.api?.ollamaOnboarding?.reopenOnboarding === 'function' && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                void window.api.ollamaOnboarding?.reopenOnboarding().finally(() => {
+                  window.location.hash = '#/onboarding'
+                })
+              }}
+              data-testid="btn-settings-open-local-ai-setup"
+            >
+              <Cpu size={15} className="inline-icon" aria-hidden="true" />
+              Local AI Setup
+            </button>
+          )}
+          {typeof window.api?.ollamaRuntime !== 'undefined' && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => {
+                window.location.hash = '#/settings/ollama'
+              }}
+              data-testid="btn-providers-manage-ollama"
+            >
+              <Cpu size={15} className="inline-icon" aria-hidden="true" />
+              Manage Ollama
+            </button>
+          )}
         </div>
       </div>
 

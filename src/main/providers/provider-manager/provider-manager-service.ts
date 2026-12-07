@@ -376,7 +376,9 @@ export class ProviderManagerService {
 
     let testResult: ConnectionTestResult
     if (connection.authMode === 'none' || providerId === 'ollama') {
-      const safeEndpoint = validateOllamaBaseUrl(connection.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
+      const safeEndpoint = validateOllamaBaseUrl(
+        connection.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL
+      )
       testResult =
         typeof adapter.testEndpointConnection === 'function'
           ? await adapter.testEndpointConnection(safeEndpoint, modelId)
@@ -1099,6 +1101,57 @@ export class ProviderManagerService {
     }
   }
 
+  /**
+   * Synchronizes installed Ollama models into the registry when a connection uses local Ollama.
+   * No-op for cloud provider connections or missing connections.
+   */
+  public async refreshOllamaModelsIfConnected(connectionId?: string | null): Promise<void> {
+    if (!connectionId) {
+      return
+    }
+    const connection = this.connectionRepo.getById(connectionId)
+    if (!connection) {
+      return
+    }
+    if (connection.authMode === 'none' || connection.providerId === 'ollama') {
+      await this.getAvailableModels(connectionId)
+    }
+  }
+
+  /**
+   * Validates and updates all local Ollama provider connections to point at the verified loopback URL.
+   * Never touches cloud connections, Bot assignments, or conversation history.
+   */
+  public async updateOllamaEndpointUrl(rawEndpointUrl: string): Promise<{
+    readonly endpointUrl: string
+    readonly updatedConnections: number
+  }> {
+    const validatedEndpoint = validateOllamaBaseUrl(rawEndpointUrl)
+    const updatedConnections = this.connectionRepo.updateOllamaEndpointUrl(validatedEndpoint)
+
+    const ollamaConns = this.connectionRepo
+      .list()
+      .filter((c) => c.authMode === 'none' || c.providerId === 'ollama')
+
+    for (const conn of ollamaConns) {
+      this.connectionModelCache.delete(conn.id)
+      this.registry.clearDiscoveredModels(conn.id)
+    }
+
+    for (const conn of ollamaConns) {
+      try {
+        await this.getAvailableModels(conn.id)
+      } catch {
+        // Non-fatal when Ollama server on new loopback port is not yet running
+      }
+    }
+
+    return {
+      endpointUrl: validatedEndpoint,
+      updatedConnections
+    }
+  }
+
   private mapToSummary(connection: ProviderConnection): ProviderConnectionSummary {
     const requiresCredential = connection.authMode !== 'none' && connection.providerId !== 'ollama'
     const fileExists = requiresCredential
@@ -1120,10 +1173,7 @@ export class ProviderManagerService {
       id: connection.id,
       providerId: connection.providerId as ProviderId,
       label: connection.label,
-      status:
-        requiresCredential && !fileExists && connection.status === 'active'
-          ? 'error'
-          : connection.status,
+      status: requiresCredential && !fileExists && connection.status === 'active' ? 'error' : connection.status,
       authMode: connection.authMode ?? (requiresCredential ? 'api_key' : 'none'),
       ...(connection.endpointUrl ? { endpointUrl: connection.endpointUrl } : {}),
       hasCredential: fileExists,

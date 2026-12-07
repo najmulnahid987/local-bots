@@ -20,11 +20,13 @@ import {
   OllamaRecommendationsPanel,
   type SelectedLocalModelChoice
 } from './OllamaRecommendationsPanel'
+import { OllamaModelManagerPanel } from './OllamaModelManagerPanel'
 
 export interface OllamaSetupGuideProps {
   readonly autoCheckOnMount?: boolean
   readonly compact?: boolean
   readonly initialShowRecommendations?: boolean
+  readonly initialShowModelManager?: boolean
   readonly onContinue?: (discovery: OllamaModelDiscoveryResultDto) => void
   readonly onViewInstalledModels?: (discovery: OllamaModelDiscoveryResultDto) => void
   readonly onSelectModel?: (choice: SelectedLocalModelChoice) => void
@@ -69,6 +71,7 @@ export function OllamaSetupGuide({
   autoCheckOnMount = true,
   compact = false,
   initialShowRecommendations = false,
+  initialShowModelManager = false,
   onContinue,
   onViewInstalledModels,
   onSelectModel
@@ -84,6 +87,8 @@ export function OllamaSetupGuide({
   const [showRecommendations, setShowRecommendations] = useState<boolean>(
     initialShowRecommendations
   )
+  const [showModelManager, setShowModelManager] = useState<boolean>(initialShowModelManager)
+  const [requestedDownloadModelId, setRequestedDownloadModelId] = useState<string | null>(null)
   const [recommendationsData, setRecommendationsData] =
     useState<LocalModelRecommendationsResultDto | null>(null)
   const [isLoadingRecommendations, setIsLoadingRecommendations] = useState<boolean>(
@@ -697,9 +702,59 @@ export function OllamaSetupGuide({
               selectedModelId={selectedModelChoice?.modelId ?? null}
               compact={compact}
               onRefreshHardware={() => void loadRecommendations(true)}
+              onRequestDownload={
+                typeof window.api?.ollamaModels?.getPullPreflight === 'function'
+                  ? (entry) => {
+                      setShowModelManager(true)
+                      setRequestedDownloadModelId(entry.id)
+                    }
+                  : undefined
+              }
               onSelectModel={(choice) => {
                 setSelectedModelChoice(choice)
                 onSelectModel?.(choice)
+              }}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Step 14.4: Reusable Local Model Download & Management Toggle */}
+      {typeof window.api?.ollamaModels?.listInstalledModels === 'function' && (
+        <div style={{ marginTop: '8px' }}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            aria-expanded={showModelManager}
+            onClick={() => setShowModelManager((prev) => !prev)}
+            data-testid="btn-toggle-ollama-model-manager"
+          >
+            <Download size={14} className="inline-icon" aria-hidden="true" />
+            {showModelManager ? 'Hide model downloads & management' : 'Manage & download models'}
+          </button>
+
+          {showModelManager && (
+            <OllamaModelManagerPanel
+              requestedDownloadModelId={requestedDownloadModelId}
+              onClearRequestedDownload={() => setRequestedDownloadModelId(null)}
+              compact={compact}
+              onSelectInstalledModel={(modelId) => {
+                const choice: SelectedLocalModelChoice = {
+                  kind: 'existing',
+                  modelId,
+                  displayName: modelId,
+                  requiresDownload: false
+                }
+                setSelectedModelChoice(choice)
+                onSelectModel?.(choice)
+              }}
+              onModelsChanged={() => {
+                if (showRecommendations) {
+                  void loadRecommendations(false)
+                }
+                if (status?.classification === 'running') {
+                  void handleDiscoverModels('view')
+                }
               }}
             />
           )}

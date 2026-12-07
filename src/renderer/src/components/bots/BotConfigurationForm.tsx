@@ -1,5 +1,17 @@
-import { ReactElement, useState, useEffect, useMemo, useRef, FormEvent, ChangeEvent } from 'react'
-import { Loader2, AlertCircle, Wrench, BookOpen, Database } from 'lucide-react'
+import { ReactElement, useState, useEffect, useMemo, useRef, useCallback, FormEvent, ChangeEvent } from 'react'
+import {
+  Loader2,
+  AlertCircle,
+  Wrench,
+  BookOpen,
+  Database,
+  Cpu,
+  RefreshCw,
+  Download,
+  Play,
+  ExternalLink,
+  Settings
+} from 'lucide-react'
 import type { ToolPermission, BotResponsePolicy } from '../../../../shared/bots'
 
 function formatPerMillionPrice(rawPerToken?: string): string {
@@ -29,9 +41,19 @@ import {
 import type {
   ProviderCatalogDto,
   ProviderConnectionSummary,
-  ModelDescriptorDto
+  ModelDescriptorDto,
+  ProviderId
 } from '../../../../shared/providers'
+import type { OllamaRuntimeStatusDto } from '../../../../shared/ollama-runtime'
 import { BOT_TOOLS_METADATA } from './bot-tools-meta'
+import {
+  LOCAL_OLLAMA_DRAFT_CONNECTION_ID,
+  isOllamaChatCapableModel,
+  installedEntryToModelDescriptor,
+  formatOllamaSize,
+  getOllamaCapabilityLabels
+} from './ollama-bot-helpers'
+import { OllamaModelManagerPanel } from '../ollama/OllamaModelManagerPanel'
 
 export interface BotFormValues {
   name: string
@@ -111,14 +133,58 @@ export function BotConfigurationForm({
   >({})
   const [isDetectingModels, setIsDetectingModels] = useState<boolean>(false)
 
+  // Local AI (Ollama) live runtime & discovery state
+  const [ollamaRuntimeStatus, setOllamaRuntimeStatus] = useState<OllamaRuntimeStatusDto | null>(null)
+  const [ollamaLiveModels, setOllamaLiveModels] = useState<readonly ModelDescriptorDto[] | null>(
+    null
+  )
+  const [ollamaExcludedNonChatCount, setOllamaExcludedNonChatCount] = useState<number>(0)
+  const [ollamaLoadError, setOllamaLoadError] = useState<string | null>(null)
+  const [isStartingOllama, setIsStartingOllama] = useState<boolean>(false)
+  const [showOllamaModelManager, setShowOllamaModelManager] = useState<boolean>(false)
+  const [ollamaPreferenceBanner, setOllamaPreferenceBanner] = useState<{
+    readonly kind: 'applied' | 'missing'
+    readonly modelId: string
+  } | null>(null)
+  const [localProvisionError, setLocalProvisionError] = useState<string | null>(null)
+  const [isEnsuringLocalConnection, setIsEnsuringLocalConnection] = useState<boolean>(false)
+
+  const hasExistingOllamaConnection = useMemo(
+    () => connections.some((c) => c.providerId === 'ollama' || c.authMode === 'none'),
+    [connections]
+  )
+
+  const selectedProviderId = useMemo<ProviderId | null>(() => {
+    if (!providerConnectionId) return null
+    if (providerConnectionId === LOCAL_OLLAMA_DRAFT_CONNECTION_ID) return 'ollama'
+    return connections.find((c) => c.id === providerConnectionId)?.providerId ?? null
+  }, [providerConnectionId, connections])
+
+  const isOllamaSelected = selectedProviderId === 'ollama'
+  const draftModelByConnectionRef = useRef<Map<string, string>>(new Map())
+
   // Derive selectable models based on selected provider connection
   const selectableModels = useMemo(() => {
     const allModels = catalog?.models ?? []
     const nonDeprecated = allModels.filter((m) => m.availability !== 'deprecated')
 
     if (!providerConnectionId) {
-      // Unassigned: allow any non-deprecated model from the catalog
-      return nonDeprecated
+      // Unassigned: exclude non-chat entries cleanly
+      return nonDeprecated.filter((m) => m.capabilities?.streaming !== false)
+    }
+
+    if (isOllamaSelected) {
+      // Strictly show installed, chat-capable local models discovered from Ollama
+      if (ollamaLiveModels !== null) {
+        return ollamaLiveModels
+      }
+      if (
+        providerConnectionId !== LOCAL_OLLAMA_DRAFT_CONNECTION_ID &&
+        discoveredModels[providerConnectionId]
+      ) {
+        return discoveredModels[providerConnectionId].filter(isOllamaChatCapableModel)
+      }
+      return []
     }
 
     const connection = connections.find((c) => c.id === providerConnectionId)
@@ -166,20 +232,69 @@ export function BotConfigurationForm({
     }
 
     return nonDeprecated.filter((m) => m.providerId === connection.providerId)
-  }, [catalog?.models, providerConnectionId, connections, discoveredModels])
+  }, [
+    catalog?.models,
+    providerConnectionId,
+    isOllamaSelected,
+    ollamaLiveModels,
+    connections,
+    discoveredModels
+  ])
 
   // Initial model resolution
   const initialModel = useMemo(() => {
     if (initialModelId) {
       return initialModelId
     }
+    if (isOllamaSelected && selectableModels.length === 0) {
+      return ''
+    }
     return selectableModels[0]?.id ?? ''
-  }, [initialModelId, selectableModels])
+  }, [initialModelId, isOllamaSelected, selectableModels])
 
   const [modelId, setModelId] = useState<string>(initialModel)
   const [modelSearchQuery, setModelSearchQuery] = useState<string>('')
   const fetchedConnectionsRef = useRef<Set<string>>(new Set())
+  const hasCheckedOnboardingRef = useRef<boolean>(false)
+  const skipAutoOllamaRefreshConnRef = useRef<string | null>(null)
+  const isMountedRef = useRef<boolean>(true)
   const [responsePolicy, setResponsePolicy] = useState<BotResponsePolicy>(initialResponsePolicy)
+  const connectionsRef = useRef<readonly ProviderConnectionSummary[]>(connections)
+  const providerConnectionIdRef = useRef<string | null>(providerConnectionId)
+  useEffect(() => {
+    connectionsRef.current = connections
+    providerConnectionIdRef.current = providerConnectionId
+  }, [connections, providerConnectionId])
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
+
+  const isSavedOllamaModelMissing = useMemo(() => {
+    if (
+      !isOllamaSelected ||
+      !initialModelId ||
+      !initialProviderConnectionId ||
+      providerConnectionId !== initialProviderConnectionId ||
+      ollamaLiveModels === null
+    ) {
+      return false
+    }
+    if (ollamaRuntimeStatus && ollamaRuntimeStatus.classification !== 'running') {
+      return false
+    }
+    return !ollamaLiveModels.some((m) => m.id === initialModelId)
+  }, [
+    isOllamaSelected,
+    initialModelId,
+    initialProviderConnectionId,
+    providerConnectionId,
+    ollamaLiveModels,
+    ollamaRuntimeStatus
+  ])
 
   const filteredModels = useMemo(() => {
     const q = modelSearchQuery.trim().toLowerCase()
@@ -257,10 +372,209 @@ export function BotConfigurationForm({
     }
   }, [propConnections, propCatalog])
 
+  // Reusable Main-process Ollama runtime & live installed model discovery
+  const refreshLocalOllamaState = useCallback(
+    async (opts?: {
+      readonly connectionId?: string | null
+      readonly preferredModelId?: string
+      readonly forceRefresh?: boolean
+    }): Promise<readonly ModelDescriptorDto[]> => {
+      await Promise.resolve()
+      if (!isMountedRef.current) return []
+      setIsDetectingModels(true)
+      setOllamaLoadError(null)
+      const targetConnId = opts?.connectionId ?? providerConnectionIdRef.current
+
+      try {
+        // 1. Check runtime status when available
+        let runtimeStatus: OllamaRuntimeStatusDto | null = null
+        if (window.api?.ollamaRuntime?.detectRuntime) {
+          runtimeStatus = await window.api.ollamaRuntime.detectRuntime()
+          if (!isMountedRef.current) return []
+          setOllamaRuntimeStatus(runtimeStatus)
+
+          if (runtimeStatus.classification !== 'running') {
+            setOllamaLiveModels([])
+            setOllamaExcludedNonChatCount(0)
+            if (runtimeStatus.message) {
+              setOllamaLoadError(runtimeStatus.message)
+            }
+            return []
+          }
+        }
+
+        // 2. Discover actually installed models (never catalog guesses)
+        let rawDescriptors: ModelDescriptorDto[] = []
+        const modelsApi = window.api?.ollamaModels
+        if (modelsApi?.listInstalledModels || modelsApi?.refreshInstalledModels) {
+          const installedResult =
+            opts?.forceRefresh && modelsApi.refreshInstalledModels
+              ? await modelsApi.refreshInstalledModels()
+              : await modelsApi.listInstalledModels()
+          if (!isMountedRef.current) return []
+          if (
+            installedResult.status === 'ready' ||
+            installedResult.status === 'empty'
+          ) {
+            rawDescriptors = installedResult.models.map(installedEntryToModelDescriptor)
+          } else {
+            setOllamaLiveModels([])
+            setOllamaExcludedNonChatCount(0)
+            setOllamaLoadError(
+              installedResult.errorMessage ?? 'Unable to query installed local AI models.'
+            )
+            return []
+          }
+        } else if (
+          targetConnId &&
+          targetConnId !== LOCAL_OLLAMA_DRAFT_CONNECTION_ID &&
+          window.api?.providers?.getAvailableModels
+        ) {
+          const discovered = await window.api.providers.getAvailableModels({
+            connectionId: targetConnId
+          })
+          if (!isMountedRef.current) return []
+          rawDescriptors = [...(discovered ?? [])]
+        }
+
+        // Also sync provider registry discovery cache in Main if backed by a saved connection UUID
+        if (
+          targetConnId &&
+          targetConnId !== LOCAL_OLLAMA_DRAFT_CONNECTION_ID &&
+          window.api?.providers?.getAvailableModels &&
+          rawDescriptors.length > 0
+        ) {
+          void window.api.providers.getAvailableModels({ connectionId: targetConnId }).catch(() => {
+            // Non-blocking sync
+          })
+        }
+
+        const chatModels = rawDescriptors.filter(isOllamaChatCapableModel)
+        setOllamaExcludedNonChatCount(Math.max(0, rawDescriptors.length - chatModels.length))
+        setOllamaLiveModels(chatModels)
+
+        const preferred = opts?.preferredModelId
+        setModelId((prevModelId) => {
+          if (preferred && chatModels.some((m) => m.id === preferred)) {
+            return preferred
+          }
+          if (prevModelId && chatModels.some((m) => m.id === prevModelId)) {
+            return prevModelId
+          }
+          // Never silently substitute another model if editing a Bot whose saved model vanished
+          if (initialModelId && prevModelId === initialModelId) {
+            return initialModelId
+          }
+          return chatModels[0]?.id ?? ''
+        })
+
+        return chatModels
+      } catch (err: unknown) {
+        if (!isMountedRef.current) return []
+        const msg = err instanceof Error ? err.message : 'Unable to discover local Ollama models.'
+        setOllamaLoadError(msg)
+        setOllamaLiveModels([])
+        return []
+      } finally {
+        if (isMountedRef.current) {
+          setIsDetectingModels(false)
+        }
+      }
+    },
+    [initialModelId]
+  )
+
+  // Suggest verified Local AI onboarding preference ONLY for brand-new Bot creation (never on edit)
+  useEffect(() => {
+    if (
+      isLoadingMetadata ||
+      hasCheckedOnboardingRef.current ||
+      Boolean(initialProviderConnectionId) ||
+      Boolean(initialModelId)
+    ) {
+      return
+    }
+    hasCheckedOnboardingRef.current = true
+
+    const onboardingApi = window.api?.ollamaOnboarding
+    if (!onboardingApi?.getState) {
+      return
+    }
+
+    let isCurrent = true
+    void (async () => {
+      try {
+        const persisted = await onboardingApi.getState()
+        if (!isCurrent || !isMountedRef.current) return
+        if (
+          persisted.onboardingStatus !== 'completed' ||
+          persisted.selectedAIPath !== 'local' ||
+          !persisted.selectedLocalModelId
+        ) {
+          return
+        }
+
+        const preferredId = persisted.selectedLocalModelId
+        const existingOllama = connectionsRef.current.find(
+          (c) => c.providerId === 'ollama' || c.authMode === 'none'
+        )
+        const targetConnId = existingOllama?.id ?? LOCAL_OLLAMA_DRAFT_CONNECTION_ID
+
+        // Only auto-apply if user has not already manually picked another connection
+        skipAutoOllamaRefreshConnRef.current = targetConnId
+        setProviderConnectionId((prev) => {
+          if (prev !== null) {
+            skipAutoOllamaRefreshConnRef.current = null
+            return prev
+          }
+          return targetConnId
+        })
+        const installedChatModels = await refreshLocalOllamaState({
+          connectionId: targetConnId,
+          preferredModelId: preferredId
+        })
+        if (!isCurrent || !isMountedRef.current) return
+
+        const stillInstalled = installedChatModels.some((m) => m.id === preferredId)
+        if (stillInstalled) {
+          setOllamaPreferenceBanner({ kind: 'applied', modelId: preferredId })
+        } else {
+          setModelId('')
+          setOllamaPreferenceBanner({ kind: 'missing', modelId: preferredId })
+        }
+      } catch {
+        // Non-blocking: leave default provider state cleanly intact
+      }
+    })()
+
+    return () => {
+      isCurrent = false
+    }
+  }, [isLoadingMetadata, initialProviderConnectionId, initialModelId, refreshLocalOllamaState])
+
   // Discover and filter models dynamically for the selected provider connection
   useEffect(() => {
     let isCurrent = true
-    if (!providerConnectionId || !window.api?.providers?.getAvailableModels) {
+    if (!providerConnectionId) {
+      return
+    }
+
+    if (isOllamaSelected) {
+      if (skipAutoOllamaRefreshConnRef.current === providerConnectionId) {
+        skipAutoOllamaRefreshConnRef.current = null
+        return
+      }
+      void Promise.resolve().then(() => {
+        if (isCurrent) {
+          void refreshLocalOllamaState({ connectionId: providerConnectionId })
+        }
+      })
+      return () => {
+        isCurrent = false
+      }
+    }
+
+    if (!window.api?.providers?.getAvailableModels) {
       return
     }
 
@@ -299,29 +613,63 @@ export function BotConfigurationForm({
     return () => {
       isCurrent = false
     }
-  }, [providerConnectionId])
+  }, [providerConnectionId, isOllamaSelected, refreshLocalOllamaState])
 
-  // Handle provider connection selection changes
+  // Handle provider connection selection changes cleanly while preserving draft choices per connection
   const handleConnectionChange = (e: ChangeEvent<HTMLSelectElement>): void => {
     const val = e.target.value
-    const newConnectionId = val === '' ? null : val
-    setProviderConnectionId(newConnectionId)
+    const prevKey = providerConnectionId ?? ''
+    if (modelId) {
+      draftModelByConnectionRef.current.set(prevKey, modelId)
+    }
 
-    // Compute models for newly selected connection
+    const newConnectionId = val === '' ? null : val
+    const newKey = newConnectionId ?? ''
+    setProviderConnectionId(newConnectionId)
+    setLocalProvisionError(null)
+    setOllamaPreferenceBanner(null)
+    setShowOllamaModelManager(false)
+
+    const selectingOllama =
+      newConnectionId === LOCAL_OLLAMA_DRAFT_CONNECTION_ID ||
+      connections.some(
+        (c) => c.id === newConnectionId && (c.providerId === 'ollama' || c.authMode === 'none')
+      )
+
+    if (selectingOllama) {
+      const remembered = draftModelByConnectionRef.current.get(newKey)
+      setModelId(remembered ?? '')
+      setFieldErrors((prev) => {
+        const updated = { ...prev }
+        delete updated.providerConnectionId
+        delete updated.modelId
+        return updated
+      })
+      return
+    }
+
+    // Compute models for newly selected cloud or draft connection
     const allModels = catalog?.models ?? []
-    const nonDeprecated = allModels.filter((m) => m.availability !== 'deprecated')
+    const nonDeprecated = allModels.filter(
+      (m) => m.availability !== 'deprecated' && m.capabilities?.streaming !== false
+    )
     let newSelectable = nonDeprecated
 
     if (newConnectionId) {
-      const conn = connections.find((c) => c.id === newConnectionId)
-      if (conn) {
-        newSelectable = nonDeprecated.filter((m) => m.providerId === conn.providerId)
+      if (discoveredModels[newConnectionId] && discoveredModels[newConnectionId].length > 0) {
+        newSelectable = [...discoveredModels[newConnectionId]]
+      } else {
+        const conn = connections.find((c) => c.id === newConnectionId)
+        if (conn) {
+          newSelectable = nonDeprecated.filter((m) => m.providerId === conn.providerId)
+        }
       }
     }
 
-    // Check if current modelId is valid in newly selectable models
-    const isCurrentModelValid = newSelectable.some((m) => m.id === modelId)
-    if (!isCurrentModelValid) {
+    const remembered = draftModelByConnectionRef.current.get(newKey)
+    if (remembered && newSelectable.some((m) => m.id === remembered)) {
+      setModelId(remembered)
+    } else if (!newSelectable.some((m) => m.id === modelId)) {
       if (newConnectionId) {
         const conn = connections.find((c) => c.id === newConnectionId)
         const providerDesc = catalog?.providers.find((p) => p.id === conn?.providerId)
@@ -343,6 +691,46 @@ export function BotConfigurationForm({
       delete updated.modelId
       return updated
     })
+  }
+
+  const handleStartOllamaFromForm = async (): Promise<void> => {
+    if (!window.api?.ollamaRuntime?.startRuntime) return
+    setIsStartingOllama(true)
+    setOllamaLoadError(null)
+    try {
+      const startRes = await window.api.ollamaRuntime.startRuntime()
+      if (!isMountedRef.current) return
+      setOllamaRuntimeStatus(startRes.status)
+      if (!startRes.success) {
+        setOllamaLoadError(
+          startRes.errorMessage ?? startRes.status.message ?? 'Ollama could not be started.'
+        )
+        return
+      }
+      await refreshLocalOllamaState()
+    } catch (err: unknown) {
+      if (isMountedRef.current) {
+        setOllamaLoadError(err instanceof Error ? err.message : 'Unable to start Ollama.')
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsStartingOllama(false)
+      }
+    }
+  }
+
+  const handleOpenDownloadOllama = async (): Promise<void> => {
+    if (!window.api?.ollamaRuntime?.openDownloadPage) return
+    try {
+      const res = await window.api.ollamaRuntime.openDownloadPage()
+      if (!res.opened && res.errorMessage && isMountedRef.current) {
+        setOllamaLoadError(res.errorMessage)
+      }
+    } catch (err: unknown) {
+      if (isMountedRef.current) {
+        setOllamaLoadError(err instanceof Error ? err.message : 'Unable to open download page.')
+      }
+    }
   }
 
   // Toggle tool permissions
@@ -378,11 +766,17 @@ export function BotConfigurationForm({
     }
 
     if (!modelId || modelId.trim().length === 0) {
-      errors.modelId = 'Model selection is required.'
+      errors.modelId = isOllamaSelected
+        ? 'Select an installed local AI model before saving.'
+        : 'Model selection is required.'
+    } else if (isSavedOllamaModelMissing) {
+      errors.modelId = `Local model '${modelId}' is no longer installed in Ollama. Refresh models or pick another installed model.`
     } else {
       const isModelCompatible = selectableModels.some((m) => m.id === modelId)
       if (!isModelCompatible) {
-        errors.modelId = 'Selected model is not compatible with the chosen provider connection.'
+        errors.modelId = isOllamaSelected
+          ? 'Selected local model is not currently installed or chat-capable.'
+          : 'Selected model is not compatible with the chosen provider connection.'
       }
     }
 
@@ -392,10 +786,56 @@ export function BotConfigurationForm({
 
   const handleSubmit = async (e: FormEvent): Promise<void> => {
     e.preventDefault()
-    if (isSubmitting) return
+    if (isSubmitting || isEnsuringLocalConnection) return
 
     if (!validateForm()) {
       return
+    }
+
+    let resolvedConnectionId = providerConnectionId
+    if (resolvedConnectionId === LOCAL_OLLAMA_DRAFT_CONNECTION_ID) {
+      setIsEnsuringLocalConnection(true)
+      setLocalProvisionError(null)
+      try {
+        const existingLocal = connections.find(
+          (c) => c.providerId === 'ollama' || c.authMode === 'none'
+        )
+        if (existingLocal) {
+          resolvedConnectionId = existingLocal.id
+        } else if (window.api?.providers?.listConnections) {
+          const latestConns = await window.api.providers.listConnections()
+          const foundLocal = latestConns.find(
+            (c) => c.providerId === 'ollama' || c.authMode === 'none'
+          )
+          if (foundLocal) {
+            resolvedConnectionId = foundLocal.id
+          } else if (window.api.providers.createConnection) {
+            const created = await window.api.providers.createConnection({
+              providerId: 'ollama',
+              label: 'Local AI (Ollama)',
+              modelId
+            })
+            resolvedConnectionId = created.id
+            setInternalConnections((prev) => [...prev, created])
+          } else {
+            throw new Error('Provider connection service is unavailable.')
+          }
+          setProviderConnectionId(resolvedConnectionId)
+        } else {
+          throw new Error('Unable to register local Ollama provider connection.')
+        }
+      } catch (err: unknown) {
+        if (isMountedRef.current) {
+          setLocalProvisionError(
+            err instanceof Error ? err.message : 'Unable to connect to local Ollama server.'
+          )
+        }
+        return
+      } finally {
+        if (isMountedRef.current) {
+          setIsEnsuringLocalConnection(false)
+        }
+      }
     }
 
     await onSubmit({
@@ -403,7 +843,7 @@ export function BotConfigurationForm({
       description: description.trim(),
       systemPrompt: systemPrompt.trim(),
       responsePolicy: withoutKnowledgeBase ? 'general_ai_chat' : responsePolicy,
-      providerConnectionId,
+      providerConnectionId: resolvedConnectionId,
       modelId,
       enabledTools: withoutKnowledgeBase
         ? enabledTools.filter((id) => !KB_ONLY_TOOLS.has(id))
@@ -561,7 +1001,7 @@ export function BotConfigurationForm({
             data-testid="bot-provider-select"
             className="form-select"
             value={providerConnectionId ?? ''}
-            disabled={isSubmitting || isLoadingMetadata}
+            disabled={isSubmitting || isLoadingMetadata || isEnsuringLocalConnection}
             onChange={handleConnectionChange}
           >
             <option value="">None (Unassigned / Draft)</option>
@@ -569,28 +1009,71 @@ export function BotConfigurationForm({
               const prov = catalog?.providers.find((p) => p.id === conn.providerId)
               const provLabel = prov?.displayName ?? conn.providerId
               const statusSuffix = conn.status !== 'active' ? ` [${conn.status}]` : ''
+              if (conn.providerId === 'ollama' || conn.authMode === 'none') {
+                return (
+                  <option key={conn.id} value={conn.id}>
+                    Ollama — Local AI ({conn.label}) — No API key{statusSuffix}
+                  </option>
+                )
+              }
               return (
                 <option key={conn.id} value={conn.id}>
                   {conn.label} ({provLabel}){statusSuffix}
                 </option>
               )
             })}
+            {!hasExistingOllamaConnection && (
+              <option value={LOCAL_OLLAMA_DRAFT_CONNECTION_ID}>
+                Ollama — Local AI (Runs on your computer · No API key)
+              </option>
+            )}
           </select>
-          <span className="form-helper">
-            {providerConnectionId
-              ? 'Uses encrypted credentials from your selected provider connection.'
-              : 'Unassigned draft mode. Assign a connection to execute live AI requests.'}
+          <span className="form-helper" data-testid="bot-provider-helper">
+            {isOllamaSelected
+              ? 'Ollama — Local AI: Runs on your computer with no API key required.'
+              : providerConnectionId
+                ? 'Uses encrypted credentials from your selected provider connection.'
+                : 'Unassigned draft mode. Assign a connection to execute live AI requests.'}
           </span>
-          {fieldErrors.providerConnectionId && (
-            <span className="form-field-error">{fieldErrors.providerConnectionId}</span>
+          {(fieldErrors.providerConnectionId || localProvisionError) && (
+            <span className="form-field-error" data-testid="bot-provider-error">
+              {localProvisionError ?? fieldErrors.providerConnectionId}
+            </span>
           )}
         </div>
 
         {/* Model Selection */}
         <div className="form-group">
-          <label htmlFor="bot-model-select" className="form-label">
-            Model Selection <span className="text-danger">*</span>
-          </label>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              marginBottom: '4px'
+            }}
+          >
+            <label htmlFor="bot-model-select" className="form-label" style={{ marginBottom: 0 }}>
+              Model Selection <span className="text-danger">*</span>
+            </label>
+            {isOllamaSelected && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => void refreshLocalOllamaState()}
+                disabled={isDetectingModels || isStartingOllama}
+                data-testid="btn-refresh-ollama-models"
+                style={{ padding: '2px 8px', fontSize: '11.5px' }}
+              >
+                <RefreshCw
+                  size={11}
+                  className={`inline-icon ${isDetectingModels ? 'spinner' : ''}`}
+                  aria-hidden="true"
+                />
+                Refresh
+              </button>
+            )}
+          </div>
           {selectableModels.length > 6 && (
             <input
               type="search"
@@ -608,10 +1091,13 @@ export function BotConfigurationForm({
             id="bot-model-select"
             data-testid="bot-model-select"
             className="form-select"
-            value={modelId}
+            value={isSavedOllamaModelMissing ? '' : modelId}
             disabled={isSubmitting || isLoadingMetadata || selectableModels.length === 0}
             onChange={(e) => {
               setModelId(e.target.value)
+              if (ollamaPreferenceBanner?.kind === 'missing') {
+                setOllamaPreferenceBanner(null)
+              }
               if (fieldErrors.modelId) {
                 setFieldErrors((prev) => {
                   const u = { ...prev }
@@ -620,18 +1106,31 @@ export function BotConfigurationForm({
                 })
               }
             }}
-            aria-invalid={Boolean(fieldErrors.modelId)}
+            aria-invalid={Boolean(fieldErrors.modelId || isSavedOllamaModelMissing)}
             required
           >
+            {isSavedOllamaModelMissing && initialModelId && (
+              <option value="" disabled>
+                {initialModelId} (Missing — not installed in Ollama)
+              </option>
+            )}
             {filteredModels.length === 0 ? (
-              <option value="">No compatible models available</option>
+              <option value="">
+                {isOllamaSelected
+                  ? 'No installed chat-capable local models'
+                  : 'No compatible models available'}
+              </option>
             ) : (
               filteredModels.map((m) => {
                 const prov = catalog?.providers.find((p) => p.id === m.providerId)
+                const localSize = isOllamaSelected ? formatOllamaSize(m.sizeBytes) : null
                 return (
                   <option key={m.id} value={m.id}>
-                    {m.displayName} ({m.id}){' '}
-                    {!providerConnectionId ? `— ${prov?.displayName ?? m.providerId}` : ''}
+                    {m.displayName}
+                    {m.displayName !== m.id ? ` (${m.id})` : ''}
+                    {localSize ? ` · ${localSize}` : ''}
+                    {m.quantizationLevel ? ` · ${m.quantizationLevel}` : ''}
+                    {!providerConnectionId ? ` — ${prov?.displayName ?? m.providerId}` : ''}
                   </option>
                 )
               })
@@ -643,25 +1142,39 @@ export function BotConfigurationForm({
                 ? `${Math.round(selectedModelMeta.contextWindow.inputTokens / 1000)}K ctx`
                 : 'Context unknown'}
               {' · '}
-              {selectedModelMeta.providerCapabilities?.tools ? 'Tools supported' : 'Chat only'}
-              {selectedModelMeta.inputModalities && selectedModelMeta.inputModalities.length > 0
+              {isOllamaSelected
+                ? getOllamaCapabilityLabels(selectedModelMeta).join(' · ')
+                : selectedModelMeta.providerCapabilities?.tools
+                  ? 'Tools supported'
+                  : 'Chat only'}
+              {!isOllamaSelected &&
+                selectedModelMeta.inputModalities &&
+                selectedModelMeta.inputModalities.length > 0
                 ? ` · Inputs: ${selectedModelMeta.inputModalities.join(', ')}`
                 : ''}
-              {selectedModelMeta.pricing
-                ? selectedModelMeta.pricing.isFree
-                  ? ' · Pricing: Free'
-                  : ` · Est. Pricing: ${formatPerMillionPrice(selectedModelMeta.pricing.promptPerTokenUsd)} in / ${formatPerMillionPrice(selectedModelMeta.pricing.completionPerTokenUsd)} out`
-                : selectedModelMeta.providerId === 'openrouter'
-                  ? ' · Pricing unavailable'
-                  : ''}
+              {isOllamaSelected
+                ? `${formatOllamaSize(selectedModelMeta.sizeBytes) ? ` · ${formatOllamaSize(selectedModelMeta.sizeBytes)}` : ''} · No API key`
+                : selectedModelMeta.pricing
+                  ? selectedModelMeta.pricing.isFree
+                    ? ' · Pricing: Free'
+                    : ` · Est. Pricing: ${formatPerMillionPrice(selectedModelMeta.pricing.promptPerTokenUsd)} in / ${formatPerMillionPrice(selectedModelMeta.pricing.completionPerTokenUsd)} out`
+                  : selectedModelMeta.providerId === 'openrouter'
+                    ? ' · Pricing unavailable'
+                    : ''}
             </span>
           )}
           <span className="form-helper">
             {isDetectingModels
-              ? 'Detecting active models for this API key...'
-              : providerConnectionId && discoveredModels[providerConnectionId]
-                ? `✓ Showing ${selectableModels.length} models verified and active for this API key.`
-                : 'Authoritative models available from the verified provider catalog.'}
+              ? isOllamaSelected
+                ? 'Discovering installed Ollama models...'
+                : 'Detecting active models for this API key...'
+              : isOllamaSelected
+                ? ollamaRuntimeStatus?.classification === 'running'
+                  ? `Showing ${selectableModels.length} installed chat-capable local model${selectableModels.length === 1 ? '' : 's'}${ollamaExcludedNonChatCount > 0 ? ` (${ollamaExcludedNonChatCount} non-chat model${ollamaExcludedNonChatCount === 1 ? '' : 's'} excluded)` : ''}.`
+                  : 'Select an installed local model from your running Ollama server.'
+                : providerConnectionId && discoveredModels[providerConnectionId]
+                  ? `✓ Showing ${selectableModels.length} models verified and active for this API key.`
+                  : 'Authoritative models available from the verified provider catalog.'}
           </span>
           {fieldErrors.modelId && (
             <span className="form-field-error" data-testid="bot-model-error">
@@ -670,6 +1183,245 @@ export function BotConfigurationForm({
           )}
         </div>
       </div>
+
+      {/* Local AI (Ollama) Info, Preference, Availability & Inline Recovery */}
+      {isOllamaSelected && (
+        <div
+          className="privacy-callout-card"
+          style={{ padding: '12px 14px', marginTop: '12px' }}
+          data-testid="ollama-bot-config-panel"
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '8px'
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Cpu size={15} className="text-accent" aria-hidden="true" />
+              <strong style={{ fontSize: '13px' }}>Ollama — Local AI</strong>
+            </div>
+            <span className="status-badge status-badge-active" style={{ fontSize: '11px' }}>
+              No API key required
+            </span>
+          </div>
+          <p className="form-helper" style={{ margin: '4px 0 8px 0' }}>
+            Runs on your computer using your hardware. Prompts and Knowledge Base context stay
+            local and never fall back to cloud providers.
+          </p>
+
+          {ollamaPreferenceBanner?.kind === 'applied' && (
+            <p
+              className="form-helper"
+              style={{ margin: '0 0 8px 0' }}
+              data-testid="ollama-onboarding-suggestion-note"
+            >
+              Preselected <code>{ollamaPreferenceBanner.modelId}</code> from your Local AI setup —
+              you can choose another installed model or switch to a cloud provider anytime.
+            </p>
+          )}
+
+          {ollamaPreferenceBanner?.kind === 'missing' && (
+            <div
+              className="section-alert section-alert-warning"
+              role="alert"
+              style={{ marginBottom: '8px', fontSize: '12px' }}
+              data-testid="ollama-onboarding-missing-note"
+            >
+              <AlertCircle size={15} className="alert-icon" aria-hidden="true" />
+              <div className="alert-body">
+                <span>
+                  Your setup model <code>{ollamaPreferenceBanner.modelId}</code> is no longer
+                  installed in Ollama. Select another installed model, manage downloads below, or
+                  choose a cloud provider.
+                </span>
+              </div>
+            </div>
+          )}
+
+          {isSavedOllamaModelMissing && initialModelId && (
+            <div
+              className="section-alert section-alert-error"
+              role="alert"
+              style={{ marginBottom: '8px', fontSize: '12px' }}
+              data-testid="ollama-missing-model-alert"
+            >
+              <AlertCircle size={15} className="alert-icon text-danger" aria-hidden="true" />
+              <div className="alert-body">
+                <span>
+                  Saved model <code>{initialModelId}</code> is no longer installed in Ollama. Select
+                  another installed model, refresh models, or install it below.
+                </span>
+              </div>
+            </div>
+          )}
+
+          {ollamaRuntimeStatus?.classification === 'not_installed' && (
+            <div
+              className="section-alert section-alert-error"
+              role="alert"
+              style={{ marginBottom: '8px', fontSize: '12px' }}
+              data-testid="bot-ollama-not-installed"
+            >
+              <AlertCircle size={15} className="alert-icon text-danger" aria-hidden="true" />
+              <div className="alert-body">
+                <strong>Ollama is not installed</strong>
+                <span>
+                  Install Ollama on your computer to run local AI models with this Bot.
+                </span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '6px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    onClick={() => void handleOpenDownloadOllama()}
+                    data-testid="btn-bot-download-ollama"
+                  >
+                    <ExternalLink size={12} className="inline-icon" aria-hidden="true" />
+                    Download Ollama
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    onClick={() => void refreshLocalOllamaState()}
+                    data-testid="btn-bot-recheck-ollama"
+                  >
+                    <RefreshCw size={12} className="inline-icon" aria-hidden="true" />
+                    Check again
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {ollamaRuntimeStatus?.classification === 'installed_stopped' && (
+            <div
+              className="section-alert section-alert-warning"
+              role="alert"
+              style={{ marginBottom: '8px', fontSize: '12px' }}
+              data-testid="bot-ollama-stopped"
+            >
+              <AlertCircle size={15} className="alert-icon" aria-hidden="true" />
+              <div className="alert-body">
+                <strong>Ollama is installed, but not running</strong>
+                <span>Start Ollama to discover your installed models and configure this Bot.</span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '6px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    disabled={isStartingOllama}
+                    onClick={() => void handleStartOllamaFromForm()}
+                    data-testid="btn-bot-start-ollama"
+                  >
+                    <Play size={12} className="inline-icon" aria-hidden="true" />
+                    {isStartingOllama ? 'Starting Ollama...' : 'Start Ollama'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    disabled={isDetectingModels}
+                    onClick={() => void refreshLocalOllamaState()}
+                    data-testid="btn-bot-retry-ollama"
+                  >
+                    Try again
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {ollamaLoadError &&
+            ollamaRuntimeStatus?.classification !== 'not_installed' &&
+            ollamaRuntimeStatus?.classification !== 'installed_stopped' && (
+              <div
+                className="section-alert section-alert-error"
+                role="alert"
+                style={{ marginBottom: '8px', fontSize: '12px' }}
+                data-testid="bot-ollama-unavailable-alert"
+              >
+                <AlertCircle size={15} className="alert-icon text-danger" aria-hidden="true" />
+                <div className="alert-body">
+                  <span>{ollamaLoadError}</span>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    style={{ marginTop: '6px', alignSelf: 'flex-start' }}
+                    onClick={() => void refreshLocalOllamaState()}
+                    data-testid="btn-bot-retry-ollama"
+                  >
+                    <RefreshCw size={12} className="inline-icon" aria-hidden="true" />
+                    Try again
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {(!ollamaRuntimeStatus || ollamaRuntimeStatus.classification === 'running') &&
+            !isDetectingModels &&
+            !ollamaLoadError &&
+            ollamaLiveModels !== null &&
+            ollamaLiveModels.length === 0 && (
+              <div
+                className="section-alert section-alert-info"
+                role="status"
+                style={{ marginBottom: '8px', fontSize: '12px' }}
+                data-testid="bot-ollama-no-models-alert"
+              >
+                <AlertCircle size={15} className="inline-icon text-accent" aria-hidden="true" />
+                <div className="alert-body">
+                  <strong>No chat-capable local models installed</strong>
+                  <span>
+                    Download a local model via Ollama Model Management before using this Bot.
+                  </span>
+                </div>
+              </div>
+            )}
+
+          {(!ollamaRuntimeStatus || ollamaRuntimeStatus.classification === 'running') && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => setShowOllamaModelManager((prev) => !prev)}
+                data-testid="btn-open-ollama-model-manager"
+              >
+                <Download size={12} className="inline-icon" aria-hidden="true" />
+                {showOllamaModelManager
+                  ? 'Hide Local Model Manager'
+                  : 'Install or Manage Local Models'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => {
+                  window.location.hash = '#/settings/ollama'
+                }}
+                data-testid="btn-bot-open-ollama-settings"
+              >
+                <Settings size={12} className="inline-icon" aria-hidden="true" />
+                Ollama Settings
+              </button>
+            </div>
+          )}
+
+          {showOllamaModelManager && (
+            <div style={{ marginTop: '10px' }} data-testid="bot-ollama-model-manager-drawer">
+              <OllamaModelManagerPanel
+                compact={true}
+                onSelectInstalledModel={(installedId) => {
+                  setModelId(installedId)
+                  setShowOllamaModelManager(false)
+                  setOllamaPreferenceBanner(null)
+                  void refreshLocalOllamaState({ preferredModelId: installedId })
+                }}
+                onModelsChanged={() => void refreshLocalOllamaState()}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Chat Response Style Section (hidden when Orbit has no Knowledge Base) */}
       {!withoutKnowledgeBase && (
@@ -785,7 +1537,7 @@ export function BotConfigurationForm({
           type="button"
           className="btn btn-secondary"
           onClick={onCancel}
-          disabled={isSubmitting}
+          disabled={isSubmitting || isEnsuringLocalConnection}
           data-testid="bot-form-cancel-btn"
         >
           Cancel
@@ -793,10 +1545,10 @@ export function BotConfigurationForm({
         <button
           type="submit"
           className="btn btn-primary"
-          disabled={isSubmitting}
+          disabled={isSubmitting || isEnsuringLocalConnection}
           data-testid="bot-form-submit-btn"
         >
-          {isSubmitting ? (
+          {isSubmitting || isEnsuringLocalConnection ? (
             <>
               <Loader2 size={14} className="spinner inline-icon" aria-hidden="true" />
               Saving...

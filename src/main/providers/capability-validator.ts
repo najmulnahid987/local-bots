@@ -159,6 +159,15 @@ export function validateBotModelCompatibility(
     // Check if the model is registered under this connection's provider (static catalog or discovered for this connection)
     const model = registry.getModel(providerId, trimmedModelId, providerConnectionId)
     if (model) {
+      if (providerId === 'ollama' && model.capabilities.streaming === false) {
+        return {
+          valid: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `Local Ollama model '${trimmedModelId}' does not support chat completions and cannot be assigned to a Bot.`
+          }
+        }
+      }
       return {
         valid: true,
         model,

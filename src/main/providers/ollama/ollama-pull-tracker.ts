@@ -137,19 +137,24 @@ export class OllamaPullProgressTracker {
     this.updatedAt = this.nowFn()
 
     const rawStatus = typeof event.status === 'string' ? event.status.trim() : ''
-    const digest = typeof event.digest === 'string' && event.digest.trim().length > 0
-      ? event.digest.trim()
-      : undefined
+    const digest =
+      typeof event.digest === 'string' && event.digest.trim().length > 0
+        ? event.digest.trim()
+        : undefined
     const validTotal =
       typeof event.total === 'number' && Number.isFinite(event.total) && event.total > 0
         ? Math.floor(event.total)
         : undefined
     const validCompleted =
-      typeof event.completed === 'number' && Number.isFinite(event.completed) && event.completed >= 0
+      typeof event.completed === 'number' &&
+      Number.isFinite(event.completed) &&
+      event.completed >= 0
         ? Math.floor(event.completed)
         : undefined
 
-    const hasDigestTransfer = Boolean(digest && (validTotal !== undefined || validCompleted !== undefined))
+    const hasDigestTransfer = Boolean(
+      digest && (validTotal !== undefined || validCompleted !== undefined)
+    )
     this.phase = classifyPullStatusPhase(rawStatus, hasDigestTransfer, this.phase)
     this.statusText = formatStatusLabel(this.phase, rawStatus)
 
@@ -180,8 +185,7 @@ export class OllamaPullProgressTracker {
               ? Math.min(validCompleted, validTotal)
               : validCompleted
             : 0
-        const isLayerComplete =
-          validTotal !== undefined && cappedCompleted >= validTotal
+        const isLayerComplete = validTotal !== undefined && cappedCompleted >= validTotal
         this.layers.set(digest, {
           digest,
           ...(validTotal !== undefined ? { totalBytes: validTotal } : {}),
@@ -247,10 +251,9 @@ export class OllamaPullProgressTracker {
     this.phase = 'failed'
     this.statusText = error.message
     this.error = error
-    this.resumableHint =
-      error.retryable
-        ? 'If Ollama retained partial download layers while running, clicking Retry can resume or restart cleanly.'
-        : undefined
+    this.resumableHint = error.retryable
+      ? 'If Ollama retained partial download layers while running, clicking Retry can resume or restart cleanly.'
+      : undefined
     return this.getSnapshot()
   }
 
@@ -263,8 +266,7 @@ export class OllamaPullProgressTracker {
     this.phase = 'interrupted'
     this.monitoringStopped = true
     this.statusText =
-      reason ??
-      'Stopped monitoring in Orbit. Ollama may continue downloading in the background.'
+      reason ?? 'Stopped monitoring in Orbit. Ollama may continue downloading in the background.'
     this.resumableHint =
       'Click Refresh installed models to see if Ollama finished, or click Retry to reconnect to the pull.'
     return this.getSnapshot()
@@ -298,8 +300,7 @@ export class OllamaPullProgressTracker {
       }
     }
 
-    const canComputeExactPercent =
-      this.layers.size > 0 && allLayersHaveTotals && totalExpected > 0
+    const canComputeExactPercent = this.layers.size > 0 && allLayersHaveTotals && totalExpected > 0
     let progressPercent: number | undefined
     let isIndeterminate = true
 
@@ -311,7 +312,9 @@ export class OllamaPullProgressTracker {
       progressPercent = Math.min(100, Math.max(0, Math.round(ratio * 100)))
       isIndeterminate = false
     } else if (
-      (this.phase === 'verifying' || this.phase === 'writing_manifest' || this.phase === 'cleaning') &&
+      (this.phase === 'verifying' ||
+        this.phase === 'writing_manifest' ||
+        this.phase === 'cleaning') &&
       this.layers.size === 0
     ) {
       isIndeterminate = true
@@ -323,7 +326,9 @@ export class OllamaPullProgressTracker {
       status: this.statusText,
       phase: this.phase,
       sequence: this.sequence,
-      ...(totalDownloaded > 0 || canComputeExactPercent ? { downloadedBytes: totalDownloaded } : {}),
+      ...(totalDownloaded > 0 || canComputeExactPercent
+        ? { downloadedBytes: totalDownloaded }
+        : {}),
       ...(canComputeExactPercent && totalExpected > 0 ? { totalBytes: totalExpected } : {}),
       ...(progressPercent !== undefined ? { progressPercent } : {}),
       isIndeterminate,
