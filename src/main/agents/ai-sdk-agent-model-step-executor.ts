@@ -14,6 +14,7 @@ import { GroqAdapter } from '../providers/groq/groq-adapter'
 import { OpenRouterAdapter } from '../providers/openrouter/openrouter-adapter'
 import { PerplexityAdapter } from '../providers/perplexity/perplexity-adapter'
 import { XaiAdapter } from '../providers/xai/xai-adapter'
+import { OllamaAdapter, OLLAMA_DEFAULT_BASE_URL, validateOllamaBaseUrl } from '../providers/ollama'
 import { sanitizeErrorMessage } from '../providers/provider-manager/errors'
 import type { ProviderAdapter, ProviderId, ToolDefinition } from '../providers/types'
 import {
@@ -64,6 +65,7 @@ export interface AiSdkAgentModelStepExecutorDependencies {
   readonly openRouterAdapter?: OpenRouterAdapter
   readonly perplexityAdapter?: PerplexityAdapter
   readonly xaiAdapter?: XaiAdapter
+  readonly ollamaAdapter?: OllamaAdapter
   readonly adapterResolver?: (providerId: ProviderId) => ProviderAdapter
 }
 
@@ -108,7 +110,8 @@ export class AiSdkAgentModelStepExecutor implements AgentModelStepExecutor {
       groq: deps.groqAdapter ?? new GroqAdapter(),
       xai: deps.xaiAdapter ?? new XaiAdapter(),
       openrouter: deps.openRouterAdapter ?? new OpenRouterAdapter(),
-      perplexity: deps.perplexityAdapter ?? new PerplexityAdapter()
+      perplexity: deps.perplexityAdapter ?? new PerplexityAdapter(),
+      ollama: deps.ollamaAdapter ?? new OllamaAdapter()
     }
     this.customResolver = deps.adapterResolver
   }
@@ -191,16 +194,36 @@ export class AiSdkAgentModelStepExecutor implements AgentModelStepExecutor {
       )
     }
 
-    // 5. Ephemerally decrypt API Key in Main process memory
-    let apiKey: string
-    try {
-      apiKey = await this.vault.retrieve(connection.credentialRef)
-    } catch {
-      throw new BoundedAgentRuntimeError(
-        'Failed to retrieve API credential for agent step execution.',
-        'STEP_EXECUTOR_FAILED',
-        request.agentRunId
-      )
+    // 5. Ephemerally decrypt API Key in Main process memory (or skip for credential-free Ollama)
+    let apiKey = ''
+    let endpointUrl: string | undefined
+    if (connection.authMode === 'none' || providerId === 'ollama') {
+      try {
+        endpointUrl = validateOllamaBaseUrl(connection.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
+      } catch (err) {
+        throw new BoundedAgentRuntimeError(
+          err instanceof Error ? err.message : 'Invalid Ollama endpoint configuration.',
+          'STEP_EXECUTOR_FAILED',
+          request.agentRunId
+        )
+      }
+    } else {
+      if (!connection.credentialRef) {
+        throw new BoundedAgentRuntimeError(
+          'Missing API credential reference for agent step execution.',
+          'STEP_EXECUTOR_FAILED',
+          request.agentRunId
+        )
+      }
+      try {
+        apiKey = await this.vault.retrieve(connection.credentialRef)
+      } catch {
+        throw new BoundedAgentRuntimeError(
+          'Failed to retrieve API credential for agent step execution.',
+          'STEP_EXECUTOR_FAILED',
+          request.agentRunId
+        )
+      }
     }
 
     // 6. Select provider adapter
@@ -221,6 +244,7 @@ export class AiSdkAgentModelStepExecutor implements AgentModelStepExecutor {
       generationResult = await adapter.generateText(apiKey, {
         modelId: targetModelId,
         connectionId: connection.id,
+        ...(endpointUrl ? { endpointUrl } : {}),
         systemPrompt,
         messages,
         tools: toolDefinitions.length > 0 ? toolDefinitions : undefined,

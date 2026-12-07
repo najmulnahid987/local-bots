@@ -74,7 +74,18 @@ export const INITIAL_PROVIDERS: ReadonlyArray<ProviderDescriptor> = Object.freez
       'Perplexity Agent API supporting native real-time web research, Sonar models, effort presets, and third-party routed models.',
     docUrl: 'https://docs.perplexity.ai/docs/agent-api/quickstart',
     isSupported: true,
-    defaultModelId: 'perplexity/sonar'
+    defaultModelId: 'perplexity/sonar',
+    authMode: 'api_key'
+  }),
+  Object.freeze({
+    id: 'ollama',
+    displayName: 'Ollama (Local AI)',
+    description:
+      'Local-first AI models executed directly on your machine via Ollama over validated loopback HTTP (http://127.0.0.1:11434) with zero API keys.',
+    docUrl: 'https://docs.ollama.com/api',
+    isSupported: true,
+    defaultModelId: '',
+    authMode: 'none'
   })
 ])
 

@@ -741,6 +741,10 @@ export function PrivacyTransparencySection(): ReactElement {
                 <strong>xAI (Grok):</strong> <code>https://api.x.ai/v1</code> (via official SDK
                 Responses API adapter)
               </li>
+              <li>
+                <strong>Ollama (Local AI):</strong> <code>http://127.0.0.1:11434</code> (strictly
+                validated local loopback HTTP only; zero external cloud egress)
+              </li>
             </ul>
             <p
               style={{

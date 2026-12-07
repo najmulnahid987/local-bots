@@ -33,6 +33,7 @@ export interface WorkspaceOutletContext {
   readonly knowledgeBase: KnowledgeBaseDto
   readonly isWorkspaceActivated?: boolean
   readonly workspaceActivationError?: string | null
+  readonly withoutKnowledgeBase?: boolean
 }
 
 export function WorkspaceOverviewTab(): ReactElement {
@@ -41,6 +42,7 @@ export function WorkspaceOverviewTab(): ReactElement {
   const { knowledgeBase } = outletCtx
   const isWorkspaceActivated = outletCtx.isWorkspaceActivated ?? true
   const workspaceActivationError = outletCtx.workspaceActivationError ?? null
+  const withoutKnowledgeBase = outletCtx.withoutKnowledgeBase ?? false
   const { overview, loading, error, refresh } = useKnowledgeBaseOverview(knowledgeBase.id)
   const {
     bots,
@@ -154,7 +156,10 @@ export function WorkspaceOverviewTab(): ReactElement {
             <div>
               <h2 className="overview-welcome-title">Welcome to {knowledgeBase.name}</h2>
               <p className="overview-welcome-subtitle">
-                {knowledgeBase.description || 'Dedicated workspace for your documents and AI Bots.'}
+                {knowledgeBase.description ||
+                  (withoutKnowledgeBase
+                    ? 'Dedicated workspace for your AI Bots.'
+                    : 'Dedicated workspace for your documents and AI Bots.')}
               </p>
             </div>
           </div>
@@ -165,8 +170,8 @@ export function WorkspaceOverviewTab(): ReactElement {
               <input
                 type="search"
                 className="overview-search-input"
-                placeholder="Search docs and bots..."
-                aria-label="Search docs and bots"
+                placeholder={withoutKnowledgeBase ? 'Search bots...' : 'Search docs and bots...'}
+                aria-label={withoutKnowledgeBase ? 'Search bots' : 'Search docs and bots'}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 data-testid="overview-search-input"
@@ -184,16 +189,18 @@ export function WorkspaceOverviewTab(): ReactElement {
               )}
             </div>
 
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => void handleImportKnowledge(false)}
-              disabled={importing}
-              data-testid="overview-add-knowledge-btn"
-            >
-              <FilePlus2 size={14} className="inline-icon" aria-hidden="true" />
-              <span>{importing ? 'Adding...' : 'Add knowledge'}</span>
-            </button>
+            {!withoutKnowledgeBase && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => void handleImportKnowledge(false)}
+                disabled={importing}
+                data-testid="overview-add-knowledge-btn"
+              >
+                <FilePlus2 size={14} className="inline-icon" aria-hidden="true" />
+                <span>{importing ? 'Adding...' : 'Add knowledge'}</span>
+              </button>
+            )}
 
             <button
               type="button"
@@ -288,81 +295,86 @@ export function WorkspaceOverviewTab(): ReactElement {
               )}
             </div>
 
-            {/* Card 2: Knowledge Documents */}
-            <div className="overview-summary-card" data-testid="card-docs-stats">
-              <div className="overview-card-header">
-                <FileText size={18} className="text-secondary" aria-hidden="true" />
-                <h3 className="overview-card-title">Knowledge Documents</h3>
-              </div>
-
-              {overview.documents.total === 0 ? (
-                <p className="overview-card-empty" data-testid="docs-empty-state">
-                  No documents added to this workspace yet.
-                </p>
-              ) : (
-                <>
-                  <div className="overview-metric-primary" data-testid="docs-total-count">
-                    {formatCount(overview.documents.total)}
+            {/* Card 2 & 3: Knowledge Documents & Indexing Summary (hidden when Orbit has no KB) */}
+            {!withoutKnowledgeBase && (
+              <>
+                {/* Card 2: Knowledge Documents */}
+                <div className="overview-summary-card" data-testid="card-docs-stats">
+                  <div className="overview-card-header">
+                    <FileText size={18} className="text-secondary" aria-hidden="true" />
+                    <h3 className="overview-card-title">Knowledge Documents</h3>
                   </div>
-                  <div className="overview-metric-breakdown">
-                    <span className="overview-metric-stat" data-testid="docs-ready-count">
-                      <strong>{overview.documents.ready}</strong> ready
-                    </span>
-                    <span className="overview-metric-stat" data-testid="docs-processing-count">
-                      <strong>{overview.documents.processing}</strong> processing
-                    </span>
-                    {overview.documents.failed > 0 && (
-                      <span
-                        className="overview-metric-stat text-danger"
-                        data-testid="docs-failed-count"
-                      >
-                        <strong>{overview.documents.failed}</strong> failed
-                      </span>
-                    )}
-                    <span className="overview-metric-stat" data-testid="docs-bytes-count">
-                      {formatBytes(overview.documents.totalBytes)}
-                    </span>
+
+                  {overview.documents.total === 0 ? (
+                    <p className="overview-card-empty" data-testid="docs-empty-state">
+                      No documents added to this workspace yet.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="overview-metric-primary" data-testid="docs-total-count">
+                        {formatCount(overview.documents.total)}
+                      </div>
+                      <div className="overview-metric-breakdown">
+                        <span className="overview-metric-stat" data-testid="docs-ready-count">
+                          <strong>{overview.documents.ready}</strong> ready
+                        </span>
+                        <span className="overview-metric-stat" data-testid="docs-processing-count">
+                          <strong>{overview.documents.processing}</strong> processing
+                        </span>
+                        {overview.documents.failed > 0 && (
+                          <span
+                            className="overview-metric-stat text-danger"
+                            data-testid="docs-failed-count"
+                          >
+                            <strong>{overview.documents.failed}</strong> failed
+                          </span>
+                        )}
+                        <span className="overview-metric-stat" data-testid="docs-bytes-count">
+                          {formatBytes(overview.documents.totalBytes)}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Card 3: Indexing Summary */}
+                <div className="overview-summary-card" data-testid="card-indexing-stats">
+                  <div className="overview-card-header">
+                    <Layers size={18} className="text-secondary" aria-hidden="true" />
+                    <h3 className="overview-card-title">Indexing Summary</h3>
                   </div>
-                </>
-              )}
-            </div>
 
-            {/* Card 3: Indexing Summary */}
-            <div className="overview-summary-card" data-testid="card-indexing-stats">
-              <div className="overview-card-header">
-                <Layers size={18} className="text-secondary" aria-hidden="true" />
-                <h3 className="overview-card-title">Indexing Summary</h3>
-              </div>
+                  {overview.indexing.totalChunks === 0 ? (
+                    <p className="overview-card-empty" data-testid="indexing-empty-state">
+                      No chunks generated yet.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="overview-metric-primary" data-testid="indexing-chunks-count">
+                        {formatCount(overview.indexing.totalChunks)} chunks
+                      </div>
+                      <div className="overview-metric-breakdown">
+                        <span className="overview-metric-stat" data-testid="indexing-tokens-count">
+                          <strong>{formatCount(overview.indexing.totalTokens)}</strong> tokens
+                        </span>
+                      </div>
+                    </>
+                  )}
 
-              {overview.indexing.totalChunks === 0 ? (
-                <p className="overview-card-empty" data-testid="indexing-empty-state">
-                  No chunks generated yet.
-                </p>
-              ) : (
-                <>
-                  <div className="overview-metric-primary" data-testid="indexing-chunks-count">
-                    {formatCount(overview.indexing.totalChunks)} chunks
+                  <div className="overview-card-text" data-testid="indexing-last-indexed">
+                    <strong>Last indexed:</strong>{' '}
+                    {overview.indexing.lastIndexedAt
+                      ? new Date(overview.indexing.lastIndexedAt).toLocaleString()
+                      : 'Not indexed yet'}
                   </div>
-                  <div className="overview-metric-breakdown">
-                    <span className="overview-metric-stat" data-testid="indexing-tokens-count">
-                      <strong>{formatCount(overview.indexing.totalTokens)}</strong> tokens
-                    </span>
-                  </div>
-                </>
-              )}
 
-              <div className="overview-card-text" data-testid="indexing-last-indexed">
-                <strong>Last indexed:</strong>{' '}
-                {overview.indexing.lastIndexedAt
-                  ? new Date(overview.indexing.lastIndexedAt).toLocaleString()
-                  : 'Not indexed yet'}
-              </div>
-
-              <p className="overview-note">
-                Document processing and full-text search will become available in a later
-                implementation phase.
-              </p>
-            </div>
+                  <p className="overview-note">
+                    Document processing and full-text search will become available in a later
+                    implementation phase.
+                  </p>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Activity Section */}
@@ -420,6 +432,7 @@ export function WorkspaceOverviewTab(): ReactElement {
           return updated
         }}
         knowledgeBaseName={knowledgeBase.name}
+        withoutKnowledgeBase={withoutKnowledgeBase}
       />
 
       <BotArchiveDialog
@@ -481,6 +494,7 @@ export function WorkspaceOverviewTab(): ReactElement {
         onClose={() => setIsCreateBotOpen(false)}
         createBotFn={createBot}
         knowledgeBaseName={knowledgeBase.name}
+        withoutKnowledgeBase={withoutKnowledgeBase}
         onSuccess={() => {
           void refreshBots()
           void refresh()

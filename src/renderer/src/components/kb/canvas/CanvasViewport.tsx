@@ -12,6 +12,8 @@ import {
 import { AlertCircle, Loader2, Maximize2, Minus, PanelRight, Plus } from 'lucide-react'
 import type { KnowledgeBaseDto } from '../../../../../shared/knowledge-bases'
 import type { BotDto } from '../../../../../shared/bots'
+import type { KnowledgeSourceDto } from '../../../../../shared/knowledge-documents'
+import { useBotSessionActivity } from '../../../contexts/BotSessionContext'
 import { CanvasBotQuickChat } from './CanvasBotQuickChat'
 import {
   type CanvasViewTransform,
@@ -19,6 +21,7 @@ import {
   centroid,
   clamp,
   computeFitView,
+  defaultFileLayout,
   defaultLayout,
   hubOf,
   hullOf,
@@ -30,6 +33,7 @@ import {
 export interface CanvasViewportProps {
   readonly knowledgeBase: KnowledgeBaseDto
   readonly bots: readonly BotDto[]
+  readonly documents?: readonly KnowledgeSourceDto[]
   readonly isLoading: boolean
   readonly error: string | null
   readonly selectedBotId: string | null
@@ -43,10 +47,11 @@ export interface CanvasViewportProps {
   readonly onCloseQuickChat: () => void
   readonly onCreateBot: () => void
   readonly onRetry: () => void
+  readonly withoutKnowledgeBase?: boolean
 }
 
 interface DragState {
-  readonly botId: string | null
+  readonly nodeKey: string | null
   readonly startClientX: number
   readonly startClientY: number
   readonly startViewX: number
@@ -56,9 +61,139 @@ interface DragState {
   moved: boolean
 }
 
+function getFileExtensionLabel(doc: KnowledgeSourceDto): string {
+  if (doc.fileType && doc.fileType.trim().length > 0) {
+    return doc.fileType.trim().toUpperCase().slice(0, 5)
+  }
+  const dotIdx = doc.originalFileName.lastIndexOf('.')
+  if (dotIdx > 0 && dotIdx < doc.originalFileName.length - 1) {
+    return doc.originalFileName.slice(dotIdx + 1).toUpperCase().slice(0, 5)
+  }
+  return 'FILE'
+}
+
+interface CanvasFileNodeProps {
+  readonly doc: KnowledgeSourceDto
+  readonly point: Point2D
+}
+
+function CanvasFileNode({ doc, point }: CanvasFileNodeProps): ReactElement {
+  const ext = getFileExtensionLabel(doc)
+  const displayName = truncateLabel(doc.originalFileName, 15)
+  return (
+    <g
+      className="kb-canvas-file-node"
+      data-doc-id={doc.id}
+      data-testid={`canvas-file-node-${doc.id}`}
+      transform={`translate(${point.x.toFixed(1)}, ${point.y.toFixed(1)})`}
+      tabIndex={0}
+      role="img"
+      aria-label={`${doc.originalFileName} (${ext})`}
+    >
+      <title>{`${doc.originalFileName} — drag to move`}</title>
+      <rect x={-26} y={-26} width={52} height={62} rx={8} fill="transparent" />
+      <path
+        className="kb-canvas-file-page"
+        d="M -11 -22 L 5 -22 L 15 -12 L 15 16 A 2.5 2.5 0 0 1 12.5 18.5 L -11 18.5 A 2.5 2.5 0 0 1 -13.5 16 L -13.5 -19.5 A 2.5 2.5 0 0 1 -11 -22 Z"
+      />
+      <path className="kb-canvas-file-fold" d="M 5 -22 L 5 -12 L 15 -12" />
+      <rect className="kb-canvas-file-ext-bg" x={-21} y={-5} width={28} height={14} rx={3.5} />
+      <text
+        className="kb-canvas-file-ext-text"
+        x={-7}
+        y={4.8}
+        textAnchor="middle"
+        fontSize={ext.length >= 4 ? '7.2' : '8.2'}
+      >
+        {ext}
+      </text>
+      <text className="kb-canvas-file-title" y={30} textAnchor="middle">
+        {displayName}
+      </text>
+    </g>
+  )
+}
+
+interface CanvasBotNodeProps {
+  readonly bot: BotDto
+  readonly point: Point2D
+  readonly lx: number
+  readonly ly: number
+  readonly labelW: number
+  readonly displayName: string
+  readonly isSelected: boolean
+  readonly onMouseEnter: (bot: BotDto) => void
+  readonly onMouseLeave: () => void
+  readonly onClick: (bot: BotDto) => void
+  readonly onDoubleClick: (bot: BotDto) => void
+  readonly onKeyDown: (e: ReactKeyboardEvent<SVGGElement>, bot: BotDto) => void
+}
+
+function CanvasBotNode({
+  bot,
+  point,
+  lx,
+  ly,
+  labelW,
+  displayName,
+  isSelected,
+  onMouseEnter,
+  onMouseLeave,
+  onClick,
+  onDoubleClick,
+  onKeyDown
+}: CanvasBotNodeProps): ReactElement {
+  const activity = useBotSessionActivity(bot.id)
+  return (
+    <g
+      className={`kb-canvas-bot-node ${isSelected ? 'selected' : ''} ${activity.isWorking ? 'is-working' : ''}`}
+      data-bot-id={bot.id}
+      data-testid={`canvas-bot-node-${bot.id}`}
+      transform={`translate(${point.x.toFixed(1)}, ${point.y.toFixed(1)})`}
+      tabIndex={0}
+      role="button"
+      aria-label={`Chat with ${bot.name}`}
+      onMouseEnter={() => onMouseEnter(bot)}
+      onMouseLeave={onMouseLeave}
+      onClick={() => onClick(bot)}
+      onDoubleClick={() => onDoubleClick(bot)}
+      onKeyDown={(e) => onKeyDown(e, bot)}
+    >
+      <title>{`${bot.name} — hover or click to chat, double-click for full view, drag to move`}</title>
+      <circle r={22} fill="transparent" />
+      <line
+        x1={0}
+        y1={0}
+        x2={lx.toFixed(1)}
+        y2={ly.toFixed(1)}
+        className="kb-canvas-spoke"
+        opacity={0.55}
+      />
+      {activity.isWorking && <circle className="kb-canvas-bot-working-pulse" r={16} />}
+      <circle className="kb-canvas-bot-shadow" r={14} />
+      <circle className="kb-canvas-bot-ring" r={10} />
+      <circle className="kb-canvas-bot-core" r={7} />
+      <g transform={`translate(${lx.toFixed(1)}, ${ly.toFixed(1)})`}>
+        <rect
+          className="kb-canvas-bot-label-bg"
+          x={-labelW / 2}
+          y={-15}
+          width={labelW}
+          height={30}
+          rx={10}
+        />
+        <text className="kb-canvas-bot-label-text" y={4} textAnchor="middle">
+          {displayName}
+        </text>
+      </g>
+    </g>
+  )
+}
+
 export function CanvasViewport({
   knowledgeBase,
   bots,
+  documents = [],
   isLoading,
   error,
   selectedBotId,
@@ -71,7 +206,8 @@ export function CanvasViewport({
   onOpenBotConversation,
   onCloseQuickChat,
   onCreateBot,
-  onRetry
+  onRetry,
+  withoutKnowledgeBase = false
 }: CanvasViewportProps): ReactElement {
   const areaRef = useRef<HTMLDivElement | null>(null)
   const dragRef = useRef<DragState | null>(null)
@@ -176,6 +312,18 @@ export function CanvasViewport({
     return bots.map((bot, idx) => positions[bot.id] ?? defaults[idx] ?? { x: 0, y: 0 })
   }, [bots, positions])
 
+  const center = useMemo(() => centroid(nodeCoords), [nodeCoords])
+  const hub = useMemo(() => hubOf(nodeCoords), [nodeCoords])
+  const hull = useMemo(() => hullOf(nodeCoords), [nodeCoords])
+
+  // Merge live Knowledge Base documents with persisted/dragged coordinates
+  const docCoords = useMemo(() => {
+    const defaults = defaultFileLayout(documents.length, hub)
+    return documents.map(
+      (doc, idx) => positions[`doc:${doc.id}`] ?? defaults[idx] ?? { x: hub.x, y: hub.y }
+    )
+  }, [documents, positions, hub])
+
   const fitToView = useCallback(
     (pts: readonly Point2D[]) => {
       const el = areaRef.current
@@ -191,9 +339,9 @@ export function CanvasViewport({
   useEffect(() => {
     if (!isLoading && fittedKbIdRef.current !== knowledgeBase.id) {
       fittedKbIdRef.current = knowledgeBase.id
-      fitToView(nodeCoords)
+      fitToView([...nodeCoords, ...docCoords])
     }
-  }, [isLoading, knowledgeBase.id, nodeCoords, fitToView])
+  }, [isLoading, knowledgeBase.id, nodeCoords, docCoords, fitToView])
 
   const zoomAt = useCallback((factor: number, cx: number, cy: number) => {
     setView((prev) => {
@@ -221,12 +369,27 @@ export function CanvasViewport({
     const target = e.target as Element | null
     const botEl = target?.closest?.('[data-bot-id]')
     const botId = botEl?.getAttribute('data-bot-id') ?? null
+    const docEl = target?.closest?.('[data-doc-id]')
+    const docId = docEl?.getAttribute('data-doc-id') ?? null
 
     if (botId) {
       const idx = bots.findIndex((b) => b.id === botId)
       const pt = idx >= 0 ? nodeCoords[idx] : { x: 0, y: 0 }
       dragRef.current = {
-        botId,
+        nodeKey: botId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startViewX: view.x,
+        startViewY: view.y,
+        startNodeX: pt.x,
+        startNodeY: pt.y,
+        moved: false
+      }
+    } else if (docId) {
+      const idx = documents.findIndex((d) => d.id === docId)
+      const pt = idx >= 0 ? docCoords[idx] : { x: hub.x, y: hub.y }
+      dragRef.current = {
+        nodeKey: `doc:${docId}`,
         startClientX: e.clientX,
         startClientY: e.clientY,
         startViewX: view.x,
@@ -240,7 +403,7 @@ export function CanvasViewport({
         closeQuickChatForced()
       }
       dragRef.current = {
-        botId: null,
+        nodeKey: null,
         startClientX: e.clientX,
         startClientY: e.clientY,
         startViewX: view.x,
@@ -268,15 +431,15 @@ export function CanvasViewport({
     }
     if (!drag.moved) return
 
-    if (drag.botId) {
+    if (drag.nodeKey) {
       const nextPt: Point2D = {
         x: drag.startNodeX + dx / view.k,
         y: drag.startNodeY + dy / view.k
       }
-      const draggedBotId = drag.botId
+      const draggedKey = drag.nodeKey
       setPositions((prev) => ({
         ...prev,
-        [draggedBotId]: nextPt
+        [draggedKey]: nextPt
       }))
     } else {
       setView((prev) => ({
@@ -293,10 +456,13 @@ export function CanvasViewport({
 
     if (drag.moved) {
       suppressNextClickRef.current = true
-      if (drag.botId) {
+      if (drag.nodeKey) {
         const finalMap: Record<string, Point2D> = { ...positions }
         bots.forEach((b, idx) => {
           finalMap[b.id] = nodeCoords[idx]
+        })
+        documents.forEach((d, idx) => {
+          finalMap[`doc:${d.id}`] = docCoords[idx]
         })
         saveCanvasPositions(knowledgeBase.id, finalMap)
       }
@@ -329,10 +495,6 @@ export function CanvasViewport({
       onSelectBot(bot)
     }
   }
-
-  const center = useMemo(() => centroid(nodeCoords), [nodeCoords])
-  const hub = useMemo(() => hubOf(nodeCoords), [nodeCoords])
-  const hull = useMemo(() => hullOf(nodeCoords), [nodeCoords])
 
   const hullPath = useMemo(() => {
     if (hull.length >= 3) {
@@ -410,47 +572,35 @@ export function CanvasViewport({
                 )
               })}
 
-            {/* Central Knowledge Base Hub */}
-            <g
-              transform={`translate(${hub.x.toFixed(1)}, ${hub.y.toFixed(1)})`}
-              data-testid="canvas-kb-hub"
-            >
-              {bots.length >= 3 ? (
-                <>
-                  <rect
-                    className="kb-canvas-hub-card"
-                    x={-92}
-                    y={-36}
-                    width={184}
-                    height={72}
-                    rx={16}
-                  />
-                  <text className="kb-canvas-hub-kicker" y={-11} textAnchor="middle">
-                    KNOWLEDGE BASE
-                  </text>
-                  <text className="kb-canvas-hub-name" y={11} textAnchor="middle">
-                    {truncateLabel(knowledgeBase.name, 20)}
-                  </text>
-                  <text className="kb-canvas-hub-meta" y={26} textAnchor="middle">
-                    {bots.length} connected Bots
-                  </text>
-                </>
-              ) : (
-                <>
-                  <text className="kb-canvas-hub-kicker" y={-10} textAnchor="middle">
-                    KNOWLEDGE BASE
-                  </text>
-                  <text className="kb-canvas-hub-name" y={12} textAnchor="middle" fontSize="13">
-                    {truncateLabel(knowledgeBase.name, 24)}
-                  </text>
-                  {bots.length > 0 && (
-                    <text className="kb-canvas-hub-meta" y={27} textAnchor="middle">
-                      {bots.length} {bots.length === 1 ? 'connected Bot' : 'connected Bots'}
-                    </text>
-                  )}
-                </>
-              )}
-            </g>
+            {/* Knowledge Base Files or Orbit Center */}
+            {!withoutKnowledgeBase && documents.length > 0 ? (
+              <g data-testid="canvas-files-layer">
+                {documents.map((doc, idx) => (
+                  <CanvasFileNode key={doc.id} doc={doc} point={docCoords[idx]} />
+                ))}
+              </g>
+            ) : withoutKnowledgeBase ? (
+              <g
+                transform={`translate(${hub.x.toFixed(1)}, ${hub.y.toFixed(1)})`}
+                data-testid="canvas-kb-hub"
+              >
+                <text className="kb-canvas-hub-kicker" y={-6} textAnchor="middle">
+                  ORBIT
+                </text>
+                <text className="kb-canvas-hub-name" y={14} textAnchor="middle" fontSize="13">
+                  {truncateLabel(knowledgeBase.name, 24)}
+                </text>
+              </g>
+            ) : (
+              <g
+                transform={`translate(${hub.x.toFixed(1)}, ${hub.y.toFixed(1)})`}
+                data-testid="canvas-kb-hub"
+              >
+                <text className="kb-canvas-hub-meta" y={4} textAnchor="middle">
+                  No knowledge files yet
+                </text>
+              </g>
+            )}
 
             {/* Bot Nodes */}
             {bots.map((bot, i) => {
@@ -476,48 +626,21 @@ export function CanvasViewport({
               const isSelected = bot.id === selectedBotId
 
               return (
-                <g
+                <CanvasBotNode
                   key={bot.id}
-                  className={`kb-canvas-bot-node ${isSelected ? 'selected' : ''}`}
-                  data-bot-id={bot.id}
-                  data-testid={`canvas-bot-node-${bot.id}`}
-                  transform={`translate(${p.x.toFixed(1)}, ${p.y.toFixed(1)})`}
-                  tabIndex={0}
-                  role="button"
-                  aria-label={`Chat with ${bot.name}`}
-                  onMouseEnter={() => handleBotMouseEnter(bot)}
+                  bot={bot}
+                  point={p}
+                  lx={lx}
+                  ly={ly}
+                  labelW={labelW}
+                  displayName={displayName}
+                  isSelected={isSelected}
+                  onMouseEnter={handleBotMouseEnter}
                   onMouseLeave={handleBotMouseLeave}
-                  onClick={() => handleBotClick(bot)}
-                  onDoubleClick={() => onOpenBotConversation(bot)}
-                  onKeyDown={(e) => handleBotKeyDown(e, bot)}
-                >
-                  <title>{`${bot.name} — hover or click to chat, double-click for full view, drag to move`}</title>
-                  <circle r={22} fill="transparent" />
-                  <line
-                    x1={0}
-                    y1={0}
-                    x2={lx.toFixed(1)}
-                    y2={ly.toFixed(1)}
-                    className="kb-canvas-spoke"
-                    opacity={0.55}
-                  />
-                  <circle className="kb-canvas-bot-shadow" r={14} />
-                  <circle className="kb-canvas-bot-ring" r={10} />
-                  <circle className="kb-canvas-bot-core" r={7} />
-                  <g transform={`translate(${lx.toFixed(1)}, ${ly.toFixed(1)})`}>
-                    <rect
-                      className="kb-canvas-bot-label-bg"
-                      x={-labelW / 2}
-                      y={-15}
-                      width={labelW}
-                      height={30}
-                      rx={10}
-                    />
-                    <text className="kb-canvas-bot-label-text" y={4} textAnchor="middle">
-                      {displayName}
-                    </text>
-                  </g>
-                </g>
+                  onClick={handleBotClick}
+                  onDoubleClick={onOpenBotConversation}
+                  onKeyDown={handleBotKeyDown}
+                />
               )
             })}
           </g>
@@ -551,7 +674,11 @@ export function CanvasViewport({
           <div className="kb-canvas-overlay-card" role="status">
             <Loader2 size={24} className="spinner text-accent" aria-hidden="true" />
             <h3>Loading Canvas workspace...</h3>
-            <p>Retrieving Knowledge Base and connected Bots.</p>
+            <p>
+              {withoutKnowledgeBase
+                ? 'Retrieving Orbit and connected Bots.'
+                : 'Retrieving Knowledge Base and connected Bots.'}
+            </p>
           </div>
         </div>
       )}

@@ -268,11 +268,13 @@ export const updateBotSchema = z
     { message: 'At least one editable Bot field must be provided for update.' }
   )
 
-/**
- * Supported first-wave provider IDs centralized from domain provider registry.
- */
+import { PROVIDER_AUTH_MODES, type ProviderAuthMode } from '../../../shared/providers'
 import { SUPPORTED_PROVIDER_IDS, type ProviderId } from '../../providers'
-export { SUPPORTED_PROVIDER_IDS, type ProviderId }
+import {
+  OLLAMA_DEFAULT_BASE_URL,
+  validateOllamaBaseUrl
+} from '../../providers/ollama/endpoint-security'
+export { SUPPORTED_PROVIDER_IDS, type ProviderId, PROVIDER_AUTH_MODES, type ProviderAuthMode }
 
 /**
  * All provider IDs permitted by SQLite schema CHECK constraint.
@@ -284,7 +286,8 @@ export const ALL_DATABASE_PROVIDER_IDS = [
   'groq',
   'xai',
   'openrouter',
-  'perplexity'
+  'perplexity',
+  'ollama'
 ] as const
 export type DatabaseProviderId = (typeof ALL_DATABASE_PROVIDER_IDS)[number]
 
@@ -296,27 +299,85 @@ export type ProviderConnectionStatus = (typeof PROVIDER_CONNECTION_STATUSES)[num
 
 /**
  * Domain entity representing an AI model provider connection.
- * SQLite stores metadata and opaque credential references only; never raw API keys or ciphertexts.
+ * SQLite stores metadata and opaque credential references (or NULL for credential-free local Ollama);
+ * never raw API keys or ciphertexts.
  */
 export interface ProviderConnection {
   readonly id: string
   readonly providerId: DatabaseProviderId
   readonly label: string
-  readonly credentialRef: CredentialRef
+  readonly authMode?: ProviderAuthMode
+  readonly credentialRef: CredentialRef | null
+  readonly endpointUrl?: string | null
   readonly status: ProviderConnectionStatus
   readonly createdAt: number
   readonly updatedAt: number
 }
 
 /**
- * Input for creating a new provider connection record.
+ * Input for creating a new cloud provider connection record (credential required).
  */
-export interface CreateProviderConnectionInput {
-  readonly providerId: ProviderId
+export interface CreateCloudProviderConnectionInput {
+  readonly providerId: Exclude<ProviderId, 'ollama'>
   readonly label: string
+  readonly authMode?: 'api_key'
   readonly credentialRef: CredentialRef
+  readonly endpointUrl?: null
   readonly status?: ProviderConnectionStatus
 }
+
+/**
+ * Input for creating a new local Ollama provider connection record (credential-free).
+ */
+export interface CreateOllamaProviderConnectionInput {
+  readonly providerId: 'ollama'
+  readonly label: string
+  readonly authMode?: 'none'
+  readonly credentialRef?: null
+  readonly endpointUrl?: string | null
+  readonly status?: ProviderConnectionStatus
+}
+
+/**
+ * Input for creating a new provider connection record.
+ */
+export type CreateProviderConnectionInput =
+  CreateCloudProviderConnectionInput | CreateOllamaProviderConnectionInput
+
+const CLOUD_PROVIDER_IDS = [
+  'openai',
+  'anthropic',
+  'google',
+  'groq',
+  'xai',
+  'openrouter',
+  'perplexity'
+] as const
+
+const providerConnectionLabelSchema = z
+  .string()
+  .trim()
+  .min(1, { message: 'Provider connection label cannot be blank.' })
+  .max(255, { message: 'Provider connection label cannot exceed 255 characters.' })
+
+const safeCredentialRefSchema = z.string().refine(isValidCredentialRef, {
+  message: 'Invalid credential reference: must match opaque format cred_<uuidv4>.'
+})
+
+const safeOllamaEndpointSchema = z
+  .string()
+  .trim()
+  .superRefine((val, ctx) => {
+    try {
+      validateOllamaBaseUrl(val)
+    } catch (err) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: err instanceof Error ? err.message : 'Invalid Ollama endpoint URL.'
+      })
+    }
+  })
+  .transform((val) => validateOllamaBaseUrl(val))
 
 /**
  * Zod schemas for ProviderConnection operations.
@@ -324,19 +385,100 @@ export interface CreateProviderConnectionInput {
 export const createProviderConnectionSchema = z
   .object({
     providerId: z.enum(SUPPORTED_PROVIDER_IDS, {
-      message: `Invalid provider ID. Supported first-wave providers: ${SUPPORTED_PROVIDER_IDS.join(', ')}`
+      message: `Invalid provider ID. Supported providers: ${SUPPORTED_PROVIDER_IDS.join(', ')}`
     }),
-    label: z
-      .string()
-      .trim()
-      .min(1, { message: 'Provider connection label cannot be blank.' })
-      .max(255, { message: 'Provider connection label cannot exceed 255 characters.' }),
-    credentialRef: z.string().refine(isValidCredentialRef, {
-      message: 'Invalid credential reference: must match opaque format cred_<uuidv4>.'
-    }),
+    label: providerConnectionLabelSchema,
+    authMode: z.enum(PROVIDER_AUTH_MODES).optional(),
+    credentialRef: z.string().nullable().optional(),
+    endpointUrl: z.string().nullable().optional(),
     status: z.enum(PROVIDER_CONNECTION_STATUSES).optional().default('active')
   })
   .strict()
+  .superRefine((data, ctx) => {
+    if (data.providerId === 'ollama') {
+      if (data.authMode !== undefined && data.authMode !== 'none') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['authMode'],
+          message: "Local Ollama connections must use authMode 'none'."
+        })
+      }
+      if (data.credentialRef !== undefined && data.credentialRef !== null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['credentialRef'],
+          message: 'Local Ollama connections must not store a credential reference.'
+        })
+      }
+      if (data.endpointUrl !== undefined && data.endpointUrl !== null) {
+        const endpointRes = safeOllamaEndpointSchema.safeParse(data.endpointUrl)
+        if (!endpointRes.success) {
+          for (const issue of endpointRes.error.issues) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ['endpointUrl'],
+              message: issue.message
+            })
+          }
+        }
+      }
+    } else {
+      if (!(CLOUD_PROVIDER_IDS as readonly string[]).includes(data.providerId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['providerId'],
+          message: `Unsupported provider '${data.providerId}'.`
+        })
+      }
+      if (data.authMode !== undefined && data.authMode !== 'api_key') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['authMode'],
+          message: "Cloud provider connections must use authMode 'api_key'."
+        })
+      }
+      const credRes = safeCredentialRefSchema.safeParse(data.credentialRef)
+      if (!credRes.success) {
+        for (const issue of credRes.error.issues) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['credentialRef'],
+            message: issue.message
+          })
+        }
+      }
+      if (data.endpointUrl !== undefined && data.endpointUrl !== null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['endpointUrl'],
+          message: 'Cloud provider connections cannot specify a custom endpointUrl.'
+        })
+      }
+    }
+  })
+  .transform((data) => {
+    if (data.providerId === 'ollama') {
+      return {
+        providerId: 'ollama' as const,
+        label: data.label,
+        authMode: 'none' as const,
+        credentialRef: null as CredentialRef | null,
+        endpointUrl:
+          data.endpointUrl !== undefined && data.endpointUrl !== null
+            ? validateOllamaBaseUrl(data.endpointUrl)
+            : OLLAMA_DEFAULT_BASE_URL,
+        status: data.status
+      }
+    }
+    return {
+      providerId: data.providerId,
+      label: data.label,
+      authMode: 'api_key' as const,
+      credentialRef: data.credentialRef as CredentialRef,
+      endpointUrl: null as string | null,
+      status: data.status
+    }
+  })
 
 export const updateProviderConnectionLabelSchema = z
   .object({

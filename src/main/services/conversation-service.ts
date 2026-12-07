@@ -595,7 +595,7 @@ export class ConversationService {
       const result = this.botRagService.retrieve({
         botId,
         query: request.question,
-        topK: request.topK,
+        topK: request.topK ?? 12,
         maxContextTokens: request.maxContextTokens,
         enablePartialFallback: responsePolicy === 'balanced_kb_first'
       })

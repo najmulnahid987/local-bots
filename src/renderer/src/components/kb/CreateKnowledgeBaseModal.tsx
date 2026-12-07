@@ -3,10 +3,14 @@ import { X, Loader2, FolderPlus } from 'lucide-react'
 import { useKnowledgeBases } from '../../contexts/KnowledgeBaseContext'
 import type { KnowledgeBaseDto } from '../../../../shared/knowledge-bases'
 
+export interface CreateKnowledgeBaseModalOptions {
+  readonly withoutKnowledgeBase: boolean
+}
+
 export interface CreateKnowledgeBaseModalProps {
   readonly isOpen: boolean
   readonly onClose: () => void
-  readonly onSuccess?: (kb: KnowledgeBaseDto) => void
+  readonly onSuccess?: (kb: KnowledgeBaseDto, options: CreateKnowledgeBaseModalOptions) => void
 }
 
 export function CreateKnowledgeBaseModal({
@@ -14,10 +18,11 @@ export function CreateKnowledgeBaseModal({
   onClose,
   onSuccess
 }: CreateKnowledgeBaseModalProps): ReactElement | null {
-  const { createKnowledgeBase } = useKnowledgeBases()
+  const { createKnowledgeBase, setOrbitWithoutKnowledgeBase } = useKnowledgeBases()
 
   const [name, setName] = useState<string>('')
   const [description, setDescription] = useState<string>('')
+  const [withoutKnowledgeBase, setWithoutKnowledgeBase] = useState<boolean>(false)
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
@@ -26,6 +31,7 @@ export function CreateKnowledgeBaseModal({
   const handleClose = (): void => {
     setName('')
     setDescription('')
+    setWithoutKnowledgeBase(false)
     setErrorMessage(null)
     setIsSubmitting(false)
     onClose()
@@ -45,12 +51,12 @@ export function CreateKnowledgeBaseModal({
     const trimmedName = name.trim()
 
     if (trimmedName.length === 0) {
-      setErrorMessage('Knowledge Base name is required.')
+      setErrorMessage('Orbit name is required.')
       return
     }
 
     if (trimmedName.length > 255) {
-      setErrorMessage('Knowledge Base name cannot exceed 255 characters.')
+      setErrorMessage('Orbit name cannot exceed 255 characters.')
       return
     }
 
@@ -66,12 +72,15 @@ export function CreateKnowledgeBaseModal({
         name: trimmedName,
         description: description.trim() || undefined
       })
+      if (withoutKnowledgeBase) {
+        setOrbitWithoutKnowledgeBase(created.id, true)
+      }
       if (onSuccess) {
-        onSuccess(created)
+        onSuccess(created, { withoutKnowledgeBase })
       }
       handleClose()
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Failed to create Knowledge Base.'
+      const msg = err instanceof Error ? err.message : 'Failed to create Orbit.'
       setErrorMessage(msg)
     } finally {
       setIsSubmitting(false)
@@ -96,7 +105,7 @@ export function CreateKnowledgeBaseModal({
           <div className="modal-title-group">
             <FolderPlus size={20} className="modal-title-icon text-accent" aria-hidden="true" />
             <h2 id="create-kb-title" className="modal-title">
-              Create Knowledge Base
+              Create New Orbit
             </h2>
           </div>
           <button
@@ -142,7 +151,7 @@ export function CreateKnowledgeBaseModal({
                 data-testid="input-create-kb-name"
               />
               <span className="form-helper">
-                A unique, descriptive name for this Knowledge Base workspace (1–255 characters).
+                A unique, descriptive name for this Orbit workspace (1–255 characters).
               </span>
             </div>
 
@@ -162,6 +171,37 @@ export function CreateKnowledgeBaseModal({
                 data-testid="input-create-kb-description"
               />
               <span className="form-helper">{description.length} / 2000 characters</span>
+            </div>
+
+            <div className="form-group">
+              <label
+                htmlFor="create-kb-without-kb"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  fontSize: '13px',
+                  color: 'var(--text-secondary)',
+                  cursor: isSubmitting ? 'not-allowed' : 'pointer',
+                  userSelect: 'none'
+                }}
+              >
+                <input
+                  id="create-kb-without-kb"
+                  type="checkbox"
+                  checked={withoutKnowledgeBase}
+                  disabled={isSubmitting}
+                  onChange={(e) => setWithoutKnowledgeBase(e.target.checked)}
+                  data-testid="checkbox-create-without-kb"
+                  style={{
+                    width: '14px',
+                    height: '14px',
+                    accentColor: 'var(--accent-primary)',
+                    cursor: 'inherit'
+                  }}
+                />
+                <span>Create without knowledge base</span>
+              </label>
             </div>
           </div>
 
@@ -187,7 +227,7 @@ export function CreateKnowledgeBaseModal({
                   Creating...
                 </>
               ) : (
-                'Create Knowledge Base'
+                'Create New Orbit'
               )}
             </button>
           </div>

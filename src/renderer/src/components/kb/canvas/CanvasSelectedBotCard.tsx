@@ -53,10 +53,12 @@ export function CanvasSelectedBotCard({
   const {
     isGenerating,
     streamingText,
+    pendingUserMessage,
     error: turnError,
     sendMessage
   } = useConversationTurn({
     conversationId: conversation?.id ?? null,
+    botId: bot.id,
     onFinish: (result) => {
       setOptimisticUserMsg(null)
       const toAppend = [result.userMessage, result.assistantMessage].filter(
@@ -115,11 +117,28 @@ export function CanvasSelectedBotCard({
   ])
 
   const displayedMessages = useMemo(() => {
-    if (!optimisticUserMsg || optimisticUserMsg.conversationId !== conversation?.id) {
+    const activePending =
+      optimisticUserMsg && optimisticUserMsg.conversationId === conversation?.id
+        ? optimisticUserMsg
+        : pendingUserMessage && pendingUserMessage.conversationId === conversation?.id
+          ? pendingUserMessage
+          : null
+
+    if (!activePending) {
       return messages
     }
-    return [...messages, optimisticUserMsg]
-  }, [messages, optimisticUserMsg, conversation?.id])
+
+    const lastMsg = messages[messages.length - 1]
+    const alreadyPersisted =
+      lastMsg &&
+      lastMsg.role === 'user' &&
+      lastMsg.content.trim() === activePending.content.trim() &&
+      Math.abs(lastMsg.createdAt - activePending.createdAt) < 60_000
+    if (alreadyPersisted) {
+      return messages
+    }
+    return [...messages, activePending]
+  }, [messages, optimisticUserMsg, pendingUserMessage, conversation?.id])
 
   const isArchived = bot.status === 'archived'
   const visibleError = turnError?.message ?? conversationError

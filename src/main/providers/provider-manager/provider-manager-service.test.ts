@@ -179,7 +179,7 @@ describe('ProviderManagerService (Phase 3 Step 3.7A)', () => {
   it('2. rejects unknown providers with validation error', async () => {
     await expect(
       service.testDraftConnection({
-        providerId: 'unsupported' as unknown as ProviderId,
+        providerId: 'unsupported' as unknown as 'openai',
         apiKey: 'test'
       })
     ).rejects.toThrow(ProviderManagerError)
@@ -376,7 +376,7 @@ describe('ProviderManagerService (Phase 3 Step 3.7A)', () => {
     expect(updatedSummary.status).toBe('active')
 
     const rawConn = connectionRepo.getById(summary.id)!
-    const decryptedNew = await vault.retrieve(rawConn.credentialRef)
+    const decryptedNew = await vault.retrieve(rawConn.credentialRef!)
     expect(decryptedNew).toBe('sk-new-key-67890')
   })
 
@@ -400,7 +400,7 @@ describe('ProviderManagerService (Phase 3 Step 3.7A)', () => {
     )
 
     const rawConn = connectionRepo.getById(summary.id)!
-    const decrypted = await vault.retrieve(rawConn.credentialRef)
+    const decrypted = await vault.retrieve(rawConn.credentialRef!)
     expect(decrypted).toBe('sk-original-key')
   })
 
@@ -508,7 +508,7 @@ describe('ProviderManagerService (Phase 3 Step 3.7A)', () => {
 
     // Manually delete credential file behind DB's back
     const rawConn = connectionRepo.getById(summary.id)!
-    await vault.delete(rawConn.credentialRef)
+    await vault.delete(rawConn.credentialRef!)
 
     const recon = await service.initialize()
     expect(recon.missingCredentialConnectionsMarkedError).toBe(1)

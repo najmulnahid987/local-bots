@@ -1007,4 +1007,26 @@ describe('RagPromptBuilder (Phase 7 Step 7.4)', () => {
       'assigned Knowledge Base has no usable indexed documents yet'
     )
   })
+
+  it('renders knowledge_base_documents manifest containing all uploaded project files', () => {
+    const prompt = buildRagPrompt({
+      bot: { ...defaultBot, responsePolicy: 'balanced_kb_first' },
+      history: [],
+      question: 'What documents are uploaded?',
+      retrievalResult: {
+        ...createMockRetrieval([createMockChunk(1)]),
+        availableDocuments: [
+          { fileName: 'Inventory-Tracker.xlsx', fileType: 'xlsx', status: 'completed', chunkCount: 4 },
+          { fileName: 'README.md', fileType: 'md', status: 'completed', chunkCount: 2 },
+          { fileName: 'Slides.pptx', fileType: 'pptx', status: 'completed', chunkCount: 6 }
+        ]
+      }
+    })
+
+    const finalUserMsg = prompt.messages[prompt.messages.length - 1].content
+    expect(finalUserMsg).toContain('<knowledge_base_documents>')
+    expect(finalUserMsg).toContain('Inventory-Tracker.xlsx')
+    expect(finalUserMsg).toContain('README.md')
+    expect(finalUserMsg).toContain('Slides.pptx')
+  })
 })

@@ -102,6 +102,61 @@
   font-size: 10.5px;
 }
 
+/* Canvas File Nodes */
+.kb-canvas-file-node {
+  cursor: grab;
+  outline: none;
+  transition: filter 150ms ease;
+}
+
+.kb-canvas-file-node:active {
+  cursor: grabbing;
+}
+
+.kb-canvas-file-node:hover .kb-canvas-file-page,
+.kb-canvas-file-node:focus-visible .kb-canvas-file-page {
+  stroke: #4f70e8;
+  filter: drop-shadow(0 6px 14px rgba(79, 112, 232, 0.16));
+}
+
+.kb-canvas-file-node:hover .kb-canvas-file-ext-bg {
+  fill: #3d5bd4;
+}
+
+.kb-canvas-file-page {
+  fill: #ffffff;
+  stroke: #8aa0db;
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 4px 10px rgba(44, 64, 103, 0.09));
+}
+
+.kb-canvas-file-fold {
+  fill: #eef3ff;
+  stroke: #8aa0db;
+  stroke-width: 1.75;
+  stroke-linejoin: round;
+}
+
+.kb-canvas-file-ext-bg {
+  fill: #4f70e8;
+  transition: fill 150ms ease;
+}
+
+.kb-canvas-file-ext-text {
+  fill: #ffffff;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  pointer-events: none;
+}
+
+.kb-canvas-file-title {
+  fill: #334155;
+  font-size: 9.5px;
+  font-weight: 500;
+  pointer-events: none;
+}
+
 .kb-canvas-point-dot {
   fill: #7189d9;
   stroke: #ffffff;
@@ -175,6 +230,27 @@
 .kb-canvas-bot-node:focus-visible .kb-canvas-bot-core {
   stroke: #3159ed;
   stroke-width: 3.2;
+}
+
+.kb-canvas-bot-working-pulse {
+  fill: none;
+  stroke: #4f6df0;
+  stroke-width: 1.6;
+  opacity: 0.7;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: kb-bot-working-pulse 1.5s ease-out infinite;
+}
+
+@keyframes kb-bot-working-pulse {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(1.45);
+    opacity: 0;
+  }
 }
 
 .kb-canvas-bot-label-bg {
@@ -341,8 +417,8 @@
 }
 
 .kb-canvas-side-column.has-selected-bot {
-  top: 28px;
-  padding-top: 8px;
+  top: 48px;
+  padding-top: 60px;
   width: min(344px, calc(100vw - 48px));
   gap: 26px;
   overflow: hidden;
@@ -686,6 +762,7 @@
     opacity: 0;
     transform: translateY(6px);
   }
+
   to {
     opacity: 1;
     transform: translateY(0);
@@ -807,19 +884,23 @@
     border-color: #363b47;
     color: #ececea;
   }
+
   :root:not([data-theme='light']) .kb-canvas-qc-msg.bot {
     background: #22252b;
     border-color: #363b47;
     color: #ececea;
   }
+
   :root:not([data-theme='light']) .kb-canvas-qc-icon-btn {
     color: #cbd5e1;
   }
+
   :root:not([data-theme='light']) .kb-canvas-shell,
   :root:not([data-theme='light']) .kb-canvas-area {
     background-color: var(--color-main-bg);
     background-image: radial-gradient(rgba(236, 236, 234, 0.14) 1.1px, transparent 1.3px);
   }
+
   :root:not([data-theme='light']) .kb-canvas-float-head,
   :root:not([data-theme='light']) .kb-canvas-zoom-bar,
   :root:not([data-theme='light']) .kb-canvas-panel,
@@ -827,19 +908,33 @@
     background: var(--color-main-bg);
     border-color: #2c303a;
   }
+
   :root:not([data-theme='light']) .kb-canvas-metric {
     background: rgba(255, 255, 255, 0.04);
     border-color: #2c303a;
   }
+
   :root:not([data-theme='light']) .kb-canvas-hub-card,
   :root:not([data-theme='light']) .kb-canvas-bot-core,
   :root:not([data-theme='light']) .kb-canvas-bot-label-bg {
     fill: #21242b;
     stroke: #3b4252;
   }
+
   :root:not([data-theme='light']) .kb-canvas-hub-name,
-  :root:not([data-theme='light']) .kb-canvas-bot-label-text {
+  :root:not([data-theme='light']) .kb-canvas-bot-label-text,
+  :root:not([data-theme='light']) .kb-canvas-file-title {
     fill: #ececea;
+  }
+
+  :root:not([data-theme='light']) .kb-canvas-file-page {
+    fill: #21242b;
+    stroke: #cbd5e1;
+  }
+
+  :root:not([data-theme='light']) .kb-canvas-file-fold {
+    fill: #2c313c;
+    stroke: #cbd5e1;
   }
 }
 
@@ -854,20 +949,24 @@
   .workspace-container.is-canvas-tab {
     padding: 0;
   }
+
   .kb-canvas-float-head {
     top: 10px;
     left: 10px;
     padding: 10px 12px;
     max-width: calc(100% - 20px);
   }
+
   .kb-canvas-subtitle,
   .kb-canvas-zoom-hint {
     display: none;
   }
+
   .kb-canvas-zoom-bar {
     left: 10px;
     bottom: 10px;
   }
+
   .kb-canvas-side-column {
     top: auto;
     left: 10px;
@@ -879,12 +978,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+
   .kb-canvas-hull,
   .kb-canvas-spoke,
   .kb-canvas-bot-core,
   .kb-canvas-bot-ring,
   .kb-canvas-bot-shadow,
   .kb-canvas-bot-label-bg,
+  .kb-canvas-bot-working-pulse,
   .kb-canvas-qc {
     transition: none !important;
     animation: none !important;

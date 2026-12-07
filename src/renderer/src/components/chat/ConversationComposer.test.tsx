@@ -330,5 +330,40 @@ describe('Renderer: ConversationComposer (Agent Task Mode & Permissions)', () =>
       fireEvent.click(dispatchBtn)
       expect(handleDispatch).not.toHaveBeenCalled()
     })
+
+    it('34. clears buffering/submitting lock when switching to another Bot while previous Bot send is still in-flight', async () => {
+      const pendingSend = new Promise<void>(() => {})
+      const handleSend = vi.fn().mockReturnValue(pendingSend)
+
+      const { rerender } = render(
+        <ConversationComposer
+          bot={sampleBotWithoutWorkspaceTools}
+          onSend={handleSend}
+          isGenerating={false}
+        />
+      )
+
+      const textarea = screen.getByTestId('message-input') as HTMLTextAreaElement
+      fireEvent.change(textarea, { target: { value: 'Message for Bot 1' } })
+      fireEvent.click(screen.getByTestId('send-message-btn'))
+
+      expect(handleSend).toHaveBeenCalledTimes(1)
+      expect((screen.getByTestId('message-input') as HTMLTextAreaElement).disabled).toBe(true)
+
+      // Switch to Bot 2 while Bot 1's send promise is still pending
+      rerender(
+        <ConversationComposer
+          bot={sampleBotWithWorkspaceTools}
+          onSend={vi.fn().mockResolvedValue(undefined)}
+          isGenerating={false}
+        />
+      )
+
+      const bot2Textarea = screen.getByTestId('message-input') as HTMLTextAreaElement
+      expect(bot2Textarea.disabled).toBe(false)
+      expect(bot2Textarea.value).toBe('')
+      fireEvent.change(bot2Textarea, { target: { value: 'Message for Bot 2' } })
+      expect((screen.getByTestId('send-message-btn') as HTMLButtonElement).disabled).toBe(false)
+    })
   })
 })

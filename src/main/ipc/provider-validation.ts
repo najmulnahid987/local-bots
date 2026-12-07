@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ENABLED_PROVIDERS } from '../../shared/providers'
 import { sanitizeErrorMessage } from '../providers/provider-manager/errors'
+import { OLLAMA_DEFAULT_BASE_URL, validateOllamaBaseUrl } from '../providers/ollama'
 
 export const UUID_SCHEMA = z.string().uuid({ message: 'Must be a valid UUID' })
 
@@ -77,22 +78,122 @@ export const GENERATE_TEXT_OPTIONS_SCHEMA = z
     { message: 'Total prompt size exceeds maximum permitted (1,000,000 characters)' }
   )
 
+const OLLAMA_ENDPOINT_URL_SCHEMA = z
+  .string()
+  .trim()
+  .max(256, { message: 'Endpoint URL exceeds maximum permitted length' })
+  .superRefine((val, ctx) => {
+    try {
+      validateOllamaBaseUrl(val)
+    } catch (err) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: err instanceof Error ? err.message : 'Invalid Ollama loopback endpoint URL.'
+      })
+    }
+  })
+  .transform((val) => validateOllamaBaseUrl(val))
+
 export const testDraftConnectionIpcSchema = z
   .object({
     providerId: PROVIDER_ID_SCHEMA,
-    apiKey: API_KEY_SCHEMA,
+    apiKey: API_KEY_SCHEMA.optional(),
+    endpointUrl: OLLAMA_ENDPOINT_URL_SCHEMA.optional(),
     modelId: MODEL_ID_SCHEMA.optional()
   })
   .strict()
+  .superRefine((data, ctx) => {
+    if (data.providerId === 'ollama') {
+      if (data.apiKey !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['apiKey'],
+          message: 'Local Ollama connections must not include an API key'
+        })
+      }
+    } else {
+      if (!data.apiKey) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['apiKey'],
+          message: 'API key cannot be empty'
+        })
+      }
+      if (data.endpointUrl !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['endpointUrl'],
+          message: 'Cloud providers cannot specify a custom endpointUrl'
+        })
+      }
+    }
+  })
+  .transform((data) => {
+    if (data.providerId === 'ollama') {
+      return {
+        providerId: 'ollama' as const,
+        endpointUrl: data.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL,
+        modelId: data.modelId
+      }
+    }
+    return {
+      providerId: data.providerId as Exclude<(typeof ENABLED_PROVIDERS)[number], 'ollama'>,
+      apiKey: data.apiKey as string,
+      modelId: data.modelId
+    }
+  })
 
 export const createConnectionIpcSchema = z
   .object({
     providerId: PROVIDER_ID_SCHEMA,
     label: LABEL_SCHEMA,
-    apiKey: API_KEY_SCHEMA,
+    apiKey: API_KEY_SCHEMA.optional(),
+    endpointUrl: OLLAMA_ENDPOINT_URL_SCHEMA.optional(),
     modelId: MODEL_ID_SCHEMA.optional()
   })
   .strict()
+  .superRefine((data, ctx) => {
+    if (data.providerId === 'ollama') {
+      if (data.apiKey !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['apiKey'],
+          message: 'Local Ollama connections must not include an API key'
+        })
+      }
+    } else {
+      if (!data.apiKey) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['apiKey'],
+          message: 'API key cannot be empty'
+        })
+      }
+      if (data.endpointUrl !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['endpointUrl'],
+          message: 'Cloud providers cannot specify a custom endpointUrl'
+        })
+      }
+    }
+  })
+  .transform((data) => {
+    if (data.providerId === 'ollama') {
+      return {
+        providerId: 'ollama' as const,
+        label: data.label,
+        endpointUrl: data.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL,
+        modelId: data.modelId
+      }
+    }
+    return {
+      providerId: data.providerId as Exclude<(typeof ENABLED_PROVIDERS)[number], 'ollama'>,
+      label: data.label,
+      apiKey: data.apiKey as string,
+      modelId: data.modelId
+    }
+  })
 
 export const testConnectionIpcSchema = z
   .object({

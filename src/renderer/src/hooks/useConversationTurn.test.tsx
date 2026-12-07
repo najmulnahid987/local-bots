@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import type { ReactNode } from 'react'
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { renderHook, act, cleanup } from '@testing-library/react'
 import { useConversationTurn } from './useConversationTurn'
+import { BotSessionProvider } from '../contexts/BotSessionContext'
 import type {
   MessageDto,
   ConversationTurnResultDto,
@@ -346,14 +348,18 @@ describe('Renderer: useConversationTurn Hook (Phase 7 Step 7.8)', () => {
     expect(result.current.streamingText).toBe('')
   })
 
-  it('9. cleans up active generation on component unmount', async () => {
+  it('9. preserves active generation in background on component unmount (does not cancel)', async () => {
     const { api, sendMessageMock, cancelMock } = createMockApi()
 
     const turnPromise = new Promise<ConversationTurnResultDto>(() => {})
 
     sendMessageMock.mockReturnValue(turnPromise)
 
-    const { result, unmount } = renderHook(() => useConversationTurn({ conversationId, api }))
+    const { result, unmount } = renderHook(() => useConversationTurn({ conversationId, api }), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <BotSessionProvider>{children}</BotSessionProvider>
+      )
+    })
 
     act(() => {
       void result.current.sendMessage('Turn will unmount')
@@ -364,7 +370,7 @@ describe('Renderer: useConversationTurn Hook (Phase 7 Step 7.8)', () => {
 
     unmount()
 
-    expect(cancelMock).toHaveBeenCalledWith(activeReqId)
+    expect(cancelMock).not.toHaveBeenCalled()
   })
 
   it('10. Scenario 43: switching conversationId resets local streaming state and stage to idle', async () => {
@@ -483,5 +489,92 @@ describe('Renderer: useConversationTurn Hook (Phase 7 Step 7.8)', () => {
     expect(result.current.stage).toBe('cancelled')
     expect(result.current.error?.code).toBe('OPERATION_ABORTED')
     expect(result.current.error?.partialMessage).toEqual(partialAssistantMessage)
+  })
+
+  it('13. keeps previous conversation streaming in background across A -> B -> A switches', async () => {
+    const { api, sendMessageMock } = createMockApi()
+    const conv2Id = 'conv-2222-2222-2222-222222222222'
+    const callbacksByConv = new Map<string, (event: PublicConversationTurnEvent) => void>()
+    const resolversByConv = new Map<string, (res: ConversationTurnResultDto) => void>()
+
+    sendMessageMock.mockImplementation(
+      async (
+        req: { conversationId: string },
+        onEvent?: (event: PublicConversationTurnEvent) => void
+      ) => {
+        if (onEvent) {
+          callbacksByConv.set(req.conversationId, onEvent)
+        }
+        return new Promise<ConversationTurnResultDto>((resolve) => {
+          resolversByConv.set(req.conversationId, resolve)
+        })
+      }
+    )
+
+    let currentConvId = conversationId
+    const { result, rerender } = renderHook(() =>
+      useConversationTurn({ conversationId: currentConvId, api })
+    )
+
+    // Start streaming in Bot A
+    act(() => {
+      void result.current.sendMessage('Hello Bot A')
+    })
+    act(() => {
+      callbacksByConv.get(conversationId)?.({
+        ...baseMeta,
+        stage: 'streaming',
+        type: 'text_delta',
+        textDelta: 'Bot A start'
+      })
+    })
+    expect(result.current.isGenerating).toBe(true)
+    expect(result.current.streamingText).toBe('Bot A start')
+
+    // Switch to Bot B and start a concurrent turn
+    currentConvId = conv2Id
+    rerender()
+    expect(result.current.isGenerating).toBe(false)
+    expect(result.current.streamingText).toBe('')
+
+    act(() => {
+      void result.current.sendMessage('Hello Bot B')
+    })
+    act(() => {
+      callbacksByConv.get(conv2Id)?.({
+        ...baseMeta,
+        conversationId: conv2Id,
+        stage: 'streaming',
+        type: 'text_delta',
+        textDelta: 'Bot B reply'
+      })
+    })
+    expect(result.current.isGenerating).toBe(true)
+    expect(result.current.streamingText).toBe('Bot B reply')
+
+    // Emit another delta on Bot A while viewing Bot B
+    act(() => {
+      callbacksByConv.get(conversationId)?.({
+        ...baseMeta,
+        stage: 'streaming',
+        type: 'text_delta',
+        textDelta: ' + background delta'
+      })
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30))
+    })
+
+    // Switch back to Bot A -> Bot A kept working behind the scene!
+    currentConvId = conversationId
+    rerender()
+    expect(result.current.isGenerating).toBe(true)
+    expect(result.current.streamingText).toBe('Bot A start + background delta')
+
+    // Finish Bot A
+    await act(async () => {
+      resolversByConv.get(conversationId)?.(mockTurnResult)
+    })
+    expect(result.current.isGenerating).toBe(false)
   })
 })

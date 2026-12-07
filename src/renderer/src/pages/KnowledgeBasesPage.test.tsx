@@ -406,7 +406,7 @@ describe('Renderer: KnowledgeBasesPage & Dashboard UI (Phase 4 Step 4.4)', () =>
 
       fireEvent.click(screen.getByTestId('btn-open-create-kb'))
       expect(screen.getByTestId('create-kb-modal')).toBeTruthy()
-      expect(screen.getByRole('heading', { level: 2, name: /create knowledge base/i })).toBeTruthy()
+      expect(screen.getByRole('heading', { level: 2, name: /create new orbit/i })).toBeTruthy()
     })
 
     it('validates required name field and disables submit when empty', async () => {

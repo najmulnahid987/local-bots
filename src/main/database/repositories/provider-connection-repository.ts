@@ -3,6 +3,7 @@ import type Database from 'better-sqlite3'
 import {
   type ProviderConnection,
   type DatabaseProviderId,
+  type ProviderAuthMode,
   type CreateProviderConnectionInput,
   type ProviderConnectionStatus,
   type CredentialRef,
@@ -19,7 +20,9 @@ interface ProviderConnectionRow {
   id: string
   provider_id: DatabaseProviderId
   label: string
-  credential_ref: string
+  auth_mode: ProviderAuthMode
+  credential_ref: string | null
+  endpoint_url: string | null
   status: 'active' | 'revoked' | 'error'
   created_at: number
   updated_at: number
@@ -55,16 +58,16 @@ export class ProviderConnectionRepository {
       throw new ValidationError(`Failed to create provider connection: ${messages}`)
     }
 
-    const { providerId, label, credentialRef, status } = parseResult.data
+    const { providerId, label, authMode, credentialRef, endpointUrl, status } = parseResult.data
     const id = randomUUID()
     const now = Date.now()
 
     try {
       const stmt = this.db.prepare(`
         INSERT INTO provider_connections (
-          id, provider_id, label, credential_ref, status, created_at, updated_at
+          id, provider_id, label, auth_mode, credential_ref, endpoint_url, status, created_at, updated_at
         ) VALUES (
-          @id, @provider_id, @label, @credential_ref, @status, @created_at, @updated_at
+          @id, @provider_id, @label, @auth_mode, @credential_ref, @endpoint_url, @status, @created_at, @updated_at
         )
       `)
 
@@ -72,7 +75,9 @@ export class ProviderConnectionRepository {
         id,
         provider_id: providerId,
         label,
+        auth_mode: authMode,
         credential_ref: credentialRef,
+        endpoint_url: endpointUrl,
         status,
         created_at: now,
         updated_at: now
@@ -105,7 +110,7 @@ export class ProviderConnectionRepository {
     this.validateUuid(connectionId, 'Provider connection')
 
     const stmt = this.db.prepare(`
-      SELECT id, provider_id, label, credential_ref, status, created_at, updated_at
+      SELECT id, provider_id, label, auth_mode, credential_ref, endpoint_url, status, created_at, updated_at
       FROM provider_connections
       WHERE id = ?
     `)
@@ -123,7 +128,7 @@ export class ProviderConnectionRepository {
    */
   public list(): readonly ProviderConnection[] {
     const stmt = this.db.prepare(`
-      SELECT id, provider_id, label, credential_ref, status, created_at, updated_at
+      SELECT id, provider_id, label, auth_mode, credential_ref, endpoint_url, status, created_at, updated_at
       FROM provider_connections
       ORDER BY created_at DESC
     `)
@@ -168,6 +173,16 @@ export class ProviderConnectionRepository {
    */
   public updateCredentialRef(connectionId: string, credentialRef: string): ProviderConnection {
     this.validateUuid(connectionId, 'Provider connection')
+
+    const existing = this.getById(connectionId)
+    if (!existing) {
+      throw new ValidationError(`Provider connection with ID '${connectionId}' does not exist.`)
+    }
+    if (existing.authMode === 'none' || existing.providerId === 'ollama') {
+      throw new ValidationError(
+        `Provider connection '${connectionId}' (${existing.providerId}) is credential-free and cannot store a credential reference.`
+      )
+    }
 
     const parseResult = updateProviderCredentialRefSchema.safeParse({ credentialRef })
     if (!parseResult.success) {
@@ -277,7 +292,9 @@ export class ProviderConnectionRepository {
       id: row.id,
       providerId: row.provider_id,
       label: row.label,
-      credentialRef: row.credential_ref as CredentialRef,
+      authMode: row.auth_mode ?? 'api_key',
+      credentialRef: row.credential_ref ? (row.credential_ref as CredentialRef) : null,
+      endpointUrl: row.endpoint_url ?? null,
       status: row.status,
       createdAt: row.created_at,
       updatedAt: row.updated_at

@@ -1,5 +1,6 @@
 import { ReactElement, useState, useMemo, FormEvent, KeyboardEvent } from 'react'
 import { X, Loader2, KeyRound } from 'lucide-react'
+import { OllamaSetupGuide } from '../ollama/OllamaSetupGuide'
 import type {
   ProviderCatalogDto,
   ProviderId,
@@ -46,6 +47,7 @@ export function AddProviderConnectionDialog({
   const [apiKey, setApiKey] = useState<string>('')
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [showOllamaRuntimeGuide, setShowOllamaRuntimeGuide] = useState<boolean>(false)
 
   // Selectable models for currently selected provider
   const selectableModels = useMemo(() => {
@@ -81,13 +83,14 @@ export function AddProviderConnectionDialog({
 
     const trimmedLabel = label.trim()
     const trimmedKey = apiKey.trim()
+    const isOllama = selectedProviderId === 'ollama'
 
     if (!trimmedLabel) {
       setErrorMessage('Please provide a connection label.')
       return
     }
 
-    if (!trimmedKey) {
+    if (!isOllama && !trimmedKey) {
       setErrorMessage('Please enter an API key.')
       return
     }
@@ -95,12 +98,18 @@ export function AddProviderConnectionDialog({
     setIsSubmitting(true)
 
     try {
-      const created = await window.api.providers.createConnection({
-        providerId: selectedProviderId,
-        label: trimmedLabel,
-        apiKey: trimmedKey,
-        modelId: selectedModelId || undefined
-      })
+      const created = isOllama
+        ? await window.api.providers.createConnection({
+            providerId: 'ollama',
+            label: trimmedLabel,
+            modelId: selectedModelId || undefined
+          })
+        : await window.api.providers.createConnection({
+            providerId: selectedProviderId,
+            label: trimmedLabel,
+            apiKey: trimmedKey,
+            modelId: selectedModelId || undefined
+          })
 
       onSuccess(created)
       onClose()
@@ -197,11 +206,15 @@ export function AddProviderConnectionDialog({
                 </select>
               ) : (
                 <p className="form-empty-note" data-testid="no-models-available-note">
-                  No usable models available for this provider.
+                  {selectedProviderId === 'ollama'
+                    ? 'Installed Ollama models will be discovered automatically from your local Ollama server upon connection.'
+                    : 'No usable models available for this provider.'}
                 </p>
               )}
               <span className="form-helper">
-                This model will be used to verify your credentials upon connection.
+                {selectedProviderId === 'ollama'
+                  ? 'Orbit connects directly to your local Ollama server (http://127.0.0.1:11434) and queries installed models without an API key.'
+                  : 'This model will be used to verify your credentials upon connection.'}
                 {selectedProviderId === 'perplexity' &&
                   ' Perplexity verification executes a minimal Agent API request (with native tools disabled) and may incur a small usage charge.'}
                 {selectedProviderId === 'xai' &&
@@ -228,36 +241,69 @@ export function AddProviderConnectionDialog({
               </span>
             </div>
 
-            <div className="form-group">
-              <label htmlFor="api-key-input" className="form-label">
-                API Key
-              </label>
-              <input
-                id="api-key-input"
-                type="password"
-                className="form-input"
-                placeholder={
-                  selectedProviderId === 'groq'
-                    ? 'Enter Groq API key (gsk_...)'
-                    : selectedProviderId === 'openrouter'
-                      ? 'Enter OpenRouter API key (sk-or-v1-...)'
-                      : selectedProviderId === 'perplexity'
-                        ? 'Enter Perplexity API key (pplx-...)'
-                        : selectedProviderId === 'xai'
-                          ? 'Enter xAI API key (xai-...)'
-                          : 'Enter secret API key'
-                }
-                value={apiKey}
-                disabled={isSubmitting}
-                onChange={(e) => setApiKey(e.target.value)}
-                autoComplete="new-password"
-                data-testid="api-key-input"
-              />
-              <span className="form-helper">
-                Encrypted at rest using your operating system&apos;s credential vault. Never
-                transmitted across unencrypted channels.
-              </span>
-            </div>
+            {selectedProviderId === 'ollama' && window.api?.ollamaRuntime && (
+              <div className="form-group">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setShowOllamaRuntimeGuide((prev) => !prev)}
+                  disabled={isSubmitting}
+                  data-testid="toggle-ollama-runtime-guide"
+                >
+                  {showOllamaRuntimeGuide
+                    ? 'Hide Local Ollama Runtime Setup'
+                    : 'Check / Start Local Ollama Runtime'}
+                </button>
+                {showOllamaRuntimeGuide && (
+                  <OllamaSetupGuide
+                    compact
+                    onContinue={async (discovery) => {
+                      if (discovery.connectionId) {
+                        const refreshed = await window.api.providers.listConnections()
+                        const match = refreshed.find((c) => c.id === discovery.connectionId)
+                        if (match) {
+                          onSuccess(match)
+                          onClose()
+                        }
+                      }
+                    }}
+                  />
+                )}
+              </div>
+            )}
+
+            {selectedProviderId !== 'ollama' && (
+              <div className="form-group">
+                <label htmlFor="api-key-input" className="form-label">
+                  API Key
+                </label>
+                <input
+                  id="api-key-input"
+                  type="password"
+                  className="form-input"
+                  placeholder={
+                    selectedProviderId === 'groq'
+                      ? 'Enter Groq API key (gsk_...)'
+                      : selectedProviderId === 'openrouter'
+                        ? 'Enter OpenRouter API key (sk-or-v1-...)'
+                        : selectedProviderId === 'perplexity'
+                          ? 'Enter Perplexity API key (pplx-...)'
+                          : selectedProviderId === 'xai'
+                            ? 'Enter xAI API key (xai-...)'
+                            : 'Enter secret API key'
+                  }
+                  value={apiKey}
+                  disabled={isSubmitting}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  autoComplete="new-password"
+                  data-testid="api-key-input"
+                />
+                <span className="form-helper">
+                  Encrypted at rest using your operating system&apos;s credential vault. Never
+                  transmitted across unencrypted channels.
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="modal-footer">

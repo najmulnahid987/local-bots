@@ -35,6 +35,7 @@ function getProviderDisplayName(providerId: string, catalog: ProviderCatalogDto 
   if (providerId === 'xai') return 'xAI'
   if (providerId === 'openrouter') return 'OpenRouter'
   if (providerId === 'perplexity') return 'Perplexity'
+  if (providerId === 'ollama') return 'Ollama (Local AI)'
   return providerId
 }
 
@@ -81,6 +82,7 @@ export function ProviderConnectionCard({
   onRemove
 }: ProviderConnectionCardProps): ReactElement {
   const providerName = getProviderDisplayName(connection.providerId, catalog)
+  const isCredentialFree = connection.authMode === 'none' || connection.providerId === 'ollama'
 
   return (
     <article
@@ -103,7 +105,15 @@ export function ProviderConnectionCard({
               <span className="meta-separator" aria-hidden="true">
                 •
               </span>
-              {connection.hasCredential ? (
+              {isCredentialFree ? (
+                <span
+                  className="credential-indicator credential-present"
+                  title="Local runtime connection without an API key"
+                >
+                  <Server size={13} className="inline-icon" aria-hidden="true" />
+                  Local Runtime (No Key)
+                </span>
+              ) : connection.hasCredential ? (
                 <span
                   className="credential-indicator credential-present"
                   title="Encrypted in operating system safeStorage vault"
@@ -149,15 +159,17 @@ export function ProviderConnectionCard({
           Test
         </button>
 
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          onClick={() => onReplaceKey(connection)}
-          aria-label={`Replace API key for ${connection.label}`}
-        >
-          <Key size={13} className="inline-icon" aria-hidden="true" />
-          Replace Key
-        </button>
+        {!isCredentialFree && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => onReplaceKey(connection)}
+            aria-label={`Replace API key for ${connection.label}`}
+          >
+            <Key size={13} className="inline-icon" aria-hidden="true" />
+            Replace Key
+          </button>
+        )}
 
         <button
           type="button"

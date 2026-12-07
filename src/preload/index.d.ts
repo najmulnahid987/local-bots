@@ -9,7 +9,9 @@ import type {
   BotMemoryApi,
   DiagnosticsApi,
   DeletionApi,
-  PrivacyApi
+  PrivacyApi,
+  OllamaRuntimeApi,
+  OllamaModelManagementApi
 } from '../shared/ipc'
 import type { AgentApi } from './index'
 
@@ -27,6 +29,8 @@ export interface AppApi {
   diagnostics?: DiagnosticsApi
   deletion?: DeletionApi
   privacy?: PrivacyApi
+  ollamaRuntime?: OllamaRuntimeApi
+  ollamaModels?: OllamaModelManagementApi
 }
 
 declare global {

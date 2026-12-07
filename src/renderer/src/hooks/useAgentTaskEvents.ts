@@ -1,21 +1,15 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from 'react'
 import type {
   AgentStreamEvent,
   AgentRunStatus,
-  ApprovalDetailsDto,
-  CanonicalBotTool
+  ApprovalDetailsDto
 } from '../../../shared/agents'
+import {
+  useBotSessionStore,
+  type ReconciledToolActivity
+} from '../contexts/BotSessionContext'
 
-export interface ReconciledToolActivity {
-  readonly id: string
-  readonly sequenceNumber: number
-  readonly toolName: CanonicalBotTool
-  readonly status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
-  readonly argumentsSummary: string
-  readonly resultSummary: string
-  readonly errorMessage: string | null
-  readonly durationMs?: number
-}
+export type { ReconciledToolActivity }
 
 export interface UseAgentTaskEventsOptions {
   readonly agentRunId?: string | null
@@ -43,15 +37,43 @@ export interface UseAgentTaskEventsState {
 /**
  * Custom React hook for monitoring live agent task activity and reconciling
  * streaming events with authoritative persisted records.
+ *
+ * When the run is managed by BotSessionStore (via BotSessionProvider), reads live
+ * state directly from the store without tearing down the background subscription on
+ * Bot switches. Falls back to a standalone direct subscription when used without
+ * BotSessionProvider.
  */
 export function useAgentTaskEvents(options?: UseAgentTaskEventsOptions): UseAgentTaskEventsState {
-  const agentRunId = options?.agentRunId
-  const botId = options?.botId
+  const agentRunId = options?.agentRunId ?? null
+  const botId = options?.botId ?? null
   const onRunCompleted = options?.onRunCompleted
   const onRunFailed = options?.onRunFailed
   const onRunCancelled = options?.onRunCancelled
   const onApprovalRequested = options?.onApprovalRequested
 
+  const store = useBotSessionStore()
+
+  // Subscribe to store snapshot when this run is managed by BotSessionStore
+  const subscribeStore = useCallback(
+    (onStoreChange: () => void) => {
+      if (!store || !agentRunId) return () => {}
+      const snap = store.getConversationSnapshotByRunId(agentRunId)
+      if (!snap) return () => {}
+      return store.subscribeConversation(snap.conversationId, onStoreChange)
+    },
+    [store, agentRunId]
+  )
+
+  const getStoreSnapshot = useCallback(
+    () => (store && agentRunId ? store.getConversationSnapshotByRunId(agentRunId) : null),
+    [store, agentRunId]
+  )
+
+  const storeSnap = useSyncExternalStore(subscribeStore, getStoreSnapshot)
+
+  const isManagedByStore = Boolean(store && storeSnap && storeSnap.agent.activeRunId === agentRunId)
+
+  // Standalone fallback state (when rendered outside BotSessionProvider or unmanaged runId)
   const [events, setEvents] = useState<readonly AgentStreamEvent[]>([])
   const [toolMap, setToolMap] = useState<Map<string, ReconciledToolActivity>>(new Map())
   const [runStatus, setRunStatus] = useState<AgentRunStatus | null>(null)
@@ -63,9 +85,9 @@ export function useAgentTaskEvents(options?: UseAgentTaskEventsOptions): UseAgen
   const [isConnected, setIsConnected] = useState<boolean>(false)
   const [isRecovering, setIsRecovering] = useState<boolean>(false)
 
-  // Track run ID and bot ID changes to reset events
-  const [prevRunId, setPrevRunId] = useState<string | null | undefined>(agentRunId)
-  const [prevBotId, setPrevBotId] = useState<string | null | undefined>(botId)
+  // Track run ID and bot ID changes to reset standalone events
+  const [prevRunId, setPrevRunId] = useState<string | null>(agentRunId)
+  const [prevBotId, setPrevBotId] = useState<string | null>(botId)
   if (agentRunId !== prevRunId || botId !== prevBotId) {
     setPrevRunId(agentRunId)
     setPrevBotId(botId)
@@ -80,8 +102,8 @@ export function useAgentTaskEvents(options?: UseAgentTaskEventsOptions): UseAgen
     setIsRecovering(Boolean(agentRunId))
   }
 
-  const runIdRef = useRef<string | null | undefined>(agentRunId)
-  const botIdRef = useRef<string | null | undefined>(botId)
+  const runIdRef = useRef<string | null>(agentRunId)
+  const botIdRef = useRef<string | null>(botId)
   useEffect(() => {
     runIdRef.current = agentRunId
   }, [agentRunId])
@@ -90,13 +112,46 @@ export function useAgentTaskEvents(options?: UseAgentTaskEventsOptions): UseAgen
     botIdRef.current = botId
   }, [botId])
 
-  // Authoritative snapshot recovery from Main repositories
+  const onRunCompletedRef = useRef(onRunCompleted)
+  const onRunFailedRef = useRef(onRunFailed)
+  const onRunCancelledRef = useRef(onRunCancelled)
+  const onApprovalRequestedRef = useRef(onApprovalRequested)
+
+  useEffect(() => {
+    onRunCompletedRef.current = onRunCompleted
+  }, [onRunCompleted])
+
+  useEffect(() => {
+    onRunFailedRef.current = onRunFailed
+  }, [onRunFailed])
+
+  useEffect(() => {
+    onRunCancelledRef.current = onRunCancelled
+  }, [onRunCancelled])
+
+  useEffect(() => {
+    onApprovalRequestedRef.current = onApprovalRequested
+  }, [onApprovalRequested])
+
+  // Notify approval callback when store-managed pendingApproval arrives while viewing
+  const lastNotifiedApprovalIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    if (!isManagedByStore || !storeSnap) return
+    const approval = storeSnap.agent.pendingApproval
+    if (approval && lastNotifiedApprovalIdRef.current !== approval.requestId) {
+      lastNotifiedApprovalIdRef.current = approval.requestId
+      onApprovalRequestedRef.current?.(approval)
+    } else if (!approval) {
+      lastNotifiedApprovalIdRef.current = null
+    }
+  }, [isManagedByStore, storeSnap])
+
+  // Authoritative snapshot recovery from Main repositories (standalone fallback)
   const recoverRunState = useCallback(async (targetRunId: string): Promise<void> => {
     const agentsApi = window.api?.agents
     if (!agentsApi) return
 
     try {
-      // 1. Recover authoritative Run status
       const run = await agentsApi.getRun(targetRunId)
       if (runIdRef.current !== targetRunId) return
 
@@ -106,7 +161,6 @@ export function useAgentTaskEvents(options?: UseAgentTaskEventsOptions): UseAgen
         setError({ code: 'RUN_FAILED', message: run.errorSummary })
       }
 
-      // 2. Recover persisted Tool Events
       const toolEventsRes = await agentsApi.listToolEvents({ agentRunId: targetRunId, limit: 100 })
       if (runIdRef.current !== targetRunId) return
 
@@ -138,9 +192,9 @@ export function useAgentTaskEvents(options?: UseAgentTaskEventsOptions): UseAgen
     }
   }, [])
 
-  // Subscribe to live MessagePort stream
+  // Subscribe to live MessagePort stream ONLY in standalone mode
   useEffect(() => {
-    if (!agentRunId) {
+    if (isManagedByStore || !agentRunId) {
       return
     }
 
@@ -151,7 +205,6 @@ export function useAgentTaskEvents(options?: UseAgentTaskEventsOptions): UseAgen
 
     let isCurrent = true
 
-    // Initial authoritative state recovery
     const recoverInitialState = async (): Promise<void> => {
       try {
         const run = await agentsApi.getRun(agentRunId)
@@ -270,7 +323,6 @@ export function useAgentTaskEvents(options?: UseAgentTaskEventsOptions): UseAgen
           }
           case 'approval_requested': {
             setRunStatus('waiting_approval')
-            // Fetch exact approval details
             if (agentsApi.getApprovalDetails) {
               void agentsApi
                 .getApprovalDetails({
@@ -280,7 +332,7 @@ export function useAgentTaskEvents(options?: UseAgentTaskEventsOptions): UseAgen
                 .then((details) => {
                   if (isCurrent && runIdRef.current === streamEvt.agentRunId) {
                     setPendingApproval(details)
-                    onApprovalRequested?.(details)
+                    onApprovalRequestedRef.current?.(details)
                   }
                 })
                 .catch(() => {
@@ -301,20 +353,20 @@ export function useAgentTaskEvents(options?: UseAgentTaskEventsOptions): UseAgen
             setFinalResponse(streamEvt.finalResponse)
             setIteration(streamEvt.iterations)
             setIsConnected(false)
-            onRunCompleted?.(streamEvt.finalResponse)
+            onRunCompletedRef.current?.(streamEvt.finalResponse)
             break
           }
           case 'agent_run_failed': {
             setRunStatus('failed')
             setError(streamEvt.error)
             setIsConnected(false)
-            onRunFailed?.(streamEvt.error)
+            onRunFailedRef.current?.(streamEvt.error)
             break
           }
           case 'agent_run_cancelled': {
             setRunStatus('cancelled')
             setIsConnected(false)
-            onRunCancelled?.(streamEvt.reason)
+            onRunCancelledRef.current?.(streamEvt.reason)
             break
           }
         }
@@ -326,20 +378,33 @@ export function useAgentTaskEvents(options?: UseAgentTaskEventsOptions): UseAgen
       setIsConnected(false)
       unsubscribe()
     }
-  }, [
-    agentRunId,
-    recoverRunState,
-    onRunCompleted,
-    onRunFailed,
-    onRunCancelled,
-    onApprovalRequested
-  ])
+  }, [isManagedByStore, agentRunId, recoverRunState])
 
   const refreshState = useCallback(async (): Promise<void> => {
-    if (agentRunId) {
-      await recoverRunState(agentRunId)
+    if (!agentRunId) return
+    if (isManagedByStore && store && storeSnap) {
+      await store.recoverAgentRunState(storeSnap.conversationId, agentRunId)
+      return
     }
-  }, [agentRunId, recoverRunState])
+    await recoverRunState(agentRunId)
+  }, [agentRunId, isManagedByStore, store, storeSnap, recoverRunState])
+
+  if (isManagedByStore && storeSnap) {
+    const a = storeSnap.agent
+    return {
+      events: a.events,
+      toolActivities: a.toolActivities,
+      runStatus: a.runStatus,
+      iteration: a.iteration,
+      maxIterations: a.maxIterations,
+      finalResponse: a.finalResponse,
+      pendingApproval: a.pendingApproval,
+      error: a.streamError,
+      isConnected: a.isConnected,
+      isRecovering: a.isRecovering,
+      refreshState
+    }
+  }
 
   const toolActivities = Array.from(toolMap.values()).sort(
     (a, b) => a.sequenceNumber - b.sequenceNumber

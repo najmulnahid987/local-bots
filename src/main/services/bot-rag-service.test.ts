@@ -1209,4 +1209,32 @@ describe('BotRagService (Phase 7 Step 7.3)', () => {
 
     spy.mockRestore()
   })
+
+  it('46. exposes all uploaded KB documents in availableDocuments and diversifies retrieval across files', () => {
+    const formats = ['xlsx', 'docx', 'txt', 'pptx', 'pdf', 'md'] as const
+    formats.forEach((ext, i) => {
+      createTestDoc(kbAId, {
+        fileName: `doc_${i}.${ext}`,
+        originalFileName: `Project_File_${i}.${ext}`,
+        fileType: ext,
+        status: 'completed',
+        chunks: [
+          { content: `Alpha overview metric section one from Project File ${i}` },
+          { content: `Alpha overview metric section two from Project File ${i}` }
+        ]
+      })
+    })
+
+    const result = ragService.retrieve({
+      botId: botAId,
+      query: 'Alpha overview metric',
+      topK: 6
+    })
+
+    expect(result.status).toBe('SUCCESS')
+    expect(result.availableDocuments).toHaveLength(6)
+    expect(result.chunks).toHaveLength(6)
+    const distinctFiles = new Set(result.chunks.map((c) => c.fileName))
+    expect(distinctFiles.size).toBe(6)
+  })
 })

@@ -137,8 +137,14 @@ export function TestProviderConnectionDialog({
               <p className="form-empty-note">No models available for testing.</p>
             )}
             <span className="form-helper">
-              Provider testing will issue a live request using model{' '}
-              <code>{selectedModelId || 'default'}</code>.
+              {connection.providerId === 'ollama' ? (
+                'Local Ollama verification checks GET /api/version and GET /api/tags over validated loopback HTTP (zero cloud network traffic).'
+              ) : (
+                <>
+                  Provider testing will issue a live request using model{' '}
+                  <code>{selectedModelId || 'default'}</code>.
+                </>
+              )}
               {connection.providerId === 'perplexity' &&
                 ' Perplexity verification executes a minimal Agent API call with web tools disabled and may incur a small provider usage charge.'}
               {connection.providerId === 'xai' &&

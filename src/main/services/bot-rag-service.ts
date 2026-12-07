@@ -132,6 +132,13 @@ export interface RetrievedChunk {
 
 export type BotRagRetrievalStatus = 'SUCCESS' | 'NO_RESULTS' | 'EMPTY_QUERY' | 'RETRIEVAL_DISABLED'
 
+export interface BotRagDocumentManifestItem {
+  readonly fileName: string
+  readonly fileType: string
+  readonly status: string
+  readonly chunkCount: number
+}
+
 export interface BotRagRetrievalResult {
   readonly status: BotRagRetrievalStatus
   readonly chunks: readonly RetrievedChunk[]
@@ -140,6 +147,7 @@ export interface BotRagRetrievalResult {
   readonly reason?: string
   readonly exclusions?: readonly BotRagExclusion[]
   readonly assessment?: BotRagEvidenceAssessment
+  readonly availableDocuments?: readonly BotRagDocumentManifestItem[]
 }
 
 const QUERY_STOPWORDS = new Set<string>([
@@ -314,6 +322,69 @@ function countMatchedTermsInTexts(
   return matched
 }
 
+/**
+ * Reorders matched chunk candidates round-robin by source_id so multi-document KBs
+ * surface relevant chunks across all matching documents rather than letting one large file dominate topK.
+ */
+function diversifyMatchesAcrossSources(
+  rows: readonly SearchChunkMatchRow[]
+): SearchChunkMatchRow[] {
+  if (rows.length <= 1) {
+    return [...rows]
+  }
+  const sourceOrder: string[] = []
+  const buckets = new Map<string, SearchChunkMatchRow[]>()
+  for (const row of rows) {
+    let bucket = buckets.get(row.source_id)
+    if (!bucket) {
+      bucket = []
+      buckets.set(row.source_id, bucket)
+      sourceOrder.push(row.source_id)
+    }
+    bucket.push(row)
+  }
+
+  if (sourceOrder.length <= 1) {
+    return [...rows]
+  }
+
+  const diversified: SearchChunkMatchRow[] = []
+  let depth = 0
+  let added = true
+  while (added) {
+    added = false
+    for (const sourceId of sourceOrder) {
+      const bucket = buckets.get(sourceId)
+      if (bucket && depth < bucket.length) {
+        diversified.push(bucket[depth])
+        added = true
+      }
+    }
+    depth++
+  }
+  return diversified
+}
+
+const OVERVIEW_INTENT_PATTERN =
+  /\b(documents?|files?|sources?|uploads?|uploaded|knowledge\s*base|all\s+data|everything|summarize\s+all|list\s+all)\b/i
+
+function sanitizeManifestFileName(rawName: string): string {
+  const cleaned = rawName.replace(/.*[/\\]/, '').trim()
+  return cleaned.length > 0 ? cleaned.slice(0, 255) : 'document'
+}
+
+function sourceMatchesQueryTokens(
+  fileName: string,
+  fileType: string,
+  contentTerms: readonly string[]
+): boolean {
+  if (contentTerms.length === 0) return false
+  const haystackWords = new Set(
+    `${fileName} ${fileType}`.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []
+  )
+  return contentTerms.some((term) => haystackWords.has(term.toLowerCase()))
+}
+
 export interface BotRagServiceDependencies {
   readonly db?: Database.Database
   readonly botRepository?: BotRepository
@@ -481,9 +552,15 @@ export class BotRagService {
       }
     }
 
-    // 7.5. Inspect searchable Knowledge Base readiness strictly for authoritative KB
+    // 7.5. Inspect searchable Knowledge Base readiness & full document manifest strictly for authoritative KB
     let kbReadySourceCount: number
     let kbChunkCount: number
+    let availableDocuments: BotRagDocumentManifestItem[] = []
+    let readySourceMeta: Array<{
+      readonly id: string
+      readonly originalFileName: string
+      readonly fileType: string
+    }> = []
     try {
       if (typeof this.sourceRepo.getSearchableStats === 'function') {
         const stats = this.sourceRepo.getSearchableStats(authoritativeKbId)
@@ -492,6 +569,26 @@ export class BotRagService {
       } else {
         kbChunkCount = this.sourceRepo.countChunks(authoritativeKbId)
         kbReadySourceCount = kbChunkCount > 0 ? 1 : 0
+      }
+
+      if (typeof this.sourceRepo.listWithChunkCounts === 'function') {
+        const listedSources = this.sourceRepo.listWithChunkCounts(authoritativeKbId)
+        availableDocuments = listedSources.map((src) => ({
+          fileName: sanitizeManifestFileName(src.original_file_name),
+          fileType: src.file_type,
+          status: src.indexing_status,
+          chunkCount: Number(src.chunk_count ?? 0)
+        }))
+        readySourceMeta = listedSources
+          .filter(
+            (src) =>
+              src.indexing_status === 'completed' || String(src.indexing_status) === 'ready'
+          )
+          .map((src) => ({
+            id: src.id,
+            originalFileName: src.original_file_name,
+            fileType: src.file_type
+          }))
       }
     } catch {
       throw new BotRagServiceError('Failed to check knowledge base readiness.', 'DATABASE_ERROR')
@@ -505,6 +602,7 @@ export class BotRagService {
         chunks: [],
         citations: [],
         totalTokens: 0,
+        ...(availableDocuments.length > 0 ? { availableDocuments } : {}),
         reason: 'Search query contains no searchable terms after FTS5 sanitization.',
         assessment: {
           outcome: kbChunkCount === 0 ? 'no_usable_kb' : 'no_relevant_evidence',
@@ -526,11 +624,7 @@ export class BotRagService {
     let rawMatches: SearchChunkMatchRow[]
     let matchStrategy: BotRagMatchStrategy = 'exact'
     try {
-      rawMatches = this.sourceRepo.searchChunks(
-        authoritativeKbId,
-        sanitizedQuery,
-        candidatePoolSize
-      )
+      rawMatches = this.sourceRepo.searchChunks(authoritativeKbId, sanitizedQuery, candidatePoolSize)
 
       if ((!rawMatches || rawMatches.length === 0) && kbChunkCount === 0) {
         return {
@@ -538,6 +632,7 @@ export class BotRagService {
           chunks: [],
           citations: [],
           totalTokens: 0,
+          ...(availableDocuments.length > 0 ? { availableDocuments } : {}),
           reason: 'Assigned Knowledge Base has no indexed documents.',
           assessment: {
             outcome: 'no_usable_kb',
@@ -596,6 +691,41 @@ export class BotRagService {
           }
         }
       }
+
+      // Natural-language fallback 3: ensure sources matching filename/extension or broad document-overview queries are reachable
+      if (
+        readySourceMeta.length > 0 &&
+        typeof this.sourceRepo.getLeadingChunksForSources === 'function'
+      ) {
+        const coveredSourceIds = new Set(rawMatches.map((m) => m.source_id))
+        const isOverviewIntent =
+          Boolean(options.enablePartialFallback) && OVERVIEW_INTENT_PATTERN.test(options.query)
+
+        const extraSourceIds = readySourceMeta
+          .filter(
+            (src) =>
+              !coveredSourceIds.has(src.id) &&
+              (isOverviewIntent ||
+                sourceMatchesQueryTokens(src.originalFileName, src.fileType, contentTerms))
+          )
+          .map((src) => src.id)
+
+        if (extraSourceIds.length > 0) {
+          const seedRows = this.sourceRepo.getLeadingChunksForSources(
+            authoritativeKbId,
+            extraSourceIds,
+            1
+          )
+          if (seedRows.length > 0) {
+            if (rawMatches.length === 0) {
+              matchStrategy = 'content_terms'
+            }
+            rawMatches = [...rawMatches, ...seedRows]
+          }
+        }
+      }
+
+      rawMatches = diversifyMatchesAcrossSources(rawMatches)
     } catch {
       throw new BotRagServiceError('Failed to execute knowledge base search.', 'DATABASE_ERROR')
     }
@@ -606,6 +736,7 @@ export class BotRagService {
         chunks: [],
         citations: [],
         totalTokens: 0,
+        ...(availableDocuments.length > 0 ? { availableDocuments } : {}),
         assessment: {
           outcome: 'no_relevant_evidence',
           kbReadySourceCount,
@@ -758,6 +889,7 @@ export class BotRagService {
         chunks: [],
         citations: [],
         totalTokens: 0,
+        ...(availableDocuments.length > 0 ? { availableDocuments } : {}),
         ...(exclusions.length > 0 ? { exclusions } : {}),
         assessment: {
           outcome: 'no_relevant_evidence',
@@ -801,6 +933,7 @@ export class BotRagService {
       chunks,
       citations,
       totalTokens: currentTokens,
+      ...(availableDocuments.length > 0 ? { availableDocuments } : {}),
       ...(exclusions.length > 0 ? { exclusions } : {}),
       assessment: {
         outcome,

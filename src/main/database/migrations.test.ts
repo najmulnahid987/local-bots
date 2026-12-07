@@ -419,21 +419,34 @@ describe('Migration 002: Provider Credential References Schema (Phase 3 Step 3.2
   })
 
   it('2. verifies provider_connections has the expected new schema columns', () => {
-    runMigrations(db, migrations)
+    // Historical Migration 002 columns
+    runMigrations(db, migrations.slice(0, 2))
+    const v2Cols = (
+      db.prepare('PRAGMA table_info(provider_connections)').all() as Array<{ name: string }>
+    ).map((c) => c.name)
+    expect(v2Cols).toEqual([
+      'id',
+      'provider_id',
+      'label',
+      'credential_ref',
+      'status',
+      'created_at',
+      'updated_at'
+    ])
 
-    const columns = db.prepare('PRAGMA table_info(provider_connections)').all() as Array<{
-      name: string
-      type: string
-      notnull: number
-      pk: number
-    }>
-    const colNames = columns.map((c) => c.name)
+    // Current schema after Migration 016 (adds auth_mode and endpoint_url for credential-free local Ollama)
+    runMigrations(db, migrations)
+    const colNames = (
+      db.prepare('PRAGMA table_info(provider_connections)').all() as Array<{ name: string }>
+    ).map((c) => c.name)
 
     expect(colNames).toEqual([
       'id',
       'provider_id',
       'label',
+      'auth_mode',
       'credential_ref',
+      'endpoint_url',
       'status',
       'created_at',
       'updated_at'
@@ -456,8 +469,8 @@ describe('Migration 002: Provider Credential References Schema (Phase 3 Step 3.2
     expect(columns.includes('key_preview')).toBe(false)
   })
 
-  it('5. enforces NOT NULL constraint on credential_ref', () => {
-    runMigrations(db, migrations)
+  it('5. enforces NOT NULL / non-null CHECK constraint on cloud provider credential_ref', () => {
+    runMigrations(db, migrations.slice(0, 2))
     const now = Date.now()
 
     expect(() => {
@@ -465,6 +478,14 @@ describe('Migration 002: Provider Credential References Schema (Phase 3 Step 3.2
         'INSERT INTO provider_connections (id, provider_id, label, credential_ref, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
       ).run('prov-1', 'openai', 'Test Key', null, 'active', now, now)
     }).toThrow(/NOT NULL constraint failed/)
+
+    runMigrations(db, migrations)
+
+    expect(() => {
+      db.prepare(
+        'INSERT INTO provider_connections (id, provider_id, label, credential_ref, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      ).run('prov-1', 'openai', 'Test Key', null, 'active', now, now)
+    }).toThrow(/CHECK constraint failed/)
   })
 
   it('6. rejects duplicate credential references across connections', () => {

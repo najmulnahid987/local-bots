@@ -2,6 +2,7 @@ import { type CitationDto, type MessageRole } from '../../shared/conversations'
 import { DEFAULT_BOT_RESPONSE_POLICY, type BotResponsePolicy } from '../../shared/bots'
 import type { ChatMessageDto } from '../../shared/providers'
 import {
+  type BotRagDocumentManifestItem,
   type BotRagEvidenceAssessment,
   type BotRagEvidenceOutcome,
   type BotRagRetrievalResult,
@@ -119,6 +120,24 @@ export function formatRetrievedContext(chunks: readonly RetrievedChunk[]): strin
   const escapedJson = escapeXmlDelimiters(rawJson)
 
   return `<retrieved_context>\n${escapedJson}\n</retrieved_context>`
+}
+
+/**
+ * Formats the authoritative list of uploaded documents in the active Knowledge Base
+ * so the model always sees every uploaded file (never restricted to just top-K chunk matches).
+ */
+export function formatAvailableDocumentsManifest(
+  documents: readonly BotRagDocumentManifestItem[]
+): string {
+  if (documents.length === 0) {
+    return ''
+  }
+
+  const lines = documents.map(
+    (doc, idx) =>
+      `${idx + 1}. ${escapeXmlDelimiters(doc.fileName)} (${escapeXmlDelimiters(doc.fileType)}, status: ${escapeXmlDelimiters(doc.status)}, chunks: ${doc.chunkCount})`
+  )
+  return `<knowledge_base_documents>\n${lines.join('\n')}\n</knowledge_base_documents>`
 }
 
 /**
@@ -398,6 +417,17 @@ export class RagPromptBuilder {
       }
     }
 
+    let formattedManifest = ''
+    if (
+      retrievalStatus !== 'RETRIEVAL_DISABLED' &&
+      input.retrievalResult.availableDocuments &&
+      input.retrievalResult.availableDocuments.length > 0
+    ) {
+      formattedManifest = formatAvailableDocumentsManifest(
+        input.retrievalResult.availableDocuments
+      )
+    }
+
     let formattedMemories = ''
     if (input.memoryContext !== undefined && input.memoryContext !== null) {
       if (typeof input.memoryContext === 'string') {
@@ -418,6 +448,9 @@ export class RagPromptBuilder {
     const userMessageParts: string[] = []
     if (formattedMemories.length > 0) {
       userMessageParts.push(formattedMemories)
+    }
+    if (formattedManifest.length > 0) {
+      userMessageParts.push(formattedManifest)
     }
     if (formattedContext.length > 0) {
       userMessageParts.push(formattedContext)
@@ -443,7 +476,8 @@ export class RagPromptBuilder {
       (sum, m) => sum + estimateTokenCount(m.content),
       0
     )
-    const contextTokens = estimateTokenCount(formattedContext)
+    const contextTokens =
+      estimateTokenCount(formattedContext) + estimateTokenCount(formattedManifest)
     const memoryTokens = estimateTokenCount(formattedMemories)
     const questionTokens = estimateTokenCount(trimmedQuestion)
     const totalEstimatedTokens =

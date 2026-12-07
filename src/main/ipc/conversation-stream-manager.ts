@@ -368,7 +368,19 @@ export class ConversationStreamManager {
     }
 
     session.abortController.abort()
-    this.cleanupSession(requestId)
+
+    if (!session.isCleanedUp && !session.hasEmittedTerminal) {
+      if (session.batchTimer) {
+        clearTimeout(session.batchTimer)
+        session.batchTimer = undefined
+      }
+      session.pendingDelta = ''
+      this.emitTerminalAbortEvent(session)
+      this.cleanupSession(requestId, true)
+      return true
+    }
+
+    this.cleanupSession(requestId, session.hasEmittedTerminal)
     return true
   }
 
@@ -576,7 +588,45 @@ export class ConversationStreamManager {
         this.emitFallbackErrorAndCleanup(session, err)
       }
     } finally {
-      this.cleanupSession(requestId)
+      if (!session.isCleanedUp && !session.hasEmittedTerminal) {
+        if (abortController.signal.aborted) {
+          this.emitTerminalAbortEvent(session)
+        } else {
+          this.emitFallbackErrorAndCleanup(
+            session,
+            new Error('Conversation stream ended unexpectedly without a terminal event.')
+          )
+        }
+      }
+      this.cleanupSession(requestId, session.hasEmittedTerminal)
+    }
+  }
+
+  private emitTerminalAbortEvent(session: ConversationStreamSession): void {
+    if (session.isCleanedUp || session.hasEmittedTerminal) {
+      return
+    }
+    session.stage = 'cancelled'
+    session.hasEmittedTerminal = true
+    try {
+      const abortEvent: PublicErrorEvent = {
+        type: 'error',
+        error: {
+          code: 'OPERATION_ABORTED',
+          message: 'Generation was cancelled by client.',
+          retryable: false
+        },
+        requestId: session.requestId,
+        conversationId: session.conversationId,
+        botId: session.botId,
+        executionMode: 'chat',
+        sequenceNumber: session.sequenceNumber++,
+        timestamp: Date.now(),
+        stage: 'cancelled'
+      }
+      session.port.postMessage(abortEvent)
+    } catch {
+      // Port may already be closed
     }
   }
 
@@ -606,14 +656,15 @@ export class ConversationStreamManager {
       } catch {
         // Port closed
       }
-      this.cleanupSession(session.requestId)
+      this.cleanupSession(session.requestId, true)
     }
   }
 
   /**
    * Safely closes port and removes session from active map.
+   * When deferPortClose is true, delays port.close() briefly so terminal events flush first.
    */
-  private cleanupSession(requestId: string): void {
+  private cleanupSession(requestId: string, deferPortClose = false): void {
     const session = this.activeStreams.get(requestId)
     if (!session || session.isCleanedUp) {
       return
@@ -627,10 +678,19 @@ export class ConversationStreamManager {
     session.pendingDelta = ''
     this.activeStreams.delete(requestId)
 
-    try {
-      session.port.close()
-    } catch {
-      // Ignore errors closing already-closed ports
+    const closePort = (): void => {
+      try {
+        session.port.close()
+      } catch {
+        // Ignore errors closing already-closed ports
+      }
+    }
+
+    if (deferPortClose) {
+      // Allow terminal events (finish/error) to flush across MessagePortMain before closing
+      setTimeout(closePort, 20)
+    } else {
+      closePort()
     }
   }
 

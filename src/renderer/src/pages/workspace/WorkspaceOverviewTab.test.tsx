@@ -307,4 +307,31 @@ describe('Renderer Page: WorkspaceOverviewTab (Phase 4 Step 4.6C)', () => {
       expect(formatCount(-5)).toBe('0')
     })
   })
+
+  it('displays all 6 document activity items inside Recent Workspace Activity without a separate documents section', async () => {
+    const docActivities = ['xlsx', 'csv', 'txt', 'pptx', 'pdf', 'md'].map((ext, idx) => ({
+      id: `doc-${idx + 1}:indexed`,
+      type: 'document_indexed' as const,
+      title: `project-file-${idx + 1}.${ext}`,
+      detail: ext,
+      timestamp: 1700000000000 + idx * 1000,
+      status: 'completed'
+    }))
+
+    getOverviewMock.mockResolvedValueOnce({
+      ...mockOverviewWithData,
+      recentActivity: [...mockOverviewWithData.recentActivity, ...docActivities]
+    })
+
+    renderTab()
+
+    await waitFor(() => {
+      expect(screen.getByTestId('workspace-activity-card')).toBeDefined()
+    })
+
+    expect(screen.queryByTestId('workspace-documents-card')).toBeNull()
+    for (const actItem of docActivities) {
+      expect(screen.getByText(actItem.title)).toBeDefined()
+    }
+  })
 })

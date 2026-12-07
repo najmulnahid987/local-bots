@@ -6,6 +6,10 @@ import {
   registerIpcHandlers,
   registerProviderIpcHandlers,
   registerFailingProviderIpcHandlers,
+  registerOllamaRuntimeIpcHandlers,
+  registerFailingOllamaRuntimeIpcHandlers,
+  registerOllamaModelManagementIpcHandlers,
+  registerFailingOllamaModelManagementIpcHandlers,
   registerKnowledgeBaseIpcHandlers,
   registerFailingKnowledgeBaseIpcHandlers,
   registerDocumentIpcHandlers,
@@ -72,6 +76,12 @@ import {
 } from './documents'
 import { providerRegistry } from './providers/provider-registry'
 import { ProviderManagerService } from './providers/provider-manager/provider-manager-service'
+import { OllamaRuntimeService } from './providers/ollama/ollama-runtime-service'
+import { DefaultOllamaPlatformProbe } from './providers/ollama/platform-runtime'
+import { OllamaAdapter } from './providers/ollama/ollama-adapter'
+import { HardwareDetectionService } from './providers/ollama/hardware-detection-service'
+import { ModelRecommendationService } from './providers/ollama/model-recommendation-service'
+import { OllamaModelManagerService } from './providers/ollama/ollama-model-manager-service'
 import { sanitizeErrorMessage } from './providers/provider-manager/errors'
 import { sanitizeDocumentErrorMessage } from './ipc/document-validation'
 import { BackupExportManager } from './services/backup-export-manager'
@@ -88,6 +98,8 @@ import { DeletionService } from './services/deletion-service'
 import { PrivacyService } from './services/privacy-service'
 
 let mainWindow: BrowserWindow | null = null
+let ollamaRuntimeService: OllamaRuntimeService | null = null
+let ollamaModelManagerService: OllamaModelManagerService | null = null
 
 function createWindow(): void {
   // Create the browser window.
@@ -411,12 +423,78 @@ app.whenReady().then(async () => {
     const recon = await providerManager.initialize()
     console.log('[PROVIDER_SUBSYSTEM_INITIALIZED]', JSON.stringify(recon))
     registerProviderIpcHandlers(() => mainWindow, providerManager)
+
+    const ollamaPlatformProbe = new DefaultOllamaPlatformProbe()
+    const ollamaAdapter = new OllamaAdapter()
+    ollamaRuntimeService = new OllamaRuntimeService({
+      adapter: ollamaAdapter,
+      providerManager,
+      platformProbe: ollamaPlatformProbe
+    })
+    const ollamaHardwareService = new HardwareDetectionService({
+      platformProbe: ollamaPlatformProbe,
+      adapter: ollamaAdapter
+    })
+    const ollamaRecommendationService = new ModelRecommendationService({
+      hardwareService: ollamaHardwareService,
+      runtimeService: ollamaRuntimeService,
+      adapter: ollamaAdapter
+    })
+    registerOllamaRuntimeIpcHandlers(() => mainWindow, {
+      runtimeService: ollamaRuntimeService,
+      hardwareService: ollamaHardwareService,
+      recommendationService: ollamaRecommendationService
+    })
+    ollamaModelManagerService = new OllamaModelManagerService({
+      adapter: ollamaAdapter,
+      runtimeService: ollamaRuntimeService,
+      hardwareService: ollamaHardwareService,
+      listBotsReferencingModel: (modelId: string) => {
+        try {
+          const rows = db
+            .prepare(
+              `SELECT b.id AS botId, b.name AS botName, b.knowledge_base_id AS knowledgeBaseId,
+                      kb.name AS knowledgeBaseName, b.status AS status
+               FROM bots b
+               INNER JOIN provider_connections pc ON b.provider_connection_id = pc.id
+               LEFT JOIN knowledge_bases kb ON b.knowledge_base_id = kb.id
+               WHERE LOWER(b.model_id) = LOWER(?)
+                 AND (pc.provider_id = 'ollama' OR pc.auth_mode = 'none')`
+            )
+            .all(modelId) as Array<{
+            botId: string
+            botName: string
+            knowledgeBaseId: string
+            knowledgeBaseName: string | null
+            status: 'active' | 'archived'
+          }>
+          return rows.map((r) => ({
+            botId: r.botId,
+            botName: r.botName,
+            knowledgeBaseId: r.knowledgeBaseId,
+            ...(r.knowledgeBaseName ? { knowledgeBaseName: r.knowledgeBaseName } : {}),
+            status: r.status
+          }))
+        } catch {
+          return []
+        }
+      }
+    })
+    registerOllamaModelManagementIpcHandlers(() => mainWindow, ollamaModelManagerService)
   } catch (providerError) {
     console.error(
       '[PROVIDER_SUBSYSTEM_INITIALIZATION_FAILED]',
       sanitizeErrorMessage(String(providerError))
     )
     registerFailingProviderIpcHandlers(() => mainWindow, 'Provider subsystem failed to initialize.')
+    registerFailingOllamaRuntimeIpcHandlers(
+      () => mainWindow,
+      'Ollama runtime subsystem failed to initialize.'
+    )
+    registerFailingOllamaModelManagementIpcHandlers(
+      () => mainWindow,
+      'Ollama model management subsystem failed to initialize.'
+    )
   }
 
   // Initialize KnowledgeBaseManager and register Knowledge Base IPC handlers
@@ -898,8 +976,11 @@ app.on('before-quit', () => {
   }
 })
 
-// Safely close the database connection during application shutdown
+// Safely close Orbit database and polling timers during application shutdown.
+// Never terminates the user's running Ollama application or local server.
 app.on('will-quit', () => {
+  ollamaModelManagerService?.dispose()
+  ollamaRuntimeService?.dispose()
   databaseManager.close()
 })
 

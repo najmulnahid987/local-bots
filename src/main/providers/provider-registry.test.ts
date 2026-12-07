@@ -32,7 +32,8 @@ describe('Provider and Model Registry (Phase 3 Step 3.3)', () => {
     expect(providerIds).toContain('xai')
     expect(providerIds).toContain('openrouter')
     expect(providerIds).toContain('perplexity')
-    expect(providers.length).toBe(7)
+    expect(providerIds).toContain('ollama')
+    expect(providers.length).toBe(8)
     expect(SUPPORTED_PROVIDER_IDS).toEqual([
       'openai',
       'anthropic',
@@ -40,7 +41,8 @@ describe('Provider and Model Registry (Phase 3 Step 3.3)', () => {
       'groq',
       'xai',
       'openrouter',
-      'perplexity'
+      'perplexity',
+      'ollama'
     ])
   })
 
@@ -54,13 +56,18 @@ describe('Provider and Model Registry (Phase 3 Step 3.3)', () => {
       expect(p.description).toBeTruthy()
       expect(p.docUrl.startsWith('https://')).toBe(true)
       expect(p.isSupported).toBe(true)
-      expect(p.defaultModelId).toBeTruthy()
 
-      // Default model must resolve to a valid model of that provider
-      const defaultModel = providerRegistry.getDefaultModel(p.id)
-      expect(defaultModel).not.toBeNull()
-      expect(defaultModel?.id).toBe(p.defaultModelId)
-      expect(defaultModel?.providerId).toBe(p.id)
+      if (p.authMode === 'none') {
+        expect(p.defaultModelId).toBe('')
+        expect(providerRegistry.getDefaultModel(p.id)).toBeNull()
+      } else {
+        expect(p.defaultModelId).toBeTruthy()
+        // Default model must resolve to a valid model of that provider
+        const defaultModel = providerRegistry.getDefaultModel(p.id)
+        expect(defaultModel).not.toBeNull()
+        expect(defaultModel?.id).toBe(p.defaultModelId)
+        expect(defaultModel?.providerId).toBe(p.id)
+      }
     }
   })
 
@@ -338,11 +345,17 @@ describe('Provider and Model Registry (Phase 3 Step 3.3)', () => {
 
     // Centralized provider IDs work seamlessly in repository
     for (const p of SUPPORTED_PROVIDER_IDS) {
-      const conn = repo.create({
-        providerId: p,
-        label: `${p} connection`,
-        credentialRef: `cred_${randomUUID()}` as CredentialRef
-      })
+      const conn =
+        p === 'ollama'
+          ? repo.create({
+              providerId: 'ollama',
+              label: `${p} connection`
+            })
+          : repo.create({
+              providerId: p,
+              label: `${p} connection`,
+              credentialRef: `cred_${randomUUID()}` as CredentialRef
+            })
       expect(conn.providerId).toBe(p)
       expect(repo.getById(conn.id)).not.toBeNull()
     }

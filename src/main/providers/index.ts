@@ -11,6 +11,7 @@ export * as groq from './groq'
 export * as openrouter from './openrouter'
 export * as perplexity from './perplexity'
 export * as xai from './xai'
+export * as ollama from './ollama'
 
 // Direct provider adapters and configuration
 export {
@@ -50,5 +51,13 @@ export {
 } from './perplexity'
 
 export { XaiAdapter, XAI_OFFICIAL_BASE_URL, type XaiAdapterOptions, sanitizeXaiError } from './xai'
+
+export {
+  OllamaAdapter,
+  OLLAMA_DEFAULT_BASE_URL,
+  validateOllamaBaseUrl,
+  type OllamaAdapterOptions,
+  sanitizeOllamaError
+} from './ollama'
 
 export * from './provider-manager'

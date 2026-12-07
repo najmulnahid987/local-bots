@@ -832,6 +832,62 @@ export class KnowledgeSourceRepository {
   }
 
   /**
+   * Retrieves up to `limitPerSource` leading chunks for the specified Knowledge Base sources,
+   * strictly enforcing (knowledge_base_id, completed/ready indexing_status) isolation.
+   */
+  public getLeadingChunksForSources(
+    knowledgeBaseId: string,
+    sourceIds: readonly string[],
+    limitPerSource = 1
+  ): SearchChunkMatchRow[] {
+    const uniqueIds = Array.from(
+      new Set(sourceIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
+    )
+    if (uniqueIds.length === 0 || limitPerSource <= 0) {
+      return []
+    }
+
+    try {
+      const placeholders = uniqueIds.map(() => '?').join(', ')
+      const stmt = this.db.prepare(`
+        SELECT
+          c.id AS chunk_id,
+          c.source_id,
+          c.knowledge_base_id,
+          s.original_file_name,
+          s.file_type,
+          c.chunk_index,
+          c.content,
+          c.page_number,
+          c.metadata_json,
+          0 AS rank_score,
+          substr(c.content, 1, 200) AS match_snippet
+        FROM knowledge_chunks c
+        INNER JOIN knowledge_sources s
+          ON s.id = c.source_id AND s.knowledge_base_id = c.knowledge_base_id
+        WHERE c.knowledge_base_id = ?
+          AND s.indexing_status IN ('completed', 'ready')
+          AND c.source_id IN (${placeholders})
+        ORDER BY s.created_at DESC, c.chunk_index ASC, c.id ASC
+      `)
+      const allRows = stmt.all(knowledgeBaseId, ...uniqueIds) as SearchChunkMatchRow[]
+      const perSourceCounts = new Map<string, number>()
+      const selected: SearchChunkMatchRow[] = []
+      for (const row of allRows) {
+        const count = perSourceCounts.get(row.source_id) ?? 0
+        if (count >= limitPerSource) continue
+        perSourceCounts.set(row.source_id, count + 1)
+        selected.push(row)
+      }
+      return selected
+    } catch (err) {
+      throw new RepositoryError(
+        `Failed to retrieve leading source chunks: ${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+  }
+
+  /**
    * Retrieves the canonical UniversalDocument persisted for a knowledge source.
    * Scoped to (sourceId, knowledgeBaseId) if knowledgeBaseId is provided.
    */

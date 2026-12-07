@@ -13,6 +13,7 @@ export interface CreateBotModalProps {
   readonly connections?: readonly ProviderConnectionSummary[]
   readonly catalog?: ProviderCatalogDto | null
   readonly knowledgeBaseName?: string
+  readonly withoutKnowledgeBase?: boolean
 }
 
 function sanitizeErrorMessage(err: unknown): string {
@@ -36,7 +37,8 @@ export function CreateBotModal({
   createBotFn,
   connections,
   catalog,
-  knowledgeBaseName
+  knowledgeBaseName,
+  withoutKnowledgeBase = false
 }: CreateBotModalProps): ReactElement | null {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -132,6 +134,7 @@ export function CreateBotModal({
             connections={connections}
             catalog={catalog}
             knowledgeBaseName={knowledgeBaseName}
+            withoutKnowledgeBase={withoutKnowledgeBase}
           />
         </div>
       </div>

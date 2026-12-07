@@ -1,6 +1,14 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import type { DispatchAgentTaskResponse, AgentRunStatus } from '../../../shared/agents'
-import { AgentBridgeError } from '../../../shared/agents'
+import type {
+  AgentRunDto,
+  AgentRunStatus,
+  DispatchAgentTaskResponse
+} from '../../../shared/agents'
+import {
+  BotSessionStore,
+  useBotSessionStore,
+  useConversationSessionSnapshot
+} from '../contexts/BotSessionContext'
 
 export interface UseAgentTaskOptions {
   readonly botId?: string | null
@@ -22,219 +30,221 @@ export interface UseAgentTaskState {
     workspaceAccessRequested?: boolean
   ) => Promise<DispatchAgentTaskResponse | null>
   readonly cancelTask: (agentRunId?: string) => Promise<boolean>
+  readonly attachRun: (run: AgentRunDto) => void
   readonly reset: () => void
   readonly setStatus: (status: AgentRunStatus | 'idle') => void
   readonly clearError: () => void
 }
 
-function sanitizeAgentUiError(err: unknown): string {
-  const rawMsg =
-    err instanceof AgentBridgeError ? err.message : err instanceof Error ? err.message : String(err)
-  return rawMsg
-    .replace(/[a-zA-Z]:\\[^;*?"<>|\r\n\s]+/g, '[REDACTED_PATH]')
-    .replace(/(?:^|\s)(?:\/[a-zA-Z0-9_.-]+){2,}/g, ' [REDACTED_PATH]')
-    .replace(/(sk-proj-|sk-ant-|AIzaSy|sk-)[a-zA-Z0-9_\-+/=]{10,}/gi, '[REDACTED_KEY]')
-    .replace(
-      /cred_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi,
-      '[REDACTED_REF]'
-    )
-}
-
 /**
- * Custom React hook for dispatching and managing active Phase 8 agent tasks.
- * Strictly communicates via window.api.agents.
- * Never supplies knowledgeBaseId, sessionId, or workspace filesystem paths.
+ * Custom React hook for dispatching and managing active agent tasks.
+ * Delegates execution and live event tracking to BotSessionStore so tasks keep
+ * running in the background across Bot switches and route changes.
  */
 export function useAgentTask(options?: UseAgentTaskOptions): UseAgentTaskState {
-  const botId = options?.botId
-  const conversationId = options?.conversationId
+  const botId = options?.botId ?? null
+  const conversationId = options?.conversationId ?? null
   const onTaskAccepted = options?.onTaskAccepted
+  const onTaskCompleted = options?.onTaskCompleted
   const onTaskCancelled = options?.onTaskCancelled
+  const onTaskFailed = options?.onTaskFailed
 
-  const [activeRunId, setActiveRunId] = useState<string | null>(null)
-  const [status, setStatus] = useState<AgentRunStatus | 'idle'>('idle')
-  const [isDispatching, setIsDispatching] = useState<boolean>(false)
-  const [isCancelling, setIsCancelling] = useState<boolean>(false)
-  const [error, setError] = useState<string | null>(null)
-
-  // Track conversationId changes to reset local task state safely
-  const [prevConversationId, setPrevConversationId] = useState<string | null | undefined>(
-    conversationId
+  const ctxStore = useBotSessionStore()
+  const [fallbackStore] = useState<BotSessionStore | null>(() =>
+    ctxStore ? null : new BotSessionStore()
   )
-  if (conversationId !== prevConversationId) {
-    setPrevConversationId(conversationId)
-    setActiveRunId(null)
-    setStatus('idle')
-    setIsDispatching(false)
-    setIsCancelling(false)
-    setError(null)
+  const store = ctxStore ?? fallbackStore!
+
+  const snapshot = useConversationSessionSnapshot(conversationId, store)
+  const agent = snapshot.agent
+
+  // Local pre-flight error for missing botId / conversationId when store has no conversation key
+  const [localError, setLocalError] = useState<string | null>(null)
+  const [prevConvId, setPrevConvId] = useState<string | null>(conversationId)
+  if (conversationId !== prevConvId) {
+    setPrevConvId(conversationId)
+    setLocalError(null)
   }
 
-  const activeRunIdRef = useRef<string | null>(activeRunId)
-  const activeConversationIdRef = useRef<string | null | undefined>(conversationId)
-  const activeBotIdRef = useRef<string | null | undefined>(botId)
   const mountedRef = useRef<boolean>(true)
+  const activeConvIdRef = useRef<string | null>(conversationId)
+  const onAcceptedRef = useRef(onTaskAccepted)
+  const onCompletedRef = useRef(onTaskCompleted)
+  const onCancelledRef = useRef(onTaskCancelled)
+  const onFailedRef = useRef(onTaskFailed)
+  const handledCompletionByConvRef = useRef<Map<string, number>>(new Map())
+
+  useEffect(() => {
+    activeConvIdRef.current = conversationId
+    if (conversationId && !handledCompletionByConvRef.current.has(conversationId)) {
+      handledCompletionByConvRef.current.set(
+        conversationId,
+        store.getConversationSnapshot(conversationId).agent.completionVersion
+      )
+    }
+  }, [conversationId, store])
+
+  useEffect(() => {
+    onAcceptedRef.current = onTaskAccepted
+  }, [onTaskAccepted])
+
+  useEffect(() => {
+    onCompletedRef.current = onTaskCompleted
+  }, [onTaskCompleted])
+
+  useEffect(() => {
+    onCancelledRef.current = onTaskCancelled
+  }, [onTaskCancelled])
+
+  useEffect(() => {
+    onFailedRef.current = onTaskFailed
+  }, [onTaskFailed])
 
   useEffect(() => {
     mountedRef.current = true
+    if (!ctxStore && fallbackStore) {
+      fallbackStore.activate()
+    }
     return () => {
       mountedRef.current = false
+      if (!ctxStore && fallbackStore) {
+        fallbackStore.dispose()
+      }
     }
-  }, [])
+  }, [ctxStore, fallbackStore])
 
+  // Deliver terminal lifecycle callbacks while this conversation is actively viewed
   useEffect(() => {
-    activeRunIdRef.current = activeRunId
-  }, [activeRunId])
+    if (!conversationId || !agent.activeRunId) return
+    const handled = handledCompletionByConvRef.current.get(conversationId) ?? 0
+    if (agent.completionVersion <= handled) {
+      return
+    }
+    handledCompletionByConvRef.current.set(conversationId, agent.completionVersion)
 
-  useEffect(() => {
-    activeConversationIdRef.current = conversationId
-  }, [conversationId])
-
-  useEffect(() => {
-    activeBotIdRef.current = botId
-  }, [botId])
+    if (agent.lastTerminalStatus === 'completed') {
+      onCompletedRef.current?.(agent.activeRunId)
+    } else if (agent.lastTerminalStatus === 'cancelled') {
+      onCancelledRef.current?.(agent.activeRunId)
+    } else if (agent.lastTerminalStatus === 'failed') {
+      onFailedRef.current?.(
+        agent.activeRunId,
+        agent.lastTerminalReason ?? agent.streamError?.message ?? 'Agent task failed.'
+      )
+    }
+  }, [
+    conversationId,
+    agent.activeRunId,
+    agent.completionVersion,
+    agent.lastTerminalStatus,
+    agent.lastTerminalReason,
+    agent.streamError?.message
+  ])
 
   const reset = useCallback((): void => {
-    setActiveRunId(null)
-    setStatus('idle')
-    setIsDispatching(false)
-    setIsCancelling(false)
-    setError(null)
-  }, [])
+    setLocalError(null)
+    const convId = activeConvIdRef.current
+    if (convId) {
+      store.resetAgentTask(convId)
+      handledCompletionByConvRef.current.set(
+        convId,
+        store.getConversationSnapshot(convId).agent.completionVersion
+      )
+    }
+  }, [store])
+
+  const setStatus = useCallback(
+    (nextStatus: AgentRunStatus | 'idle'): void => {
+      store.setAgentTaskStatus(activeConvIdRef.current, nextStatus)
+    },
+    [store]
+  )
 
   const clearError = useCallback((): void => {
-    setError(null)
-  }, [])
+    setLocalError(null)
+    store.clearAgentError(activeConvIdRef.current)
+  }, [store])
+
+  const attachRun = useCallback(
+    (run: AgentRunDto): void => {
+      if (!conversationId || !botId) return
+      store.attachAgentRun(conversationId, botId, run)
+    },
+    [conversationId, botId, store]
+  )
 
   const dispatchTask = useCallback(
     async (
       taskPrompt: string,
       workspaceAccessRequested = false
     ): Promise<DispatchAgentTaskResponse | null> => {
+      setLocalError(null)
       if (!botId) {
-        setError('No active Bot selected to execute agent task.')
+        setLocalError('No active Bot selected to execute agent task.')
         return null
       }
       if (!conversationId) {
-        setError('No active conversation selected to dispatch task.')
+        setLocalError('No active conversation selected to dispatch task.')
         return null
       }
+
+      const targetConvId = conversationId
+      const response = await store.dispatchTask({
+        botId,
+        conversationId: targetConvId,
+        taskPrompt,
+        workspaceAccessRequested
+      })
+
       if (
-        isDispatching ||
-        status === 'running' ||
-        status === 'queued' ||
-        status === 'waiting_approval'
+        response?.accepted &&
+        mountedRef.current &&
+        activeConvIdRef.current === targetConvId
       ) {
-        setError('An agent task is already in progress for this conversation.')
-        return null
-      }
-      const trimmed = taskPrompt.trim()
-      if (!trimmed) {
-        setError('Task prompt cannot be empty.')
-        return null
+        onAcceptedRef.current?.(response)
       }
 
-      const agentsApi = window.api?.agents
-      if (!agentsApi?.dispatchTask) {
-        setError('Agent task API is not available in the current environment.')
-        return null
-      }
-
-      const requestBotId = botId
-      const requestConvId = conversationId
-      setIsDispatching(true)
-      setError(null)
-
-      try {
-        const response = await agentsApi.dispatchTask({
-          botId: requestBotId,
-          conversationId: requestConvId,
-          taskPrompt: trimmed,
-          workspaceAccessRequested
-        })
-
-        // Guard against stale async completion after switching Bots/conversations
-        if (
-          !mountedRef.current ||
-          activeBotIdRef.current !== requestBotId ||
-          activeConversationIdRef.current !== requestConvId
-        ) {
-          return null
-        }
-
-        if (!response.accepted) {
-          // e.g. folder picker cancelled by user
-          setIsDispatching(false)
-          if (response.status === 'cancelled') {
-            setStatus('idle')
-          }
-          return response
-        }
-
-        setActiveRunId(response.agentRunId)
-        setStatus('running')
-        onTaskAccepted?.(response)
-        return response
-      } catch (err: unknown) {
-        if (
-          mountedRef.current &&
-          activeBotIdRef.current === requestBotId &&
-          activeConversationIdRef.current === requestConvId
-        ) {
-          const msg = sanitizeAgentUiError(err)
-          setError(msg)
-          setStatus('idle')
-        }
-        return null
-      } finally {
-        if (mountedRef.current) {
-          setIsDispatching(false)
-        }
-      }
+      return response
     },
-    [botId, conversationId, isDispatching, status, onTaskAccepted]
+    [botId, conversationId, store]
   )
 
   const cancelTask = useCallback(
     async (targetRunId?: string): Promise<boolean> => {
-      const runIdToCancel = targetRunId ?? activeRunIdRef.current
-      if (!runIdToCancel) {
-        return false
-      }
+      setLocalError(null)
+      const targetConvId = activeConvIdRef.current
+      const runIdToCancel =
+        targetRunId ??
+        (targetConvId ? store.getConversationSnapshot(targetConvId).agent.activeRunId : null)
 
-      const agentsApi = window.api?.agents
-      if (!agentsApi?.cancelTask) {
-        setError('Agent cancellation API is not available.')
-        return false
+      const cancelled = await store.cancelTask(targetConvId, targetRunId)
+      if (
+        cancelled &&
+        runIdToCancel &&
+        targetConvId &&
+        mountedRef.current &&
+        activeConvIdRef.current === targetConvId
+      ) {
+        handledCompletionByConvRef.current.set(
+          targetConvId,
+          store.getConversationSnapshot(targetConvId).agent.completionVersion
+        )
+        onCancelledRef.current?.(runIdToCancel)
       }
-
-      setIsCancelling(true)
-      try {
-        const res = await agentsApi.cancelTask(runIdToCancel)
-        if (res.success) {
-          setStatus('cancelled')
-          onTaskCancelled?.(runIdToCancel)
-          return true
-        }
-        return false
-      } catch (err: unknown) {
-        setError(sanitizeAgentUiError(err))
-        return false
-      } finally {
-        setIsCancelling(false)
-      }
+      return cancelled
     },
-    [onTaskCancelled]
+    [store]
   )
 
   return {
-    activeRunId,
-    status,
-    isDispatching,
-    isCancelling,
-    error,
+    activeRunId: agent.activeRunId,
+    status: agent.status,
+    isDispatching: agent.isDispatching,
+    isCancelling: agent.isCancelling,
+    error: localError ?? agent.error,
     dispatchTask,
     cancelTask,
+    attachRun,
     reset,
     setStatus,
     clearError

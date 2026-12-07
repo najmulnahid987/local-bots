@@ -1,6 +1,6 @@
 import { ReactElement, useState } from 'react'
 import { useOutletContext, useNavigate } from 'react-router-dom'
-import { Plus, RotateCw, AlertCircle, Loader2 } from 'lucide-react'
+import { Plus, RotateCw, AlertCircle, Loader2, Network } from 'lucide-react'
 import type { WorkspaceOutletContext } from '../../components/kb/KnowledgeBaseWorkspaceLayout'
 import type { BotDto, BotStatus } from '../../../../shared/bots'
 import { useBots } from '../../hooks/useBots'
@@ -17,6 +17,7 @@ export function WorkspaceBotsPage(): ReactElement {
   const knowledgeBase = outletCtx?.knowledgeBase
   const isWorkspaceActivated = outletCtx?.isWorkspaceActivated ?? true
   const workspaceActivationError = outletCtx?.workspaceActivationError ?? null
+  const withoutKnowledgeBase = outletCtx?.withoutKnowledgeBase ?? false
 
   const [filter, setFilter] = useState<'all' | 'active' | 'archived'>('all')
 
@@ -75,6 +76,17 @@ export function WorkspaceBotsPage(): ReactElement {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          {knowledgeBase && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => navigate(`/knowledge-bases/${knowledgeBase.id}/canvas`)}
+              data-testid="bots-page-canvas-btn"
+            >
+              <Network size={13} className="inline-icon" aria-hidden="true" />
+              <span>Canvas</span>
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -224,6 +236,7 @@ export function WorkspaceBotsPage(): ReactElement {
         onClose={() => setIsCreateOpen(false)}
         createBotFn={createBot}
         knowledgeBaseName={knowledgeBase?.name}
+        withoutKnowledgeBase={withoutKnowledgeBase}
       />
 
       <EditBotModal
@@ -232,6 +245,7 @@ export function WorkspaceBotsPage(): ReactElement {
         onClose={() => setEditingBot(null)}
         updateBotFn={updateBot}
         knowledgeBaseName={knowledgeBase?.name}
+        withoutKnowledgeBase={withoutKnowledgeBase}
       />
 
       <BotArchiveDialog

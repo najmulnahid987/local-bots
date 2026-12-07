@@ -308,6 +308,85 @@
   pointer-events: none;
 }
 
+/* ---------- Archive Section ---------- */
+.sidebar .sidebar-archive,
+.app-sidebar .sidebar-archive {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--pad);
+  transition: opacity var(--dur) var(--ease), visibility var(--dur);
+}
+
+.sidebar.is-collapsed .sidebar-archive,
+.app-sidebar.is-collapsed .sidebar-archive {
+  opacity: 0;
+  visibility: hidden;
+  display: none !important;
+  pointer-events: none;
+}
+
+.sidebar .archive-list,
+.app-sidebar .archive-list {
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll) transparent;
+}
+
+.sidebar .archive-row,
+.app-sidebar .archive-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sidebar .archive-item,
+.app-sidebar .archive-item {
+  color: var(--muted);
+  padding-right: 32px;
+}
+
+.sidebar .archive-restore-btn,
+.app-sidebar .archive-restore-btn {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur) var(--ease), background var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+.sidebar .archive-row:hover .archive-restore-btn,
+.sidebar .archive-row:focus-within .archive-restore-btn,
+.app-sidebar .archive-row:hover .archive-restore-btn,
+.app-sidebar .archive-row:focus-within .archive-restore-btn {
+  opacity: 1;
+}
+
+.sidebar .archive-restore-btn:hover,
+.app-sidebar .archive-restore-btn:hover {
+  background: var(--active);
+  color: var(--text);
+}
+
 /* ---------- Recents Section ---------- */
 .sidebar .recents,
 .app-sidebar .recents {

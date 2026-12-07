@@ -8,7 +8,8 @@ export const SUPPORTED_PROVIDER_IDS = [
   'groq',
   'xai',
   'openrouter',
-  'perplexity'
+  'perplexity',
+  'ollama'
 ] as const
 export type ProviderId = (typeof SUPPORTED_PROVIDER_IDS)[number]
 
@@ -27,19 +28,23 @@ export type ModelAvailability = 'stable' | 'preview' | 'deprecated'
 import type { z } from 'zod'
 
 import {
+  type ProviderAuthMode,
   type ProviderNativeCapabilities,
   type ApplicationCapabilities,
   type ModelPricingDto,
   type OpenRouterRoutingPreferences,
+  type ConnectionTestState,
   CURRENT_APPLICATION_CAPABILITIES,
   computeEffectiveCapabilities
 } from '../../shared/providers'
 
 export {
+  type ProviderAuthMode,
   type ProviderNativeCapabilities,
   type ApplicationCapabilities,
   type ModelPricingDto,
   type OpenRouterRoutingPreferences,
+  type ConnectionTestState,
   CURRENT_APPLICATION_CAPABILITIES,
   computeEffectiveCapabilities
 }
@@ -79,7 +84,16 @@ export interface ModelDescriptor {
   readonly outputModalities?: readonly string[]
   readonly supportedParameters?: readonly string[]
   readonly pricing?: ModelPricingDto
-  readonly metadataSource?: 'catalog' | 'user_models' | 'public_catalog'
+  readonly metadataSource?: 'catalog' | 'user_models' | 'public_catalog' | 'local_server'
+  readonly sizeBytes?: number
+  readonly digest?: string
+  readonly modifiedAt?: string
+  readonly family?: string
+  readonly families?: readonly string[]
+  readonly parameterSize?: string
+  readonly quantizationLevel?: string
+  readonly format?: string
+  readonly capabilitiesList?: readonly string[]
   readonly providerCapabilities?: ProviderNativeCapabilities
   readonly applicationCapabilities?: ApplicationCapabilities
   readonly capabilities: ModelCapabilities
@@ -96,6 +110,7 @@ export interface ProviderDescriptor {
   readonly docUrl: string
   readonly isSupported: boolean
   readonly defaultModelId: string
+  readonly authMode?: ProviderAuthMode
 }
 
 /**
@@ -227,6 +242,8 @@ export interface GenerateTextOptions {
   readonly openrouterRouting?: OpenRouterRoutingPreferences
   /** Internal Main-process connection scope for resolving dynamically discovered models. Never accepted from IPC. */
   readonly connectionId?: string
+  /** Internal Main-process validated local endpoint URL (for local providers such as Ollama). Never accepted unvalidated from IPC. */
+  readonly endpointUrl?: string
   readonly abortSignal?: AbortSignal
 }
 
@@ -305,6 +322,8 @@ export interface ConnectionTestResult {
   readonly success: boolean
   readonly latencyMs: number
   readonly testedModelId: string
+  readonly serverVersion?: string
+  readonly connectionState?: ConnectionTestState
   readonly error?: ProviderError
   readonly availableModels?: readonly string[]
   readonly discoveredModels?: ReadonlyArray<ModelDescriptor>
@@ -321,11 +340,20 @@ export interface ProviderAdapter {
     modelId?: string,
     signal?: AbortSignal
   ): Promise<ConnectionTestResult>
+  testEndpointConnection?(
+    endpointUrl: string,
+    modelId?: string,
+    signal?: AbortSignal
+  ): Promise<ConnectionTestResult>
   generateText(apiKey: string, options: GenerateTextOptions): Promise<GenerateTextResult>
   streamText(apiKey: string, options: GenerateTextOptions): AsyncIterable<StreamTextChunk>
   discoverAvailableModels?(apiKey: string, signal?: AbortSignal): Promise<readonly string[]>
   discoverModelMetadata?(
     apiKey: string,
+    signal?: AbortSignal
+  ): Promise<ReadonlyArray<ModelDescriptor>>
+  discoverEndpointModelMetadata?(
+    endpointUrl: string,
     signal?: AbortSignal
   ): Promise<ReadonlyArray<ModelDescriptor>>
 }

@@ -832,5 +832,59 @@ describe('KnowledgeBaseRepository', () => {
     it('31. throws ValidationError when Knowledge Base ID is invalid', () => {
       expect(() => repo.getOverview('not-a-valid-uuid')).toThrow(ValidationError)
     })
+
+    it('32. includes all 6 completed documents once each in recentActivity even alongside 7 bots', () => {
+      const kb = repo.create({ name: 'Multi Doc Overview KB' })
+
+      for (let i = 1; i <= 7; i++) {
+        db.prepare(
+          `INSERT INTO bots (id, knowledge_base_id, name, model_id, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'active', ?, ?)`
+        ).run(
+          `00000000-0000-4000-8000-00000000020${i}`,
+          kb.id,
+          `Bot ${i}`,
+          'gpt-4o',
+          5000 + i * 100,
+          5000 + i * 100
+        )
+      }
+
+      const fileNames = [
+        'Inventory.xlsx',
+        'accumulation.csv',
+        'notes.txt',
+        'deck.pptx',
+        'book.pdf',
+        'README.md'
+      ]
+      fileNames.forEach((name, idx) => {
+        const ext = name.split('.').pop()!
+        db.prepare(
+          `INSERT INTO knowledge_sources
+           (id, knowledge_base_id, file_name, original_file_name, relative_file_path, file_type, mime_type, file_size, content_hash, indexing_status, created_at, updated_at, indexed_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'application/octet-stream', 1024, ?, 'completed', ?, ?, ?)`
+        ).run(
+          `00000000-0000-4000-8000-00000000030${idx + 1}`,
+          kb.id,
+          `stored_${name}`,
+          name,
+          `sources/${name}`,
+          ext,
+          String(idx + 1).repeat(64),
+          1000 + idx * 100,
+          1050 + idx * 100,
+          1050 + idx * 100
+        )
+      })
+
+      const overview = repo.getOverview(kb.id)
+      const docEvents = overview.recentActivity.filter(
+        (act) => act.type === 'document_indexed' || act.type === 'document_registered'
+      )
+
+      expect(docEvents).toHaveLength(6)
+      expect(docEvents.map((d) => d.title).sort()).toEqual([...fileNames].sort())
+    })
   })
 })

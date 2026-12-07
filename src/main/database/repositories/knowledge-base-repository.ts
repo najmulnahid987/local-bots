@@ -354,6 +354,7 @@ export class KnowledgeBaseRepository {
                 indexing_status AS status
               FROM knowledge_sources
               WHERE knowledge_base_id = :kbId
+                AND NOT (indexed_at IS NOT NULL AND indexing_status IN ('ready', 'completed'))
 
               UNION ALL
 
@@ -392,7 +393,7 @@ export class KnowledgeBaseRepository {
               WHERE knowledge_base_id = :kbId
             )
             ORDER BY timestamp DESC, id DESC
-            LIMIT 10
+            LIMIT 100
           `
           )
           .all({ kbId }) as Array<{

@@ -68,6 +68,9 @@ export type IpcChannel =
   | import('./agents').AgentIpcChannel
   | import('./bot-memories').BotMemoryIpcChannel
   | import('./privacy').PrivacyIpcChannel
+  | import('./ollama-runtime').OllamaRuntimeIpcChannel
+  | import('./ollama-recommendations').OllamaRecommendationsIpcChannel
+  | import('./ollama-model-management').OllamaModelManagementIpcChannel
 
 export * from './providers'
 export * from './knowledge-bases'
@@ -80,6 +83,9 @@ export * from './export-archive'
 export * from './diagnostics'
 export * from './deletion'
 export * from './privacy'
+export * from './ollama-runtime'
+export * from './ollama-recommendations'
+export * from './ollama-model-management'
 
 export interface PingRequest {
   requestId: string

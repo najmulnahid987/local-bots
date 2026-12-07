@@ -159,6 +159,21 @@ export function ProviderPrivacyInformation(): ReactElement {
               Privacy Policy <ExternalLink size={12} className="inline-icon" aria-hidden="true" />
             </a>
           </li>
+          <li className="privacy-vendor-item">
+            <strong>Ollama (Local AI):</strong> Runs 100% locally on your workstation via{' '}
+            <code>http://127.0.0.1:11434</code> (validated loopback only). Requires zero API keys,
+            sends zero prompts or retrieved Knowledge Base excerpts to external cloud servers, and
+            never silently falls back to cloud providers.
+            <a
+              href="https://docs.ollama.com/api"
+              target="_blank"
+              rel="noreferrer noopener"
+              className="privacy-external-link"
+              aria-label="Ollama API Documentation (opens in new tab)"
+            >
+              API Docs <ExternalLink size={12} className="inline-icon" aria-hidden="true" />
+            </a>
+          </li>
         </ul>
       </div>
     </div>

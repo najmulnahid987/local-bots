@@ -63,6 +63,23 @@ export function hubOf(pts: readonly Point2D[]): Point2D {
   }
 }
 
+export function defaultFileLayout(count: number, centerPt: Point2D): Point2D[] {
+  if (count <= 0) return []
+  const cols = Math.min(count, 4)
+  const rows = Math.ceil(count / cols)
+  const stepX = 76
+  const stepY = 78
+  return Array.from({ length: count }, (_, i) => {
+    const col = i % cols
+    const row = Math.floor(i / cols)
+    const rowCols = row === rows - 1 ? count - row * cols : cols
+    return {
+      x: centerPt.x + (col - (rowCols - 1) / 2) * stepX,
+      y: centerPt.y + (row - (rows - 1) / 2) * stepY
+    }
+  })
+}
+
 /**
  * Monotone-chain convex hull around live Bot coordinates.
  * 0 pts -> [], 1 pt -> [pt], 2 pts -> [p0, p1], 3+ pts -> convex polygon vertices.

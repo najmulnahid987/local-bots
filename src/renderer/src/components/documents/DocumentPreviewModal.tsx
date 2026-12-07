@@ -343,7 +343,7 @@ export function DocumentPreviewModal({
       aria-labelledby="preview-modal-title"
       data-testid="document-preview-modal"
     >
-      <div className="modal-container document-preview-modal-container">
+      <div className="modal-dialog document-preview-modal-container">
         {/* Header */}
         <div className="modal-header">
           <div className="modal-title-group">

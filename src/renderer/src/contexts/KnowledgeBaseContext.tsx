@@ -24,6 +24,19 @@ import { KnowledgeBaseBridgeError } from '../../../shared/knowledge-bases'
  * Strictly persists only the non-sensitive UUID string, never credentials or documents.
  */
 export const ACTIVE_KB_STORAGE_KEY = 'local-ai-workspace.activeKnowledgeBaseId.v1'
+export const WITHOUT_KB_STORAGE_KEY = 'local-ai-workspace.withoutKnowledgeBaseIds.v1'
+
+function readWithoutKbIds(storage: Storage | undefined): readonly string[] {
+  const raw = safeGetLocalStorage(storage, WITHOUT_KB_STORAGE_KEY)
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed.filter((item): item is string => typeof item === 'string' && item.length > 0)
+  } catch {
+    return []
+  }
+}
 
 /**
  * Safe localStorage wrapper that gracefully handles disabled storage, security restrictions,
@@ -64,11 +77,14 @@ export interface KnowledgeBaseContextValue {
   readonly knowledgeBases: readonly KnowledgeBaseDto[]
   readonly activeKnowledgeBase: KnowledgeBaseDto | null
   readonly activeKnowledgeBaseId: string | null
+  readonly withoutKnowledgeBaseIds: readonly string[]
   readonly loading: boolean
   readonly initialized: boolean
   readonly error: string | null
   refresh: () => Promise<void>
   selectKnowledgeBase: (id: string | null) => void
+  isWithoutKnowledgeBase: (id: string | null | undefined) => boolean
+  setOrbitWithoutKnowledgeBase: (id: string, withoutKb: boolean) => void
   createKnowledgeBase: (input: CreateKnowledgeBaseRequest) => Promise<KnowledgeBaseDto>
   updateKnowledgeBase: (
     id: string,
@@ -100,6 +116,9 @@ export function KnowledgeBaseProvider({
 }: KnowledgeBaseProviderProps): ReactElement {
   const [knowledgeBases, setKnowledgeBases] = useState<readonly KnowledgeBaseDto[]>([])
   const [activeKnowledgeBaseId, setActiveKnowledgeBaseId] = useState<string | null>(null)
+  const [withoutKnowledgeBaseIds, setWithoutKnowledgeBaseIds] = useState<readonly string[]>(() =>
+    readWithoutKbIds(propsStorage ?? (typeof window !== 'undefined' ? window.localStorage : undefined))
+  )
   const [loading, setLoading] = useState<boolean>(true)
   const [initialized, setInitialized] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
@@ -421,6 +440,12 @@ export function KnowledgeBaseProvider({
         const result = await api.delete(id)
         if (result.success) {
           setKnowledgeBases((prev) => prev.filter((kb) => kb.id !== id))
+          setWithoutKnowledgeBaseIds((prev) => {
+            if (!prev.includes(id)) return prev
+            const next = prev.filter((entry) => entry !== id)
+            safeSetLocalStorage(storage, WITHOUT_KB_STORAGE_KEY, JSON.stringify(next))
+            return next
+          })
           setActiveKnowledgeBaseId((currentActiveId) => {
             if (currentActiveId === id) {
               safeRemoveLocalStorage(storage, ACTIVE_KB_STORAGE_KEY)
@@ -443,6 +468,29 @@ export function KnowledgeBaseProvider({
     setError(null)
   }, [])
 
+  const isWithoutKnowledgeBase = useCallback(
+    (id: string | null | undefined): boolean => {
+      if (!id) return false
+      return withoutKnowledgeBaseIds.includes(id)
+    },
+    [withoutKnowledgeBaseIds]
+  )
+
+  const setOrbitWithoutKnowledgeBase = useCallback(
+    (id: string, withoutKb: boolean): void => {
+      const storage = getEffectiveStorage()
+      setWithoutKnowledgeBaseIds((prev) => {
+        const exists = prev.includes(id)
+        if (withoutKb && exists) return prev
+        if (!withoutKb && !exists) return prev
+        const next = withoutKb ? [...prev, id] : prev.filter((entry) => entry !== id)
+        safeSetLocalStorage(storage, WITHOUT_KB_STORAGE_KEY, JSON.stringify(next))
+        return next
+      })
+    },
+    [getEffectiveStorage]
+  )
+
   /**
    * Derived active Knowledge Base DTO.
    * Evaluates to null if activeKnowledgeBaseId is null, not found, or archived.
@@ -461,11 +509,14 @@ export function KnowledgeBaseProvider({
       knowledgeBases,
       activeKnowledgeBase,
       activeKnowledgeBaseId,
+      withoutKnowledgeBaseIds,
       loading,
       initialized,
       error,
       refresh,
       selectKnowledgeBase,
+      isWithoutKnowledgeBase,
+      setOrbitWithoutKnowledgeBase,
       createKnowledgeBase,
       updateKnowledgeBase,
       archiveKnowledgeBase,
@@ -477,11 +528,14 @@ export function KnowledgeBaseProvider({
       knowledgeBases,
       activeKnowledgeBase,
       activeKnowledgeBaseId,
+      withoutKnowledgeBaseIds,
       loading,
       initialized,
       error,
       refresh,
       selectKnowledgeBase,
+      isWithoutKnowledgeBase,
+      setOrbitWithoutKnowledgeBase,
       createKnowledgeBase,
       updateKnowledgeBase,
       archiveKnowledgeBase,

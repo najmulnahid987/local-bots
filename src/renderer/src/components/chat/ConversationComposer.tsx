@@ -32,10 +32,24 @@ export function ConversationComposer({
   onModeChange
 }: ConversationComposerProps): ReactElement {
   const [content, setContent] = useState<string>('')
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false)
+  const [submittingBotKey, setSubmittingBotKey] = useState<string | null>(null)
   const [internalMode, setInternalMode] = useState<ExecutionMode>('chat')
   const [workspaceAccessRequested, setWorkspaceAccessRequested] = useState<boolean>(false)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
+
+  const currentBotKey = bot?.id ?? '__default__'
+  const currentBotKeyRef = useRef<string>(currentBotKey)
+  useEffect(() => {
+    currentBotKeyRef.current = currentBotKey
+  }, [currentBotKey])
+  const [prevBotKey, setPrevBotKey] = useState<string>(currentBotKey)
+  if (currentBotKey !== prevBotKey) {
+    setPrevBotKey(currentBotKey)
+    setContent('')
+    setSubmittingBotKey(null)
+  }
+
+  const isSubmitting = submittingBotKey === currentBotKey && !isGenerating && !isTaskRunning
 
   const mode = controlledMode ?? internalMode
 
@@ -47,6 +61,9 @@ export function ConversationComposer({
       setInternalMode('chat')
       onModeChange?.('chat')
       setWorkspaceAccessRequested(false)
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto'
+      }
     }
   }, [bot?.id, onModeChange])
 
@@ -74,24 +91,29 @@ export function ConversationComposer({
     }
 
     const trimmed = content.trim()
-    setIsSubmitting(true)
+    const submittedKey = currentBotKey
+    setSubmittingBotKey(submittedKey)
 
     try {
-      if (mode === 'agent' && onDispatchTask) {
-        await onDispatchTask(trimmed, workspaceAccessRequested)
-      } else {
-        await onSend(trimmed)
-      }
+      const pendingPromise =
+        mode === 'agent' && onDispatchTask
+          ? onDispatchTask(trimmed, workspaceAccessRequested)
+          : onSend(trimmed)
 
-      // Only clear composer after send/dispatch operation is accepted
+      // Clear input immediately once generation starts (or when promise settles)
       setContent('')
       if (textareaRef.current) {
         textareaRef.current.style.height = 'auto'
       }
+
+      await pendingPromise
     } catch {
-      // Preserve content on failure so user does not lose input
+      // Restore content only if still on the same bot and input is still empty
+      if (currentBotKeyRef.current === submittedKey) {
+        setContent((prev) => (prev.length === 0 ? trimmed : prev))
+      }
     } finally {
-      setIsSubmitting(false)
+      setSubmittingBotKey((prev) => (prev === submittedKey ? null : prev))
     }
   }
 

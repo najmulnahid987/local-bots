@@ -30,6 +30,7 @@ import { GroqAdapter } from '../groq'
 import { OpenRouterAdapter } from '../openrouter'
 import { PerplexityAdapter } from '../perplexity'
 import { XaiAdapter } from '../xai'
+import { OllamaAdapter, OLLAMA_DEFAULT_BASE_URL, validateOllamaBaseUrl } from '../ollama'
 import {
   CURRENT_APPLICATION_CAPABILITIES,
   computeEffectiveCapabilities,
@@ -74,7 +75,8 @@ export class ProviderManagerService {
       groq: options.adapters?.groq ?? new GroqAdapter(),
       xai: options.adapters?.xai ?? new XaiAdapter(),
       openrouter: options.adapters?.openrouter ?? new OpenRouterAdapter(),
-      perplexity: options.adapters?.perplexity ?? new PerplexityAdapter()
+      perplexity: options.adapters?.perplexity ?? new PerplexityAdapter(),
+      ollama: options.adapters?.ollama ?? new OllamaAdapter()
     }
   }
 
@@ -99,7 +101,11 @@ export class ProviderManagerService {
 
       // 2. Enumerate connections currently registered in SQLite
       const dbConnections = this.connectionRepo.list()
-      const dbRefSet = new Set(dbConnections.map((c) => c.credentialRef))
+      const dbRefSet = new Set(
+        dbConnections
+          .map((c) => c.credentialRef)
+          .filter((ref): ref is CredentialRef => typeof ref === 'string' && ref.length > 0)
+      )
 
       // 3. Remove confirmed orphan credential files (not referenced in DB)
       let orphanCredentialsRemoved = 0
@@ -114,10 +120,13 @@ export class ProviderManagerService {
         }
       }
 
-      // 4. Identify connections whose credential file is missing; mark status 'error'
+      // 4. Identify credential-based connections whose credential file is missing; mark status 'error'
       let missingCredentialConnectionsMarkedError = 0
       for (const conn of dbConnections) {
-        if (!storedRefSet.has(conn.credentialRef)) {
+        if (conn.authMode === 'none' || conn.providerId === 'ollama') {
+          continue
+        }
+        if (!conn.credentialRef || !storedRefSet.has(conn.credentialRef)) {
           if (conn.status !== 'error') {
             try {
               this.connectionRepo.updateStatus(conn.id, 'error')
@@ -188,7 +197,17 @@ export class ProviderManagerService {
       throw new ProviderManagerError(messages, 'VALIDATION_ERROR')
     }
 
-    const { providerId, apiKey, modelId } = parseResult.data
+    const parsed = parseResult.data
+    const adapter = this.getAdapter(parsed.providerId)
+
+    if (parsed.providerId === 'ollama') {
+      const safeEndpoint = validateOllamaBaseUrl(parsed.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
+      return typeof adapter.testEndpointConnection === 'function'
+        ? adapter.testEndpointConnection(safeEndpoint, parsed.modelId, input.signal)
+        : adapter.testConnection('', parsed.modelId, input.signal)
+    }
+
+    const { providerId, apiKey, modelId } = parsed
     const targetModelId = modelId ?? this.registry.getDefaultModel(providerId)?.id
     if (!targetModelId) {
       throw new ProviderManagerError(
@@ -205,7 +224,6 @@ export class ProviderManagerService {
       )
     }
 
-    const adapter = this.getAdapter(providerId)
     return adapter.testConnection(apiKey, targetModelId, input.signal)
   }
 
@@ -228,7 +246,50 @@ export class ProviderManagerService {
       throw new ProviderManagerError(messages, 'VALIDATION_ERROR')
     }
 
-    const { providerId, label, apiKey, modelId } = parseResult.data
+    const parsed = parseResult.data
+
+    if (parsed.providerId === 'ollama') {
+      const safeEndpoint = validateOllamaBaseUrl(parsed.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
+      const adapter = this.getAdapter('ollama')
+      const testResult =
+        typeof adapter.testEndpointConnection === 'function'
+          ? await adapter.testEndpointConnection(safeEndpoint, parsed.modelId)
+          : await adapter.testConnection('', parsed.modelId)
+
+      if (!testResult.success) {
+        throw new ProviderManagerError(
+          testResult.error?.message ?? 'Local Ollama server connection test failed.',
+          'VALIDATION_ERROR',
+          testResult.error
+        )
+      }
+
+      try {
+        const record = this.connectionRepo.create({
+          providerId: 'ollama',
+          label: parsed.label,
+          authMode: 'none',
+          credentialRef: null,
+          endpointUrl: safeEndpoint,
+          status: 'active'
+        })
+        this.recordDiscoveredModels(
+          record.id,
+          'ollama',
+          testResult.availableModels,
+          testResult.discoveredModels
+        )
+        return this.mapToSummary(record)
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err)
+        throw new ProviderManagerError(
+          `Failed to save Ollama connection record in database: ${message}`,
+          'VALIDATION_ERROR'
+        )
+      }
+    }
+
+    const { providerId, label, apiKey, modelId } = parsed
     const targetModelId = modelId ?? this.registry.getDefaultModel(providerId)?.id
     if (!targetModelId) {
       throw new ProviderManagerError(
@@ -311,49 +372,76 @@ export class ProviderManagerService {
     }
 
     const providerId = connection.providerId as ProviderId
-    const targetModelId = modelId ?? this.registry.getDefaultModel(providerId)?.id
-    if (!targetModelId) {
-      throw new ProviderManagerError(
-        `No default model found for provider '${providerId}'.`,
-        'MODEL_NOT_FOUND'
-      )
-    }
-
-    const modelDescriptor = this.registry.getModel(providerId, targetModelId, connectionId)
-    if (!modelDescriptor || modelDescriptor.providerId !== providerId) {
-      throw new ProviderManagerError(
-        `Model '${targetModelId}' is not authorized for provider '${providerId}'.`,
-        'CROSS_PROVIDER_MODEL_MISMATCH'
-      )
-    }
-
-    // Retrieve and decrypt credential just-in-time
-    let apiKey: string
-    try {
-      apiKey = await this.vault.retrieve(connection.credentialRef)
-    } catch {
-      this.connectionRepo.updateStatus(connectionId, 'error')
-      throw new ProviderManagerError(
-        'Failed to retrieve credential: file missing or corrupted.',
-        'CONNECTION_STATUS_ERROR'
-      )
-    }
-
     const adapter = this.getAdapter(providerId)
-    const testResult = await adapter.testConnection(apiKey, targetModelId)
+
+    let testResult: ConnectionTestResult
+    if (connection.authMode === 'none' || providerId === 'ollama') {
+      const safeEndpoint = validateOllamaBaseUrl(connection.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
+      testResult =
+        typeof adapter.testEndpointConnection === 'function'
+          ? await adapter.testEndpointConnection(safeEndpoint, modelId)
+          : await adapter.testConnection('', modelId)
+    } else {
+      const targetModelId = modelId ?? this.registry.getDefaultModel(providerId)?.id
+      if (!targetModelId) {
+        throw new ProviderManagerError(
+          `No default model found for provider '${providerId}'.`,
+          'MODEL_NOT_FOUND'
+        )
+      }
+
+      const modelDescriptor = this.registry.getModel(providerId, targetModelId, connectionId)
+      if (!modelDescriptor || modelDescriptor.providerId !== providerId) {
+        throw new ProviderManagerError(
+          `Model '${targetModelId}' is not authorized for provider '${providerId}'.`,
+          'CROSS_PROVIDER_MODEL_MISMATCH'
+        )
+      }
+
+      if (!connection.credentialRef) {
+        this.connectionRepo.updateStatus(connectionId, 'error')
+        throw new ProviderManagerError(
+          'Failed to retrieve credential: credential reference is missing.',
+          'CONNECTION_STATUS_ERROR'
+        )
+      }
+
+      // Retrieve and decrypt credential just-in-time
+      let apiKey: string
+      try {
+        apiKey = await this.vault.retrieve(connection.credentialRef)
+      } catch {
+        this.connectionRepo.updateStatus(connectionId, 'error')
+        throw new ProviderManagerError(
+          'Failed to retrieve credential: file missing or corrupted.',
+          'CONNECTION_STATUS_ERROR'
+        )
+      }
+
+      testResult = await adapter.testConnection(apiKey, targetModelId)
+    }
 
     // Update status in SQLite:
     // Success -> 'active'
-    // Permanent auth/scope failure -> 'error'
+    // Permanent auth/scope/model failure -> 'error'
     // Transient network/rate limit failure -> retain current status
     if (testResult.success) {
       this.connectionRepo.updateStatus(connectionId, 'active')
-      this.recordDiscoveredModels(
-        connectionId,
-        providerId,
-        testResult.availableModels,
-        testResult.discoveredModels
-      )
+      if (providerId === 'ollama') {
+        this.syncDiscoveredModelsStrict(
+          connectionId,
+          'ollama',
+          testResult.availableModels,
+          testResult.discoveredModels
+        )
+      } else {
+        this.recordDiscoveredModels(
+          connectionId,
+          providerId,
+          testResult.availableModels,
+          testResult.discoveredModels
+        )
+      }
     } else {
       const code = testResult.error?.code
       if (
@@ -423,6 +511,12 @@ export class ProviderManagerService {
       }
 
       const providerId = connection.providerId as ProviderId
+      if (connection.authMode === 'none' || providerId === 'ollama' || !connection.credentialRef) {
+        throw new ProviderManagerError(
+          `Connection '${connectionId}' (${providerId}) does not use API credentials.`,
+          'VALIDATION_ERROR'
+        )
+      }
       const targetModelId = modelId ?? this.registry.getDefaultModel(providerId)?.id
       if (!targetModelId) {
         throw new ProviderManagerError(
@@ -511,13 +605,15 @@ export class ProviderManagerService {
         )
       }
 
-      // 2. Delete credential file from vault
+      // 2. Delete credential file from vault (only for credential-backed connections)
       let credentialCleaned = false
-      try {
-        await this.vault.delete(connection.credentialRef)
-        credentialCleaned = true
-      } catch {
-        // Filesystem cleanup failure: orphan will be cleaned during startup reconciliation
+      if (connection.credentialRef) {
+        try {
+          await this.vault.delete(connection.credentialRef)
+          credentialCleaned = true
+        } catch {
+          // Filesystem cleanup failure: orphan will be cleaned during startup reconciliation
+        }
       }
 
       this.connectionModelCache.delete(connectionId)
@@ -565,20 +661,37 @@ export class ProviderManagerService {
 
     this.assertCapabilities(options, model)
 
-    // Decrypt credential just-in-time
-    let apiKey: string
-    try {
-      apiKey = await this.vault.retrieve(connection.credentialRef)
-    } catch {
-      this.connectionRepo.updateStatus(connectionId, 'error')
-      throw new ProviderManagerError(
-        'Failed to retrieve credential for generation: credential missing or corrupted.',
-        'CONNECTION_STATUS_ERROR'
-      )
+    let apiKey = ''
+    let endpointUrl: string | undefined
+    if (connection.authMode === 'none' || providerId === 'ollama') {
+      endpointUrl = validateOllamaBaseUrl(connection.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
+    } else {
+      if (!connection.credentialRef) {
+        this.connectionRepo.updateStatus(connectionId, 'error')
+        throw new ProviderManagerError(
+          'Failed to retrieve credential for generation: credential reference is missing.',
+          'CONNECTION_STATUS_ERROR'
+        )
+      }
+      // Decrypt credential just-in-time
+      try {
+        apiKey = await this.vault.retrieve(connection.credentialRef)
+      } catch {
+        this.connectionRepo.updateStatus(connectionId, 'error')
+        throw new ProviderManagerError(
+          'Failed to retrieve credential for generation: credential missing or corrupted.',
+          'CONNECTION_STATUS_ERROR'
+        )
+      }
     }
 
     const adapter = this.getAdapter(providerId)
-    return adapter.generateText(apiKey, { ...options, modelId, connectionId })
+    return adapter.generateText(apiKey, {
+      ...options,
+      modelId,
+      connectionId,
+      ...(endpointUrl ? { endpointUrl } : {})
+    })
   }
 
   /**
@@ -643,24 +756,58 @@ export class ProviderManagerService {
       return
     }
 
-    let apiKey: string
-    try {
-      apiKey = await this.vault.retrieve(connection.credentialRef)
-    } catch {
-      this.connectionRepo.updateStatus(connectionId, 'error')
-      yield {
-        type: 'error',
-        error: {
-          code: 'AUTHENTICATION_FAILED',
-          message: 'Failed to retrieve credential: file missing or corrupted.',
-          retryable: false
+    let apiKey = ''
+    let endpointUrl: string | undefined
+    if (connection.authMode === 'none' || providerId === 'ollama') {
+      try {
+        endpointUrl = validateOllamaBaseUrl(connection.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
+      } catch (err) {
+        yield {
+          type: 'error',
+          error: {
+            code: 'INVALID_REQUEST',
+            message: err instanceof Error ? err.message : 'Invalid Ollama endpoint URL.',
+            retryable: false
+          }
         }
+        return
       }
-      return
+    } else {
+      if (!connection.credentialRef) {
+        this.connectionRepo.updateStatus(connectionId, 'error')
+        yield {
+          type: 'error',
+          error: {
+            code: 'AUTHENTICATION_FAILED',
+            message: 'Failed to retrieve credential: credential reference is missing.',
+            retryable: false
+          }
+        }
+        return
+      }
+      try {
+        apiKey = await this.vault.retrieve(connection.credentialRef)
+      } catch {
+        this.connectionRepo.updateStatus(connectionId, 'error')
+        yield {
+          type: 'error',
+          error: {
+            code: 'AUTHENTICATION_FAILED',
+            message: 'Failed to retrieve credential: file missing or corrupted.',
+            retryable: false
+          }
+        }
+        return
+      }
     }
 
     const adapter = this.getAdapter(providerId)
-    yield* adapter.streamText(apiKey, { ...options, modelId, connectionId })
+    yield* adapter.streamText(apiKey, {
+      ...options,
+      modelId,
+      connectionId,
+      ...(endpointUrl ? { endpointUrl } : {})
+    })
   }
 
   /**
@@ -797,9 +944,34 @@ export class ProviderManagerService {
     }
   }
 
+  private syncDiscoveredModelsStrict(
+    connectionId: string,
+    providerId: ProviderId,
+    availableModels?: readonly string[],
+    discoveredDescriptors?: ReadonlyArray<ModelDescriptor>
+  ): void {
+    if (discoveredDescriptors) {
+      this.connectionModelCache.set(
+        connectionId,
+        discoveredDescriptors.map((m) => m.id)
+      )
+      this.registry.setDiscoveredModels(connectionId, providerId, discoveredDescriptors)
+      return
+    }
+    if (availableModels) {
+      this.connectionModelCache.set(connectionId, availableModels)
+      const descriptors = availableModels.map((id) => {
+        const existing = this.registry.getModel(providerId, id)
+        return existing ?? this.buildConservativeDiscoveredDescriptor(providerId, id)
+      })
+      this.registry.setDiscoveredModels(connectionId, providerId, descriptors)
+    }
+  }
+
   /**
    * Returns models confirmed to be available for a specific provider connection.
    * Reuses fresh persisted/cached metadata, coalesces concurrent fetches, and refreshes via adapter when stale/missing.
+   * For local Ollama connections, queries the live local server on demand so external pulls/deletions stay current.
    */
   public async getAvailableModels(connectionId: string): Promise<readonly ModelDescriptor[]> {
     const connection = this.connectionRepo.getById(connectionId)
@@ -817,6 +989,44 @@ export class ProviderManagerService {
 
     const run = (async (): Promise<readonly ModelDescriptor[]> => {
       const providerId = connection.providerId as ProviderId
+
+      if (connection.authMode === 'none' || providerId === 'ollama') {
+        try {
+          const safeEndpoint = validateOllamaBaseUrl(
+            connection.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL
+          )
+          const adapter = this.getAdapter(providerId)
+          if (typeof adapter.discoverEndpointModelMetadata === 'function') {
+            const descriptors = await adapter.discoverEndpointModelMetadata(safeEndpoint)
+            this.syncDiscoveredModelsStrict(
+              connectionId,
+              providerId,
+              descriptors.map((m) => m.id),
+              descriptors
+            )
+            return descriptors
+          }
+          if (typeof adapter.discoverModelMetadata === 'function') {
+            const descriptors = await adapter.discoverModelMetadata('')
+            this.syncDiscoveredModelsStrict(
+              connectionId,
+              providerId,
+              descriptors.map((m) => m.id),
+              descriptors
+            )
+            return descriptors
+          }
+          if (typeof adapter.discoverAvailableModels === 'function') {
+            const discovered = await adapter.discoverAvailableModels('')
+            this.syncDiscoveredModelsStrict(connectionId, providerId, discovered)
+            return this.registry.getDiscoveredModels(connectionId, providerId)
+          }
+        } catch {
+          return this.registry.getDiscoveredModels(connectionId, providerId)
+        }
+        return []
+      }
+
       let modelIds = this.connectionModelCache.get(connectionId)
       const persistedModels = this.registry.getDiscoveredModels(connectionId, providerId)
       const isStale = this.registry.isDiscoveredModelsStale(
@@ -832,6 +1042,9 @@ export class ProviderManagerService {
 
       if (!modelIds || modelIds.length === 0 || isStale) {
         try {
+          if (!connection.credentialRef) {
+            throw new Error('Missing credential reference.')
+          }
           const apiKey = await this.vault.retrieve(connection.credentialRef)
           const adapter = this.getAdapter(providerId)
           if (typeof adapter.discoverModelMetadata === 'function') {
@@ -887,12 +1100,15 @@ export class ProviderManagerService {
   }
 
   private mapToSummary(connection: ProviderConnection): ProviderConnectionSummary {
-    const fileExists = Boolean(
-      connection.credentialRef &&
-      (typeof this.vault.existsSync === 'function'
-        ? this.vault.existsSync(connection.credentialRef)
-        : true)
-    )
+    const requiresCredential = connection.authMode !== 'none' && connection.providerId !== 'ollama'
+    const fileExists = requiresCredential
+      ? Boolean(
+          connection.credentialRef &&
+          (typeof this.vault.existsSync === 'function'
+            ? this.vault.existsSync(connection.credentialRef)
+            : true)
+        )
+      : false
 
     const cached = this.connectionModelCache.get(connection.id)
     const persisted =
@@ -904,7 +1120,12 @@ export class ProviderManagerService {
       id: connection.id,
       providerId: connection.providerId as ProviderId,
       label: connection.label,
-      status: !fileExists && connection.status === 'active' ? 'error' : connection.status,
+      status:
+        requiresCredential && !fileExists && connection.status === 'active'
+          ? 'error'
+          : connection.status,
+      authMode: connection.authMode ?? (requiresCredential ? 'api_key' : 'none'),
+      ...(connection.endpointUrl ? { endpointUrl: connection.endpointUrl } : {}),
       hasCredential: fileExists,
       createdAt: connection.createdAt,
       updatedAt: connection.updatedAt,

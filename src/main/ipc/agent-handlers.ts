@@ -365,7 +365,24 @@ export function registerAgentIpcHandlers(options: AgentIpcHandlerOptions): void 
         }
 
         streamManager.cancelStream(payload.agentRunId, mainWindow, 'Cancelled by user.')
-        agentTaskService.cancelTask(payload.agentRunId, 'Cancelled by user.')
+        const cancelledInMemory = agentTaskService.cancelTask(
+          payload.agentRunId,
+          'Cancelled by user.'
+        )
+
+        // If the run was active in SQLite (e.g. orphaned/stale) but no longer in activeTasks,
+        // ensure SQLite transitions to 'cancelled' so the UI does not keep re-attaching it.
+        if (
+          !cancelledInMemory &&
+          (run.status === 'queued' || run.status === 'running' || run.status === 'waiting_approval')
+        ) {
+          approvalController.cancelForRun(payload.agentRunId, 'Cancelled by user.')
+          try {
+            agentRunRepository.updateStatus(payload.agentRunId, 'cancelled', 'Cancelled by user.')
+          } catch {
+            // Ignore if concurrently transitioned to a terminal state
+          }
+        }
 
         return {
           success: true,

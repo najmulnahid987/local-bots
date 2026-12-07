@@ -12,58 +12,23 @@ describe('Renderer: App and Navigation Shell', () => {
     cleanup()
   })
 
-  it('renders the Home page by default with welcome header and empty state', () => {
+  it('renders New Orbit in the sidebar and shows empty Orbit state when no workspaces exist', () => {
     render(<App />)
 
-    expect(
-      screen.getByRole('heading', { level: 1, name: /welcome to your ai workspace/i })
-    ).toBeTruthy()
-    expect(
-      screen.getByText(/a focused space for your knowledge, ai teammates, and work\./i)
-    ).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 2, name: /your workspace is ready/i })).toBeTruthy()
-    expect(
-      screen.getByText(
-        /your knowledge bases and bots will appear here as you build your workspace\./i
-      )
-    ).toBeTruthy()
-
-    const exploreLink = screen.getByRole('link', { name: /explore knowledge bases/i })
-    expect(exploreLink).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Home' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Knowledge Bases' })).toBeNull()
+    expect(screen.getByTestId('sidebar-new-orbit-btn')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: /no active orbit workspaces/i })).toBeTruthy()
   })
 
-  it('navigates to Knowledge Bases when clicking the Explore Knowledge Bases action', () => {
+  it('navigates across Activity and Settings via the sidebar and updates active status', () => {
     render(<App />)
 
-    const exploreLink = screen.getByRole('link', { name: /explore knowledge bases/i })
-    fireEvent.click(exploreLink)
-
-    expect(screen.getByRole('heading', { level: 1, name: /knowledge bases/i })).toBeTruthy()
-    expect(
-      screen.getByText(/organize your documents and shared knowledge in independent workspaces\./i)
-    ).toBeTruthy()
-  })
-
-  it('navigates across all four views via the sidebar and updates active status', () => {
-    render(<App />)
-
-    // Initially Home is active
-    const homeLink = screen.getByRole('link', { name: 'Home' })
-    const kbLink = screen.getByRole('link', { name: 'Knowledge Bases' })
+    const newOrbitBtn = screen.getByTestId('sidebar-new-orbit-btn')
     const activityLink = screen.getByRole('link', { name: 'Activity' })
     const settingsLink = screen.getByRole('link', { name: 'Settings' })
 
-    expect(homeLink.className).toContain('active')
-    expect(kbLink.className).not.toContain('active')
-
-    // Navigate to Knowledge Bases
-    fireEvent.click(kbLink)
-    expect(screen.getByRole('heading', { level: 1, name: /knowledge bases/i })).toBeTruthy()
-    expect(
-      screen.getByText(/organize your documents and shared knowledge in independent workspaces\./i)
-    ).toBeTruthy()
-    expect(kbLink.className).toContain('active')
-    expect(homeLink.className).not.toContain('active')
+    expect(newOrbitBtn.textContent).toContain('New Orbit')
 
     // Navigate to Activity
     fireEvent.click(activityLink)
@@ -72,7 +37,6 @@ describe('Renderer: App and Navigation Shell', () => {
       screen.getByText(/keep track of work and activity across your workspace\./i)
     ).toBeTruthy()
     expect(activityLink.className).toContain('active')
-    expect(kbLink.className).not.toContain('active')
 
     // Navigate to Settings
     fireEvent.click(settingsLink)
@@ -81,21 +45,20 @@ describe('Renderer: App and Navigation Shell', () => {
     expect(settingsLink.className).toContain('active')
     expect(activityLink.className).not.toContain('active')
 
-    // Return to Home
-    fireEvent.click(homeLink)
-    expect(
-      screen.getByRole('heading', { level: 1, name: /welcome to your ai workspace/i })
-    ).toBeTruthy()
-    expect(homeLink.className).toContain('active')
-    expect(settingsLink.className).not.toContain('active')
+    // Clicking New Orbit opens the Create New Orbit modal
+    fireEvent.click(newOrbitBtn)
+    expect(screen.getByTestId('create-kb-modal')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 2, name: /create new orbit/i })).toBeTruthy()
+    expect(screen.getByTestId('btn-submit-create-kb').textContent).toContain('Create New Orbit')
+    expect((screen.getByTestId('checkbox-create-without-kb') as HTMLInputElement).checked).toBe(
+      false
+    )
   })
 
-  it('redirects unknown routes back to Home via fallback route', () => {
+  it('redirects unknown routes to the default workspace view', () => {
     window.location.hash = '#/unknown-route-that-does-not-exist'
     render(<App />)
 
-    expect(
-      screen.getByRole('heading', { level: 1, name: /welcome to your ai workspace/i })
-    ).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 1, name: /no active orbit workspaces/i })).toBeTruthy()
   })
 })

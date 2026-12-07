@@ -5,7 +5,6 @@ import { runMigrations, migrations } from '../migrations'
 import { type CredentialRef } from '../../security/credential-vault'
 import {
   ProviderConnectionRepository,
-  type ProviderId,
   type ProviderConnectionStatus,
   RepositoryError,
   ValidationError
@@ -48,7 +47,7 @@ describe('ProviderConnectionRepository (Phase 3 Step 3.2)', () => {
   })
 
   it('2. creates connections for all approved first-wave providers (openai, anthropic, google)', () => {
-    const providers: ProviderId[] = ['openai', 'anthropic', 'google']
+    const providers = ['openai', 'anthropic', 'google'] as const
 
     for (const p of providers) {
       const conn = repo.create({
@@ -96,7 +95,7 @@ describe('ProviderConnectionRepository (Phase 3 Step 3.2)', () => {
 
     expect(() =>
       repo.create({
-        providerId: 'unsupported_vendor' as unknown as ProviderId,
+        providerId: 'unsupported_vendor' as unknown as 'openai',
         label: 'Bad Provider',
         credentialRef: credRef
       })
@@ -109,6 +108,16 @@ describe('ProviderConnectionRepository (Phase 3 Step 3.2)', () => {
       credentialRef: credRef
     })
     expect(xaiConn.providerId).toBe('xai')
+
+    // Ollama is enabled as a credential-free local provider
+    const ollamaConn = repo.create({
+      providerId: 'ollama',
+      label: 'Local Ollama'
+    })
+    expect(ollamaConn.providerId).toBe('ollama')
+    expect(ollamaConn.authMode).toBe('none')
+    expect(ollamaConn.credentialRef).toBeNull()
+    expect(ollamaConn.endpointUrl).toBe('http://127.0.0.1:11434')
   })
 
   it('5. rejects creation with malformed credential references', () => {
@@ -307,5 +316,46 @@ describe('ProviderConnectionRepository (Phase 3 Step 3.2)', () => {
     expect(rawRow.api_key).toBeUndefined()
     expect(rawRow.password).toBeUndefined()
     expect(rawRow.credential_ref).toBe(credRef)
+  })
+
+  it('16. enforces credential-free Ollama validation and blocks credential-free cloud connections', () => {
+    // Cloud provider with null credentialRef must be rejected
+    expect(() =>
+      repo.create({
+        providerId: 'openai',
+        label: 'No Cred Cloud',
+        credentialRef: null as unknown as CredentialRef
+      })
+    ).toThrow(ValidationError)
+
+    // Ollama with non-loopback endpointUrl must be rejected
+    expect(() =>
+      repo.create({
+        providerId: 'ollama',
+        label: 'Remote LAN Ollama',
+        endpointUrl: 'http://192.168.1.50:11434'
+      })
+    ).toThrow(ValidationError)
+
+    // Ollama with fake credentialRef must be rejected
+    expect(() =>
+      repo.create({
+        providerId: 'ollama',
+        label: 'Fake Cred Ollama',
+        credentialRef: makeCredRef() as unknown as null
+      })
+    ).toThrow(ValidationError)
+
+    // Valid credential-free Ollama connection succeeds and blocks updateCredentialRef
+    const ollama = repo.create({
+      providerId: 'ollama',
+      label: 'Valid Local Ollama',
+      endpointUrl: 'http://localhost:11434'
+    })
+    expect(ollama.authMode).toBe('none')
+    expect(ollama.credentialRef).toBeNull()
+    expect(ollama.endpointUrl).toBe('http://localhost:11434')
+
+    expect(() => repo.updateCredentialRef(ollama.id, makeCredRef())).toThrow(ValidationError)
   })
 })

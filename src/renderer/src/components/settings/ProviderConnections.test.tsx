@@ -1115,4 +1115,74 @@ describe('Renderer: Provider Management Settings UI (Phase 3 Step 3.8)', () => {
     )
     expect((screen.getByTestId('api-key-input') as HTMLInputElement).value).toBe('')
   })
+
+  it('32. supports credential-free Ollama provider connections without an API key input', async () => {
+    const ollamaCatalog: ProviderCatalogDto = {
+      providers: [
+        ...mockCatalog.providers,
+        {
+          id: 'ollama',
+          displayName: 'Ollama (Local AI)',
+          description: 'Local Ollama runtime',
+          docUrl: 'https://docs.ollama.com/api',
+          isSupported: true,
+          defaultModelId: '',
+          authMode: 'none'
+        }
+      ],
+      models: mockCatalog.models
+    }
+
+    const ollamaConn: ProviderConnectionSummary = {
+      id: 'conn_ollama_1',
+      providerId: 'ollama',
+      label: 'Local Ollama Server',
+      status: 'active',
+      authMode: 'none',
+      endpointUrl: 'http://127.0.0.1:11434',
+      hasCredential: false,
+      createdAt: 1730000000000,
+      updatedAt: 1730000000000,
+      availableModels: ['llama3.2:latest']
+    }
+
+    mockProviderApi.getCatalog.mockResolvedValueOnce(ollamaCatalog)
+    mockProviderApi.listConnections.mockResolvedValueOnce([ollamaConn])
+
+    render(<ProviderConnectionsSection />)
+    await waitFor(() => {
+      expect(screen.getByText('Local Ollama Server')).toBeTruthy()
+    })
+
+    expect(screen.getByText('Local Runtime (No Key)')).toBeTruthy()
+    expect(screen.queryByLabelText(`Replace API key for ${ollamaConn.label}`)).toBeNull()
+
+    mockProviderApi.createConnection.mockResolvedValueOnce(ollamaConn)
+    const onSuccess = vi.fn()
+    render(
+      <AddProviderConnectionDialog
+        isOpen={true}
+        catalog={ollamaCatalog}
+        onClose={vi.fn()}
+        onSuccess={onSuccess}
+      />
+    )
+
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'ollama' } })
+    expect(screen.queryByTestId('api-key-input')).toBeNull()
+
+    fireEvent.change(screen.getByLabelText('Connection Label'), {
+      target: { value: 'My Local Ollama' }
+    })
+
+    await act(async () => {
+      fireEvent.submit(screen.getByTestId('add-connection-dialog').querySelector('form')!)
+    })
+
+    expect(mockProviderApi.createConnection).toHaveBeenCalledWith({
+      providerId: 'ollama',
+      label: 'My Local Ollama',
+      modelId: undefined
+    })
+  })
 })

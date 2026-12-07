@@ -60,6 +60,15 @@ function cloneModelDescriptor(model: ModelDescriptor): ModelDescriptor {
     ...(model.supportedParameters ? { supportedParameters: [...model.supportedParameters] } : {}),
     ...(model.pricing ? { pricing: { ...model.pricing } } : {}),
     ...(model.metadataSource ? { metadataSource: model.metadataSource } : {}),
+    ...(typeof model.sizeBytes === 'number' ? { sizeBytes: model.sizeBytes } : {}),
+    ...(model.digest ? { digest: model.digest } : {}),
+    ...(model.modifiedAt ? { modifiedAt: model.modifiedAt } : {}),
+    ...(model.family ? { family: model.family } : {}),
+    ...(model.families ? { families: [...model.families] } : {}),
+    ...(model.parameterSize ? { parameterSize: model.parameterSize } : {}),
+    ...(model.quantizationLevel ? { quantizationLevel: model.quantizationLevel } : {}),
+    ...(model.format ? { format: model.format } : {}),
+    ...(model.capabilitiesList ? { capabilitiesList: [...model.capabilitiesList] } : {}),
     providerCapabilities: model.providerCapabilities
       ? { ...model.providerCapabilities }
       : undefined,
@@ -81,7 +90,8 @@ function cloneProviderDescriptor(provider: ProviderDescriptor): ProviderDescript
     description: provider.description,
     docUrl: provider.docUrl,
     isSupported: provider.isSupported,
-    defaultModelId: provider.defaultModelId
+    defaultModelId: provider.defaultModelId,
+    authMode: provider.authMode ?? (provider.id === 'ollama' ? 'none' : 'api_key')
   })
 }
 
@@ -271,7 +281,10 @@ export class ProviderRegistry {
           streaming: Boolean(raw.providerCapabilities.streaming),
           tools: Boolean(raw.providerCapabilities.tools),
           imageInput: Boolean(raw.providerCapabilities.imageInput),
-          structuredOutput: Boolean(raw.providerCapabilities.structuredOutput)
+          structuredOutput: Boolean(raw.providerCapabilities.structuredOutput),
+          ...(typeof raw.providerCapabilities.reasoning === 'boolean'
+            ? { reasoning: raw.providerCapabilities.reasoning }
+            : {})
         }
       } else {
         providerCapabilities = { ...CONSERVATIVE_PROVIDER_CAPABILITIES }
@@ -321,6 +334,27 @@ export class ProviderRegistry {
             : {}),
           ...(raw.pricing ? { pricing: raw.pricing } : {}),
           ...(raw.metadataSource ? { metadataSource: raw.metadataSource } : {}),
+          ...(typeof raw.sizeBytes === 'number' && Number.isFinite(raw.sizeBytes)
+            ? { sizeBytes: raw.sizeBytes }
+            : {}),
+          ...(typeof raw.digest === 'string' && raw.digest ? { digest: raw.digest } : {}),
+          ...(typeof raw.modifiedAt === 'string' && raw.modifiedAt
+            ? { modifiedAt: raw.modifiedAt }
+            : {}),
+          ...(typeof raw.family === 'string' && raw.family ? { family: raw.family } : {}),
+          ...(Array.isArray(raw.families)
+            ? { families: raw.families.filter((f) => typeof f === 'string') }
+            : {}),
+          ...(typeof raw.parameterSize === 'string' && raw.parameterSize
+            ? { parameterSize: raw.parameterSize }
+            : {}),
+          ...(typeof raw.quantizationLevel === 'string' && raw.quantizationLevel
+            ? { quantizationLevel: raw.quantizationLevel }
+            : {}),
+          ...(typeof raw.format === 'string' && raw.format ? { format: raw.format } : {}),
+          ...(Array.isArray(raw.capabilitiesList)
+            ? { capabilitiesList: raw.capabilitiesList.filter((c) => typeof c === 'string') }
+            : {}),
           providerCapabilities,
           applicationCapabilities,
           capabilities,

@@ -1,6 +1,6 @@
 import { ReactElement, useEffect, useRef, useState } from 'react'
 import { useNavigate, useOutletContext } from 'react-router-dom'
-import { FilePlus2, Plus } from 'lucide-react'
+import { Bot, FilePlus2, Plus } from 'lucide-react'
 import type { WorkspaceOutletContext } from '../../components/kb/KnowledgeBaseWorkspaceLayout'
 import type { BotDto } from '../../../../shared/bots'
 import { useBots } from '../../hooks/useBots'
@@ -18,6 +18,7 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
   const knowledgeBase = outletCtx.knowledgeBase
   const isWorkspaceActivated = outletCtx.isWorkspaceActivated ?? true
   const workspaceActivationError = outletCtx.workspaceActivationError ?? null
+  const withoutKnowledgeBase = outletCtx.withoutKnowledgeBase ?? false
 
   const {
     bots,
@@ -33,9 +34,11 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
   const { overview, refresh: refreshOverview } = useKnowledgeBaseOverview(knowledgeBase.id)
 
   const {
+    documents,
     importing,
     importError,
     importResult,
+    refresh: refreshDocuments,
     selectAndImport,
     clearErrors: clearDocErrors,
     clearImportResult
@@ -106,6 +109,7 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
     const result = await selectAndImport(allowDuplicate)
     if (result && result.status === 'completed') {
       void refreshOverview()
+      void refreshDocuments()
     }
   }
 
@@ -120,6 +124,7 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
         key={knowledgeBase.id}
         knowledgeBase={knowledgeBase}
         bots={bots}
+        documents={documents}
         isLoading={isCanvasLoading}
         error={combinedError}
         selectedBotId={selectedBotId}
@@ -133,13 +138,32 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
         onCloseQuickChat={() => setQuickChatBotId(null)}
         onCreateBot={() => setIsCreateOpen(true)}
         onRetry={() => void refreshBots()}
+        withoutKnowledgeBase={withoutKnowledgeBase}
       />
 
       {/* Top-Left Floating Workspace Header */}
       <div className="kb-canvas-float-head" data-testid="canvas-float-header">
+        <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            onClick={() => {
+              if (bots.length > 0) {
+                navigate(`/knowledge-bases/${knowledgeBase.id}/bots/${bots[0].id}/conversations`)
+              } else {
+                navigate(`/knowledge-bases/${knowledgeBase.id}/bots`)
+              }
+            }}
+            data-testid="canvas-bots-btn"
+          >
+            <Bot size={14} className="inline-icon" aria-hidden="true" />
+            <span>Bots</span>
+          </button>
+        </div>
+
         <div>
           <div className="kb-canvas-eyebrow">
-            <span>Knowledge Base Canvas</span>
+            <span>{withoutKnowledgeBase ? 'Orbit Canvas' : 'Knowledge Base Canvas'}</span>
             <span className="kb-canvas-status-pill" data-testid="canvas-bot-count-status">
               {bots.length} {bots.length === 1 ? 'active Bot' : 'active Bots'}
             </span>
@@ -157,23 +181,27 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
             <strong data-testid="canvas-metric-bots">{bots.length}</strong>
             <span>Connected Bots</span>
           </div>
-          <div className="kb-canvas-metric">
-            <strong data-testid="canvas-metric-docs">{documentCount}</strong>
-            <span>Knowledge files</span>
-          </div>
+          {!withoutKnowledgeBase && (
+            <div className="kb-canvas-metric">
+              <strong data-testid="canvas-metric-docs">{documentCount}</strong>
+              <span>Knowledge files</span>
+            </div>
+          )}
         </div>
 
         <div className="kb-canvas-head-actions">
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => void handleImportKnowledge(false)}
-            disabled={importing}
-            data-testid="canvas-add-knowledge-btn"
-          >
-            <FilePlus2 size={14} className="inline-icon" aria-hidden="true" />
-            <span>{importing ? 'Adding...' : 'Add knowledge'}</span>
-          </button>
+          {!withoutKnowledgeBase && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => void handleImportKnowledge(false)}
+              disabled={importing}
+              data-testid="canvas-add-knowledge-btn"
+            >
+              <FilePlus2 size={14} className="inline-icon" aria-hidden="true" />
+              <span>{importing ? 'Adding...' : 'Add knowledge'}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -220,6 +248,7 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
         onClose={() => setIsCreateOpen(false)}
         createBotFn={createBot}
         knowledgeBaseName={knowledgeBase.name}
+        withoutKnowledgeBase={withoutKnowledgeBase}
         onSuccess={() => {
           void refreshBots()
           void refreshOverview()

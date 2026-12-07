@@ -671,13 +671,13 @@ export class ConversationTurnService {
         return
       }
 
-      // Step 4: Execute provider generation
+      // Step 4: Execute provider generation (race each step with AbortSignal so hung streams abort immediately)
       const execStream = this.executionService.streamPreparedTurn(preparedTurn, {
         abortSignal: internalController.signal,
         temperature: options?.temperature
       })
 
-      for await (const event of execStream) {
+      for await (const event of this.iterateWithAbort(execStream, internalController.signal)) {
         if (event.type === 'text_delta') {
           accumulatedText += event.textDelta
           yield event
@@ -686,9 +686,7 @@ export class ConversationTurnService {
             internalController.signal.aborted || event.error.code === 'OPERATION_ABORTED'
           const turnError = new ConversationTurnError(
             event.error.message,
-            isAbort
-              ? 'OPERATION_ABORTED'
-              : ((event.error.code as ConversationTurnErrorCode) ?? 'EXECUTION_ERROR'),
+            isAbort ? 'OPERATION_ABORTED' : (event.error.code as ConversationTurnErrorCode) ?? 'EXECUTION_ERROR',
             event.error.retryable
           )
           let partialMsg: MessageDto | undefined
@@ -910,7 +908,7 @@ export class ConversationTurnService {
         temperature: options?.temperature
       })
 
-      for await (const event of execStream) {
+      for await (const event of this.iterateWithAbort(execStream, internalController.signal)) {
         if (event.type === 'text_delta') {
           accumulatedText += event.textDelta
           yield event
@@ -919,9 +917,7 @@ export class ConversationTurnService {
             internalController.signal.aborted || event.error.code === 'OPERATION_ABORTED'
           const turnError = new ConversationTurnError(
             event.error.message,
-            isAbort
-              ? 'OPERATION_ABORTED'
-              : ((event.error.code as ConversationTurnErrorCode) ?? 'EXECUTION_ERROR'),
+            isAbort ? 'OPERATION_ABORTED' : (event.error.code as ConversationTurnErrorCode) ?? 'EXECUTION_ERROR',
             event.error.retryable
           )
           let partialMsg: MessageDto | undefined
@@ -1055,6 +1051,58 @@ export class ConversationTurnService {
   // ==========================================================================
   // Private Response Policy Helpers
   // ==========================================================================
+
+  private async *iterateWithAbort<T>(
+    iterable: AsyncIterable<T>,
+    signal: AbortSignal
+  ): AsyncGenerator<T> {
+    const iterator = iterable[Symbol.asyncIterator]()
+    let abortedWhileWaiting = false
+    let onAbort: (() => void) | undefined
+
+    const abortPromise = new Promise<{ done: true; value: undefined }>((resolve) => {
+      if (signal.aborted) {
+        abortedWhileWaiting = true
+        resolve({ done: true, value: undefined })
+        return
+      }
+      onAbort = () => {
+        abortedWhileWaiting = true
+        resolve({ done: true, value: undefined })
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    })
+
+    try {
+      while (true) {
+        const nextPromise = iterator.next()
+        // Prevent unhandled rejection if iterator rejects after we raced away on abort
+        nextPromise.catch(() => {})
+
+        if (signal.aborted) {
+          // Allow synchronous/microtask abort checks inside the stream to execute without hanging
+          await Promise.race([nextPromise, Promise.resolve()])
+          throw new ConversationTurnError('Operation was aborted by client.', 'OPERATION_ABORTED')
+        }
+
+        const step = await Promise.race([nextPromise, abortPromise])
+        if (abortedWhileWaiting || signal.aborted) {
+          throw new ConversationTurnError('Operation was aborted by client.', 'OPERATION_ABORTED')
+        }
+        if (step.done) {
+          return
+        }
+        yield step.value
+      }
+    } finally {
+      if (onAbort) {
+        signal.removeEventListener('abort', onAbort)
+      }
+      if (typeof iterator.return === 'function') {
+        void iterator.return().catch(() => {})
+      }
+    }
+  }
 
   private getPreFlightRefusalText(preparedTurn: PreparedConversationTurn): string | null {
     const responsePolicy = preparedTurn.responsePolicy ?? DEFAULT_BOT_RESPONSE_POLICY

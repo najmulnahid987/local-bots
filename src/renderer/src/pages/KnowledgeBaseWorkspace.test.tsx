@@ -417,56 +417,112 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
       expect(screen.getByTestId('btn-return-kbs')).toBeTruthy()
     })
 
-    it('redirects archived Knowledge Base to dashboard with explanatory warning notice', async () => {
+    it('redirects archived Knowledge Base away from workspace to recent active Canvas', async () => {
       window.location.hash = `#/knowledge-bases/${archivedKb.id}/overview`
       render(<App />)
-
-      await waitFor(() => {
-        expect(screen.getByTestId('knowledge-bases-page')).toBeTruthy()
-        expect(
-          screen.getByText(
-            `Knowledge Base "${archivedKb.name}" is archived and must be restored before opening.`
-          )
-        ).toBeTruthy()
-      })
-
-      expect(window.location.hash).toBe('#/knowledge-bases')
-    })
-  })
-
-  // ---------------------------------------------------------------------------
-  // 5. Dashboard "Open Workspace" Card Action
-  // ---------------------------------------------------------------------------
-  describe('5. Dashboard Open Action', () => {
-    it('opens workspace when clicking Open Workspace button on dashboard card', async () => {
-      window.location.hash = '#/knowledge-bases'
-      render(<App />)
-
-      await waitFor(() => {
-        expect(screen.getByTestId(`btn-open-workspace-${activeKb1.id}`)).toBeTruthy()
-      })
-
-      fireEvent.click(screen.getByTestId(`btn-open-workspace-${activeKb1.id}`))
 
       await waitFor(() => {
         expect(screen.getByTestId('workspace-canvas-tab')).toBeTruthy()
       })
 
-      expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/canvas`)
-      expect(localStorage.getItem(ACTIVE_KB_STORAGE_KEY)).toBe(activeKb1.id)
+      expect(window.location.hash).not.toBe(`#/knowledge-bases/${archivedKb.id}/overview`)
     })
+  })
 
-    it('does not render Open Workspace button on archived cards', async () => {
-      window.location.hash = '#/knowledge-bases'
+  // ---------------------------------------------------------------------------
+  // 5. Default Recent Canvas Routing & Sidebar Archive Section
+  // ---------------------------------------------------------------------------
+  describe('5. Default Recent Canvas & Sidebar Archive', () => {
+    it('opens the most recent active Knowledge Base Canvas by default', async () => {
+      window.location.hash = '#/'
       render(<App />)
 
       await waitFor(() => {
-        expect(screen.getByTestId(`kb-card-${archivedKb.id}`)).toBeTruthy()
+        expect(screen.getByTestId('workspace-canvas-tab')).toBeTruthy()
       })
 
-      expect(screen.queryByTestId(`btn-open-workspace-${archivedKb.id}`)).toBeNull()
-      // Restore button must be present instead
-      expect(screen.getByTestId(`btn-unarchive-kb-${archivedKb.id}`)).toBeTruthy()
+      expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb2.id}/canvas`)
+      expect(localStorage.getItem(ACTIVE_KB_STORAGE_KEY)).toBe(activeKb2.id)
+    })
+
+    it('lists archived Knowledge Bases in the sidebar Archive section above Recents with restore button', async () => {
+      window.location.hash = '#/'
+      render(<App />)
+
+      await waitFor(() => {
+        expect(screen.getByTestId('sidebar-archive-section')).toBeTruthy()
+      })
+
+      expect(screen.getByTestId(`sidebar-archive-kb-${archivedKb.id}`)).toBeTruthy()
+      expect(screen.getByTestId(`sidebar-archive-restore-${archivedKb.id}`)).toBeTruthy()
+    })
+
+    it('navigates to project overview page after creating a new orbit by default', async () => {
+      window.location.hash = '#/'
+      render(<App />)
+
+      await waitFor(() => {
+        expect(screen.getByTestId('sidebar-new-orbit-btn')).toBeTruthy()
+      })
+
+      fireEvent.click(screen.getByTestId('sidebar-new-orbit-btn'))
+      expect(screen.getByRole('heading', { level: 2, name: /create new orbit/i })).toBeTruthy()
+
+      const checkbox = screen.getByTestId('checkbox-create-without-kb') as HTMLInputElement
+      expect(checkbox.checked).toBe(false)
+
+      fireEvent.change(screen.getByTestId('input-create-kb-name'), {
+        target: { value: 'Orbit Overview Project' }
+      })
+      fireEvent.click(screen.getByTestId('btn-submit-create-kb'))
+
+      await waitFor(() => {
+        expect(window.location.hash).toMatch(
+          /^#\/knowledge-bases\/[0-9a-f-]+\/overview$/
+        )
+      })
+    })
+
+    it('navigates directly to canvas when Create without knowledge base is checked', async () => {
+      window.location.hash = '#/'
+      render(<App />)
+
+      await waitFor(() => {
+        expect(screen.getByTestId('sidebar-new-orbit-btn')).toBeTruthy()
+      })
+
+      fireEvent.click(screen.getByTestId('sidebar-new-orbit-btn'))
+
+      const checkbox = screen.getByTestId('checkbox-create-without-kb') as HTMLInputElement
+      fireEvent.click(checkbox)
+      expect(checkbox.checked).toBe(true)
+
+      fireEvent.change(screen.getByTestId('input-create-kb-name'), {
+        target: { value: 'Orbit Canvas Project' }
+      })
+      fireEvent.click(screen.getByTestId('btn-submit-create-kb'))
+
+      await waitFor(() => {
+        expect(screen.getByTestId('canvas-kb-title').textContent).toBe('Orbit Canvas Project')
+      })
+      expect(window.location.hash).toMatch(/^#\/knowledge-bases\/[0-9a-f-]+\/canvas$/)
+
+      // Everything related to Knowledge Base is hidden on Canvas and in Create Bot modal
+      expect(screen.queryByTestId('canvas-add-knowledge-btn')).toBeNull()
+      expect(screen.queryByTestId('canvas-metric-docs')).toBeNull()
+
+      await waitFor(() => {
+        expect((screen.getByTestId('canvas-create-bot-btn') as HTMLButtonElement).disabled).toBe(
+          false
+        )
+      })
+      fireEvent.click(screen.getByTestId('canvas-create-bot-btn'))
+      await waitFor(() => {
+        expect(screen.getByTestId('create-bot-modal')).toBeTruthy()
+      })
+      expect(screen.queryByTestId('bot-response-policy-section')).toBeNull()
+      expect(screen.queryByTestId('tool-checkbox-search_knowledge_base')).toBeNull()
+      expect(screen.queryByTestId('tool-checkbox-read_knowledge_base_document')).toBeNull()
     })
   })
 
@@ -515,7 +571,7 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
   // ---------------------------------------------------------------------------
   describe('7. Sidebar Recents & Workspace Switching', () => {
     it('shows non-archived knowledge bases in Recents list without active highlight when no workspace is active', async () => {
-      window.location.hash = '#/home'
+      window.location.hash = '#/activity'
       render(<App />)
 
       await waitFor(() => {
@@ -559,6 +615,38 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
       expect(localStorage.getItem(ACTIVE_KB_STORAGE_KEY)).toBe(activeKb2.id)
       expect(screen.getByTestId('canvas-kb-title').textContent).toBe(activeKb2.name)
     })
+
+    it('switches between Canvas and Bots pages using the Bots and Canvas buttons', async () => {
+      window.location.hash = `#/knowledge-bases/${activeKb1.id}/canvas`
+      render(<App />)
+
+      await waitFor(() => {
+        expect(screen.getByTestId('canvas-bots-btn')).toBeTruthy()
+      })
+
+      // Click Bots button on Canvas -> redirects to overview when 0 bots exist
+      fireEvent.click(screen.getByTestId('canvas-bots-btn'))
+
+      await waitFor(() => {
+        expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/overview`)
+      })
+    })
+
+    it('switches from Bot Conversations rail back to Canvas using the Canvas button', async () => {
+      window.location.hash = `#/knowledge-bases/${activeKb1.id}/bots/11111111-1111-4111-8111-111111111111/conversations`
+      render(<App />)
+
+      await waitFor(() => {
+        expect(screen.getByTestId('chat-bots-panel-canvas-btn')).toBeTruthy()
+      })
+
+      fireEvent.click(screen.getByTestId('chat-bots-panel-canvas-btn'))
+
+      await waitFor(() => {
+        expect(screen.getByTestId('workspace-canvas-tab')).toBeTruthy()
+      })
+      expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/canvas`)
+    })
   })
 
   // ---------------------------------------------------------------------------
@@ -567,7 +655,7 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
   describe('8. Active Workspace Persistence', () => {
     it('persists selected workspace across re-renders and highlights it in Recents', async () => {
       localStorage.setItem(ACTIVE_KB_STORAGE_KEY, activeKb2.id)
-      window.location.hash = '#/home'
+      window.location.hash = '#/activity'
       render(<App />)
 
       await waitFor(() => {
@@ -579,7 +667,7 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
 
     it('ignores archived workspace stored in localStorage and does not highlight archived KB', async () => {
       localStorage.setItem(ACTIVE_KB_STORAGE_KEY, archivedKb.id)
-      window.location.hash = '#/home'
+      window.location.hash = '#/activity'
       render(<App />)
 
       await waitFor(() => {

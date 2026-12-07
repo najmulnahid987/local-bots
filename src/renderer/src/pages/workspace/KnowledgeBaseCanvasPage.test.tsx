@@ -428,4 +428,63 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
       expect(selectImportMock).toHaveBeenCalledTimes(1)
     })
   })
+
+  it('renders Knowledge Base files with extension badges and titles instead of KB hub and allows dragging them', async () => {
+    listDocsMock.mockResolvedValue([
+      {
+        id: 'doc-1',
+        knowledgeBaseId: kbAlpha.id,
+        originalFileName: 'Q4 Financials.xlsx',
+        fileType: 'xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        fileSizeBytes: 2048,
+        fileSize: 2048,
+        status: 'completed',
+        indexingStatus: 'completed',
+        createdAt: 1700000000000
+      },
+      {
+        id: 'doc-2',
+        knowledgeBaseId: kbAlpha.id,
+        originalFileName: 'Architecture.pdf',
+        fileType: 'pdf',
+        mimeType: 'application/pdf',
+        fileSizeBytes: 4096,
+        fileSize: 4096,
+        status: 'completed',
+        indexingStatus: 'completed',
+        createdAt: 1700000001000
+      }
+    ])
+
+    renderCanvas(kbAlpha)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('canvas-files-layer')).toBeTruthy()
+    })
+
+    // Old center KB hub title / connected Bots text must not render when files exist
+    expect(screen.queryByTestId('canvas-kb-hub')).toBeNull()
+
+    const fileNode1 = screen.getByTestId('canvas-file-node-doc-1')
+    const fileNode2 = screen.getByTestId('canvas-file-node-doc-2')
+    expect(fileNode1.textContent).toContain('XLSX')
+    expect(fileNode1.textContent).toContain('Q4 Financials')
+    expect(fileNode2.textContent).toContain('PDF')
+    expect(fileNode2.textContent).toContain('Architecture')
+
+    const initialTransform = fileNode1.getAttribute('transform')
+    const svg = fileNode1.closest('svg') as SVGSVGElement
+
+    // Drag file node 1 to a new canvas position
+    fireEvent.pointerDown(fileNode1, { clientX: 100, clientY: 100, pointerId: 1 })
+    fireEvent.pointerMove(svg, { clientX: 220, clientY: 170, pointerId: 1 })
+    fireEvent.pointerUp(svg, { clientX: 220, clientY: 170, pointerId: 1 })
+
+    expect(fileNode1.getAttribute('transform')).not.toBe(initialTransform)
+    const saved = JSON.parse(
+      localStorage.getItem(`orbit_canvas_positions_${kbAlpha.id}`) ?? '{}'
+    ) as Record<string, { x: number; y: number }>
+    expect(saved['doc:doc-1']).toBeTruthy()
+  })
 })

@@ -14,6 +14,7 @@ import singleConversationPerBotSql from './012_single_conversation_per_bot.sql?r
 import botResponsePoliciesSql from './013_bot_response_policies.sql?raw'
 import addGroqProviderSql from './014_add_groq_provider.sql?raw'
 import addPerplexityProviderSql from './015_add_perplexity_provider.sql?raw'
+import addOllamaLocalProviderSql from './016_add_ollama_local_provider.sql?raw'
 
 export * from './types'
 export * from './runner'
@@ -116,6 +117,12 @@ export const migrations: readonly Migration[] = [
     version: 15,
     name: 'add_perplexity_provider',
     sql: addPerplexityProviderSql,
+    disableForeignKeysForTableRebuild: true
+  },
+  {
+    version: 16,
+    name: 'add_ollama_local_provider',
+    sql: addOllamaLocalProviderSql,
     disableForeignKeysForTableRebuild: true
   }
 ]

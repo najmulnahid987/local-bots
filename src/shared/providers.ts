@@ -11,7 +11,8 @@ export const SUPPORTED_PROVIDERS = [
   'groq',
   'xai',
   'openrouter',
-  'perplexity'
+  'perplexity',
+  'ollama'
 ] as const
 export type ProviderId = (typeof SUPPORTED_PROVIDERS)[number]
 
@@ -22,9 +23,13 @@ export const ENABLED_PROVIDERS = [
   'groq',
   'xai',
   'openrouter',
-  'perplexity'
+  'perplexity',
+  'ollama'
 ] as const
 export type EnabledProviderId = (typeof ENABLED_PROVIDERS)[number]
+
+export const PROVIDER_AUTH_MODES = ['api_key', 'none'] as const
+export type ProviderAuthMode = (typeof PROVIDER_AUTH_MODES)[number]
 
 /** @deprecated Prefer ENABLED_PROVIDERS for active runtime providers. */
 export const FIRST_WAVE_PROVIDERS = ENABLED_PROVIDERS
@@ -130,7 +135,16 @@ export interface ModelDescriptorDto {
   readonly outputModalities?: readonly string[]
   readonly supportedParameters?: readonly string[]
   readonly pricing?: ModelPricingDto
-  readonly metadataSource?: 'catalog' | 'user_models' | 'public_catalog'
+  readonly metadataSource?: 'catalog' | 'user_models' | 'public_catalog' | 'local_server'
+  readonly sizeBytes?: number
+  readonly digest?: string
+  readonly modifiedAt?: string
+  readonly family?: string
+  readonly families?: readonly string[]
+  readonly parameterSize?: string
+  readonly quantizationLevel?: string
+  readonly format?: string
+  readonly capabilitiesList?: readonly string[]
   readonly providerCapabilities?: ProviderNativeCapabilities
   readonly applicationCapabilities?: ApplicationCapabilities
   readonly capabilities: ModelCapabilityDto
@@ -147,6 +161,7 @@ export interface ProviderDescriptorDto {
   readonly docUrl: string
   readonly isSupported: boolean
   readonly defaultModelId: string
+  readonly authMode?: ProviderAuthMode
 }
 
 /**
@@ -166,6 +181,8 @@ export interface ProviderConnectionSummary {
   readonly providerId: ProviderId
   readonly label: string
   readonly status: ProviderConnectionStatus
+  readonly authMode?: ProviderAuthMode
+  readonly endpointUrl?: string
   readonly hasCredential: boolean
   readonly createdAt: number
   readonly updatedAt: number
@@ -181,6 +198,18 @@ export interface ProviderErrorDto {
   readonly retryable: boolean
 }
 
+export type ConnectionTestState =
+  | 'reachable_with_models'
+  | 'reachable_no_models'
+  | 'model_verified'
+  | 'model_unavailable'
+  | 'unavailable'
+  | 'refused'
+  | 'timeout'
+  | 'invalid_response'
+  | 'unexpected_status'
+  | 'incompatible'
+
 /**
  * Result of testing a draft or saved connection.
  */
@@ -189,6 +218,8 @@ export interface ConnectionTestResult {
   readonly success: boolean
   readonly latencyMs: number
   readonly testedModelId: string
+  readonly serverVersion?: string
+  readonly connectionState?: ConnectionTestState
   readonly error?: ProviderErrorDto
   readonly availableModels?: readonly string[]
 }
@@ -270,18 +301,41 @@ export interface GenerateTextOptionsDto {
 // IPC Input Payloads
 // ==========================================
 
-export interface TestDraftConnectionInput {
-  readonly providerId: ProviderId
+export type CloudProviderId = Exclude<ProviderId, 'ollama'>
+
+export interface CloudTestDraftConnectionInput {
+  readonly providerId: CloudProviderId
   readonly apiKey: string
   readonly modelId?: string
 }
 
-export interface CreateProviderConnectionInput {
-  readonly providerId: ProviderId
+export interface OllamaTestDraftConnectionInput {
+  readonly providerId: 'ollama'
+  readonly apiKey?: undefined
+  readonly endpointUrl?: string
+  readonly modelId?: string
+}
+
+export type TestDraftConnectionInput =
+  CloudTestDraftConnectionInput | OllamaTestDraftConnectionInput
+
+export interface CloudCreateProviderConnectionInput {
+  readonly providerId: CloudProviderId
   readonly label: string
   readonly apiKey: string
   readonly modelId?: string
 }
+
+export interface OllamaCreateProviderConnectionInput {
+  readonly providerId: 'ollama'
+  readonly label: string
+  readonly apiKey?: undefined
+  readonly endpointUrl?: string
+  readonly modelId?: string
+}
+
+export type CreateProviderConnectionInput =
+  CloudCreateProviderConnectionInput | OllamaCreateProviderConnectionInput
 
 export interface TestProviderConnectionInput {
   readonly connectionId: string

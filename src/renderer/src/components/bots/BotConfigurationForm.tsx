@@ -53,12 +53,18 @@ export interface BotConfigurationFormProps {
   readonly connections?: readonly ProviderConnectionSummary[]
   readonly catalog?: ProviderCatalogDto | null
   readonly knowledgeBaseName?: string
+  readonly withoutKnowledgeBase?: boolean
 }
 
 const DEFAULT_TOOLS: readonly ToolPermission[] = [
   'search_knowledge_base',
   'read_knowledge_base_document'
 ]
+
+const KB_ONLY_TOOLS = new Set<ToolPermission>([
+  'search_knowledge_base',
+  'read_knowledge_base_document'
+])
 
 export function BotConfigurationForm({
   initialValues,
@@ -69,12 +75,15 @@ export function BotConfigurationForm({
   error = null,
   connections: propConnections,
   catalog: propCatalog,
-  knowledgeBaseName
+  knowledgeBaseName,
+  withoutKnowledgeBase = false
 }: BotConfigurationFormProps): ReactElement {
   const initialName = initialValues?.name ?? ''
   const initialDescription = initialValues?.description ?? ''
   const initialSystemPrompt = initialValues?.systemPrompt ?? ''
-  const initialResponsePolicy = initialValues?.responsePolicy ?? DEFAULT_BOT_RESPONSE_POLICY
+  const initialResponsePolicy = withoutKnowledgeBase
+    ? 'general_ai_chat'
+    : (initialValues?.responsePolicy ?? DEFAULT_BOT_RESPONSE_POLICY)
   const initialProviderConnectionId = initialValues?.providerConnectionId ?? null
   const initialModelId = initialValues?.modelId
   const initialEnabledTools = initialValues?.enabledTools
@@ -187,8 +196,18 @@ export function BotConfigurationForm({
     () => selectableModels.find((m) => m.id === modelId),
     [selectableModels, modelId]
   )
-  const [enabledTools, setEnabledTools] = useState<ToolPermission[]>(
-    initialEnabledTools ?? [...DEFAULT_TOOLS]
+  const [enabledTools, setEnabledTools] = useState<ToolPermission[]>(() => {
+    if (withoutKnowledgeBase) {
+      return (initialEnabledTools ?? []).filter((id) => !KB_ONLY_TOOLS.has(id))
+    }
+    return initialEnabledTools ?? [...DEFAULT_TOOLS]
+  })
+  const visibleTools = useMemo(
+    () =>
+      withoutKnowledgeBase
+        ? BOT_TOOLS_METADATA.filter((tool) => !KB_ONLY_TOOLS.has(tool.id))
+        : BOT_TOOLS_METADATA,
+    [withoutKnowledgeBase]
   )
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
 
@@ -383,10 +402,12 @@ export function BotConfigurationForm({
       name: name.trim(),
       description: description.trim(),
       systemPrompt: systemPrompt.trim(),
-      responsePolicy,
+      responsePolicy: withoutKnowledgeBase ? 'general_ai_chat' : responsePolicy,
       providerConnectionId,
       modelId,
-      enabledTools
+      enabledTools: withoutKnowledgeBase
+        ? enabledTools.filter((id) => !KB_ONLY_TOOLS.has(id))
+        : enabledTools
     })
   }
 
@@ -455,7 +476,11 @@ export function BotConfigurationForm({
           data-testid="bot-description-input"
           type="text"
           className="form-input"
-          placeholder="e.g. Analyzes quarterly PDF briefs and summarizes key findings"
+          placeholder={
+            withoutKnowledgeBase
+              ? 'e.g. Summarizes topics and drafts structured answers'
+              : 'e.g. Analyzes quarterly PDF briefs and summarizes key findings'
+          }
           value={description}
           maxLength={2000}
           disabled={isSubmitting}
@@ -646,68 +671,70 @@ export function BotConfigurationForm({
         </div>
       </div>
 
-      {/* Chat Response Style Section */}
-      <div className="form-group bot-policy-section" data-testid="bot-response-policy-section">
-        <div className="bot-section-header">
-          <div className="bot-section-title">
-            <BookOpen size={14} className="text-muted" aria-hidden="true" />
-            <label className="form-label" style={{ marginBottom: 0 }}>
-              Chat Response Style
-            </label>
-          </div>
-          <span className="policy-kb-pill" data-testid="parent-kb-indicator">
-            <Database size={11} aria-hidden="true" />
-            <span>{knowledgeBaseName ? knowledgeBaseName : 'Active KB'}</span>
-          </span>
-        </div>
-
-        <span className="form-helper">
-          Controls how Chat uses your Knowledge Base (always searched automatically).
-        </span>
-
-        <div className="bot-policy-list" role="radiogroup" aria-label="Response Policy">
-          {BOT_RESPONSE_POLICIES.map((policyId) => {
-            const meta = BOT_RESPONSE_POLICY_METADATA[policyId]
-            const isSelected = responsePolicy === policyId
-            const conciseDescriptions: Record<BotResponsePolicy, string> = {
-              strict_kb_only: 'Only answers from Knowledge Base documents with citations.',
-              balanced_kb_first: 'Uses Knowledge Base first; fills gaps with general AI.',
-              general_ai_chat: 'Answers freely as a general assistant, citing KB when helpful.'
-            }
-            return (
-              <label
-                key={policyId}
-                className={`bot-policy-card ${isSelected ? 'selected' : ''}`}
-                data-testid={`policy-option-${policyId}`}
-              >
-                <input
-                  type="radio"
-                  name="bot-response-policy"
-                  value={policyId}
-                  checked={isSelected}
-                  disabled={isSubmitting}
-                  onChange={() => setResponsePolicy(policyId)}
-                  style={{ marginTop: '2px' }}
-                />
-                <div className="bot-option-body">
-                  <div className="policy-card-header">
-                    <span className="tool-card-title">{meta.shortLabel}</span>
-                    {meta.recommended && (
-                      <span
-                        className="policy-recommended-badge"
-                        data-testid="policy-recommended-badge"
-                      >
-                        Recommended
-                      </span>
-                    )}
-                  </div>
-                  <div className="tool-card-desc">{conciseDescriptions[policyId]}</div>
-                </div>
+      {/* Chat Response Style Section (hidden when Orbit has no Knowledge Base) */}
+      {!withoutKnowledgeBase && (
+        <div className="form-group bot-policy-section" data-testid="bot-response-policy-section">
+          <div className="bot-section-header">
+            <div className="bot-section-title">
+              <BookOpen size={14} className="text-muted" aria-hidden="true" />
+              <label className="form-label" style={{ marginBottom: 0 }}>
+                Chat Response Style
               </label>
-            )
-          })}
+            </div>
+            <span className="policy-kb-pill" data-testid="parent-kb-indicator">
+              <Database size={11} aria-hidden="true" />
+              <span>{knowledgeBaseName ? knowledgeBaseName : 'Active KB'}</span>
+            </span>
+          </div>
+
+          <span className="form-helper">
+            Controls how Chat uses your Knowledge Base (always searched automatically).
+          </span>
+
+          <div className="bot-policy-list" role="radiogroup" aria-label="Response Policy">
+            {BOT_RESPONSE_POLICIES.map((policyId) => {
+              const meta = BOT_RESPONSE_POLICY_METADATA[policyId]
+              const isSelected = responsePolicy === policyId
+              const conciseDescriptions: Record<BotResponsePolicy, string> = {
+                strict_kb_only: 'Only answers from Knowledge Base documents with citations.',
+                balanced_kb_first: 'Uses Knowledge Base first; fills gaps with general AI.',
+                general_ai_chat: 'Answers freely as a general assistant, citing KB when helpful.'
+              }
+              return (
+                <label
+                  key={policyId}
+                  className={`bot-policy-card ${isSelected ? 'selected' : ''}`}
+                  data-testid={`policy-option-${policyId}`}
+                >
+                  <input
+                    type="radio"
+                    name="bot-response-policy"
+                    value={policyId}
+                    checked={isSelected}
+                    disabled={isSubmitting}
+                    onChange={() => setResponsePolicy(policyId)}
+                    style={{ marginTop: '2px' }}
+                  />
+                  <div className="bot-option-body">
+                    <div className="policy-card-header">
+                      <span className="tool-card-title">{meta.shortLabel}</span>
+                      {meta.recommended && (
+                        <span
+                          className="policy-recommended-badge"
+                          data-testid="policy-recommended-badge"
+                        >
+                          Recommended
+                        </span>
+                      )}
+                    </div>
+                    <div className="tool-card-desc">{conciseDescriptions[policyId]}</div>
+                  </div>
+                </label>
+              )
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Agent Tools Section */}
       <div className="form-group bot-tools-section">
@@ -718,11 +745,13 @@ export function BotConfigurationForm({
           </label>
         </div>
         <span className="form-helper">
-          Optional tools for Agent Task mode. Unchecking does not disable Chat search.
+          {withoutKnowledgeBase
+            ? 'Optional tools for Agent Task mode.'
+            : 'Optional tools for Agent Task mode. Unchecking does not disable Chat search.'}
         </span>
 
         <div className="bot-tools-list" role="group" aria-label="Tool Permissions">
-          {BOT_TOOLS_METADATA.map((tool) => {
+          {visibleTools.map((tool) => {
             const isChecked = enabledTools.includes(tool.id)
             return (
               <label

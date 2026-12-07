@@ -1,5 +1,6 @@
-import { ReactElement, useState, useEffect, useCallback, useRef } from 'react'
-import { useParams, Link, useSearchParams } from 'react-router-dom'
+import { ReactElement, useState, useEffect, useCallback, useRef, useMemo } from 'react'
+import { useParams, Link, useSearchParams, useOutletContext } from 'react-router-dom'
+import type { WorkspaceOutletContext } from '../../components/kb/KnowledgeBaseWorkspaceLayout'
 import {
   ArrowLeft,
   Bot,
@@ -42,6 +43,8 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 
 export function BotConversationsWorkspacePage(): ReactElement {
   const { kbId, botId } = useParams<{ kbId: string; botId: string }>()
+  const outletCtx = useOutletContext<WorkspaceOutletContext | undefined>()
+  const withoutKnowledgeBase = outletCtx?.withoutKnowledgeBase ?? false
 
   const isValidKbId = Boolean(kbId && UUID_REGEX.test(kbId))
   const isValidBotId = Boolean(botId && UUID_REGEX.test(botId))
@@ -138,6 +141,9 @@ export function BotConversationsWorkspacePage(): ReactElement {
     isGenerating,
     isCancelling,
     streamingText,
+    pendingUserMessage,
+    finishResult,
+    lastPartialMessage,
     error: turnError,
     sendMessage,
     retryLastUserMessage,
@@ -145,6 +151,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
     resetTurn
   } = useConversationTurn({
     conversationId: canonicalConversationId,
+    botId: bot?.id ?? null,
     onFinish: (result) => {
       const toAppend = [result.userMessage, result.assistantMessage].filter(
         (m): m is NonNullable<typeof m> => Boolean(m)
@@ -179,6 +186,10 @@ export function BotConversationsWorkspacePage(): ReactElement {
       setCancellationNotice('Agent task cancelled.')
       await refreshConversation()
       await agentRuns.refresh()
+    },
+    onTaskFailed: async () => {
+      await refreshConversation()
+      await agentRuns.refresh()
     }
   })
 
@@ -193,12 +204,14 @@ export function BotConversationsWorkspacePage(): ReactElement {
     approvalRequestId: string
   } | null>(null)
   const [isApprovalModalOpen, setIsApprovalModalOpen] = useState<boolean>(false)
+  const [dismissedApprovalId, setDismissedApprovalId] = useState<string | null>(null)
 
   // Real-time task event streaming
   const agentTaskEvents = useAgentTaskEvents({
     agentRunId: agentTask.activeRunId,
     botId: bot?.id ?? null,
     onApprovalRequested: (approval) => {
+      setDismissedApprovalId(null)
       setActiveApprovalTarget({
         agentRunId: approval.agentRunId,
         approvalRequestId: approval.requestId
@@ -245,16 +258,95 @@ export function BotConversationsWorkspacePage(): ReactElement {
   })
   const [memoryNotification, setMemoryNotification] = useState<string | null>(null)
 
-  // Clear citation, approval, and notice state when canonical conversation changes (Bot switch)
+  // Re-attach any active background agent run discovered in SQLite if not yet tracked in store
+  const { activeRunId: activeAgentRunId, attachRun: attachAgentRun } = agentTask
+  useEffect(() => {
+    if (!canonicalConversationId || !bot?.id || activeAgentRunId) {
+      return
+    }
+    const activeRun = agentRuns.runs.find(
+      (r) =>
+        r.conversationId === canonicalConversationId &&
+        (r.status === 'running' || r.status === 'queued' || r.status === 'waiting_approval')
+    )
+    if (activeRun) {
+      attachAgentRun(activeRun)
+    }
+  }, [canonicalConversationId, bot?.id, activeAgentRunId, attachAgentRun, agentRuns.runs])
+
+  // Reconcile any background chat completion or partial message that finished while
+  // useBotConversation was still loading the switched-to conversation.
+  useEffect(() => {
+    if (!canonicalConversationId || conversationLoading) {
+      return
+    }
+    if (finishResult?.assistantMessage?.conversationId === canonicalConversationId) {
+      const targetId = finishResult.assistantMessage.id
+      if (!messages.some((m) => m.id === targetId)) {
+        const toAppend = [finishResult.userMessage, finishResult.assistantMessage].filter(
+          (m): m is NonNullable<typeof m> => Boolean(m)
+        )
+        appendMessages(toAppend)
+      }
+    } else if (
+      lastPartialMessage &&
+      lastPartialMessage.conversationId === canonicalConversationId
+    ) {
+      if (!messages.some((m) => m.id === lastPartialMessage.id)) {
+        appendMessage(lastPartialMessage)
+      }
+    }
+  }, [
+    canonicalConversationId,
+    conversationLoading,
+    finishResult,
+    lastPartialMessage,
+    messages,
+    appendMessages,
+    appendMessage
+  ])
+
+  // Reconcile if an active agent task transitions to terminal for the currently viewed conversation
+  const { refresh: refreshAgentRuns } = agentRuns
+  const prevTaskStateRef = useRef<{ convId: string | null; isActive: boolean }>({
+    convId: canonicalConversationId,
+    isActive: isTaskActive
+  })
+  useEffect(() => {
+    const prev = prevTaskStateRef.current
+    prevTaskStateRef.current = { convId: canonicalConversationId, isActive: isTaskActive }
+    if (prev.convId && prev.convId === canonicalConversationId && prev.isActive && !isTaskActive) {
+      void refreshConversation()
+      void refreshAgentRuns()
+    }
+  }, [isTaskActive, canonicalConversationId, refreshConversation, refreshAgentRuns])
+
+  const effectiveApprovalTarget =
+    activeApprovalTarget ??
+    (agentTaskEvents.pendingApproval &&
+    dismissedApprovalId !== agentTaskEvents.pendingApproval.requestId
+      ? {
+          agentRunId: agentTaskEvents.pendingApproval.agentRunId,
+          approvalRequestId: agentTaskEvents.pendingApproval.requestId
+        }
+      : null)
+  const effectiveApprovalModalOpen =
+    Boolean(effectiveApprovalTarget) &&
+    (isApprovalModalOpen ||
+      (Boolean(agentTaskEvents.pendingApproval) &&
+        dismissedApprovalId !== agentTaskEvents.pendingApproval?.requestId))
+
+  // Clear local modal/notice state when canonical conversation changes (Bot switch)
+  // Do NOT reset agentTask or turn state here — background Bots keep running!
   const [prevConvId, setPrevConvId] = useState<string | null>(canonicalConversationId)
   if (canonicalConversationId !== prevConvId) {
     setPrevConvId(canonicalConversationId)
     setCitationTarget(null)
     setCitationError(null)
     setCancellationNotice(null)
-    agentTask.reset()
     setActiveApprovalTarget(null)
     setIsApprovalModalOpen(false)
+    setDismissedApprovalId(null)
     setIsClearDialogOpen(false)
   }
 
@@ -299,6 +391,22 @@ export function BotConversationsWorkspacePage(): ReactElement {
       // Handled safely
     }
   }, [isGenerating, isTaskActive, agentTask, cancelGeneration, refreshConversation])
+
+  const displayedMessages = useMemo(() => {
+    if (!pendingUserMessage || pendingUserMessage.conversationId !== canonicalConversationId) {
+      return messages
+    }
+    const lastMsg = messages[messages.length - 1]
+    const alreadyPersisted =
+      lastMsg &&
+      lastMsg.role === 'user' &&
+      lastMsg.content.trim() === pendingUserMessage.content.trim() &&
+      Math.abs(lastMsg.createdAt - pendingUserMessage.createdAt) < 60_000
+    if (alreadyPersisted) {
+      return messages
+    }
+    return [...messages, pendingUserMessage]
+  }, [messages, pendingUserMessage, canonicalConversationId])
 
   const isLastMessageUnansweredUser =
     messages.length > 0 && messages[messages.length - 1].role === 'user'
@@ -454,25 +562,25 @@ export function BotConversationsWorkspacePage(): ReactElement {
         onReviewApproval={
           agentTaskEvents.pendingApproval
             ? () => {
-              setActiveApprovalTarget({
-                agentRunId: agentTaskEvents.pendingApproval!.agentRunId,
-                approvalRequestId: agentTaskEvents.pendingApproval!.requestId
-              })
-              setIsApprovalModalOpen(true)
-            }
+                setActiveApprovalTarget({
+                  agentRunId: agentTaskEvents.pendingApproval!.agentRunId,
+                  approvalRequestId: agentTaskEvents.pendingApproval!.requestId
+                })
+                setIsApprovalModalOpen(true)
+              }
             : undefined
         }
         hasPendingApproval={Boolean(agentTaskEvents.pendingApproval)}
         onSaveAsMemory={
           (agentTaskEvents.runStatus ?? agentTask.status) === 'completed'
             ? () => {
-              const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
-              setTaskSummaryModal({
-                isOpen: true,
-                content: lastAssistant?.content ?? 'Task completed successfully with findings.',
-                taskTitle: 'Completed Agent Task'
-              })
-            }
+                const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
+                setTaskSummaryModal({
+                  isOpen: true,
+                  content: lastAssistant?.content ?? 'Task completed successfully with findings.',
+                  taskTitle: 'Completed Agent Task'
+                })
+              }
             : undefined
         }
       />
@@ -529,19 +637,20 @@ export function BotConversationsWorkspacePage(): ReactElement {
               >
                 {isArchived ? 'Archived' : 'Active'}
               </span>
-              {(() => {
-                const effectivePolicy = resolveBotResponsePolicy(bot.responsePolicy)
-                const policyMeta = getBotResponsePolicyMeta(effectivePolicy)
-                return (
-                  <span
-                    className={`bot-policy-badge policy-${effectivePolicy}`}
-                    data-testid="bot-response-policy"
-                    title={policyMeta.description}
-                  >
-                    {policyMeta.label}
-                  </span>
-                )
-              })()}
+              {!withoutKnowledgeBase &&
+                (() => {
+                  const effectivePolicy = resolveBotResponsePolicy(bot.responsePolicy)
+                  const policyMeta = getBotResponsePolicyMeta(effectivePolicy)
+                  return (
+                    <span
+                      className={`bot-policy-badge policy-${effectivePolicy}`}
+                      data-testid="bot-response-policy"
+                      title={policyMeta.description}
+                    >
+                      {policyMeta.label}
+                    </span>
+                  )
+                })()}
             </div>
             <p
               className="workspace-panel-subtitle"
@@ -797,8 +906,8 @@ export function BotConversationsWorkspacePage(): ReactElement {
                     {conversationLoading || conversationRefreshing
                       ? 'Loading messages...'
                       : segments.length > 1
-                        ? `${messages.length} message(s) across ${segments.length} threads`
-                        : `${messages.length} message(s)`}
+                        ? `${displayedMessages.length} message(s) across ${segments.length} threads`
+                        : `${displayedMessages.length} message(s)`}
                   </span>
                 </div>
 
@@ -968,7 +1077,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
 
               {/* Scrollable Segment-Aware Message Timeline with Active Agent Task Elements */}
               <ConversationMessageList
-                messages={messages}
+                messages={displayedMessages}
                 segments={segments}
                 isLoading={conversationLoading}
                 isGenerating={isGenerating}
@@ -1032,13 +1141,19 @@ export function BotConversationsWorkspacePage(): ReactElement {
       )}
 
       {/* Human-in-the-loop Report Save Approval Modal */}
-      {activeApprovalTarget && (
+      {effectiveApprovalTarget && (
         <SaveReportApprovalModal
-          isOpen={isApprovalModalOpen}
-          agentRunId={activeApprovalTarget.agentRunId}
-          approvalRequestId={activeApprovalTarget.approvalRequestId}
-          onClose={() => setIsApprovalModalOpen(false)}
+          isOpen={effectiveApprovalModalOpen}
+          agentRunId={effectiveApprovalTarget.agentRunId}
+          approvalRequestId={effectiveApprovalTarget.approvalRequestId}
+          onClose={() => {
+            setDismissedApprovalId(effectiveApprovalTarget.approvalRequestId)
+            setActiveApprovalTarget(null)
+            setIsApprovalModalOpen(false)
+          }}
           onDecisionSubmitted={async () => {
+            setDismissedApprovalId(null)
+            setActiveApprovalTarget(null)
             setIsApprovalModalOpen(false)
             await agentTaskEvents.refreshState()
             await refreshConversation()

@@ -612,4 +612,39 @@ describe('Renderer: BotConfigurationForm (Phase 6 Step 6.5)', () => {
       })
     )
   })
+
+  it('hides all Knowledge Base sections/tools and defaults to general_ai_chat when withoutKnowledgeBase is true', async () => {
+    const handleSubmit = vi.fn()
+    render(
+      <BotConfigurationForm
+        initialValues={{ name: 'General Helper Bot' }}
+        onSubmit={handleSubmit}
+        onCancel={vi.fn()}
+        catalog={mockCatalog}
+        connections={mockConnections}
+        withoutKnowledgeBase={true}
+      />
+    )
+
+    // Chat Response Style section & KB tools must be hidden
+    expect(screen.queryByTestId('bot-response-policy-section')).toBeNull()
+    expect(screen.queryByTestId('parent-kb-indicator')).toBeNull()
+    expect(screen.queryByTestId('tool-checkbox-search_knowledge_base')).toBeNull()
+    expect(screen.queryByTestId('tool-checkbox-read_knowledge_base_document')).toBeNull()
+
+    // Non-KB tool remains available
+    expect(screen.getByTestId('tool-checkbox-prepare_report')).toBeTruthy()
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('bot-form-submit-btn'))
+    })
+
+    expect(handleSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'General Helper Bot',
+        responsePolicy: 'general_ai_chat',
+        enabledTools: []
+      })
+    )
+  })
 })

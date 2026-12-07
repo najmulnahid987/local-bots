@@ -69,41 +69,49 @@ export interface ProviderConnectionFixture {
   connectionName: string
   providerId: string
   label: string
-  credentialRef: string
+  authMode: 'api_key' | 'none'
+  credentialRef: string | null
+  endpointUrl: string | null
 }
 
 /**
- * Inserts a synthetic provider connection record for testing Migration 002 schema.
+ * Inserts a synthetic provider connection record for testing Migration 002/016 schema.
  * Stores opaque credential reference and metadata only; never stores plaintext or raw keys.
  */
 export function createProviderConnectionFixture(
   db: Database.Database,
   overrides?: {
     id?: string
-    providerName?: 'openai' | 'anthropic' | 'google' | 'xai' | 'openrouter'
-    providerId?: 'openai' | 'anthropic' | 'google' | 'xai' | 'openrouter'
+    providerName?:
+      'openai' | 'anthropic' | 'google' | 'xai' | 'openrouter' | 'groq' | 'perplexity' | 'ollama'
+    providerId?:
+      'openai' | 'anthropic' | 'google' | 'xai' | 'openrouter' | 'groq' | 'perplexity' | 'ollama'
     connectionName?: string
     label?: string
-    credentialRef?: string
+    credentialRef?: string | null
+    endpointUrl?: string | null
     status?: 'active' | 'revoked' | 'error'
   }
 ): ProviderConnectionFixture {
   const id = overrides?.id ?? randomUUID()
   const providerId = overrides?.providerId ?? overrides?.providerName ?? 'anthropic'
+  const isOllama = providerId === 'ollama'
+  const authMode = isOllama ? 'none' : 'api_key'
   const label = overrides?.label ?? overrides?.connectionName ?? `Test Provider ${provCounter++}`
-  const credentialRef = overrides?.credentialRef ?? `cred_${randomUUID()}`
+  const credentialRef = isOllama ? null : (overrides?.credentialRef ?? `cred_${randomUUID()}`)
+  const endpointUrl = isOllama ? (overrides?.endpointUrl ?? 'http://127.0.0.1:11434') : null
   const status = overrides?.status ?? 'active'
   const now = Date.now()
 
   db.prepare(
     `
     INSERT INTO provider_connections (
-      id, provider_id, label, credential_ref, status, created_at, updated_at
+      id, provider_id, label, auth_mode, credential_ref, endpoint_url, status, created_at, updated_at
     ) VALUES (
-      ?, ?, ?, ?, ?, ?, ?
+      ?, ?, ?, ?, ?, ?, ?, ?, ?
     )
   `
-  ).run(id, providerId, label, credentialRef, status, now, now)
+  ).run(id, providerId, label, authMode, credentialRef, endpointUrl, status, now, now)
 
   return {
     id,
@@ -111,6 +119,8 @@ export function createProviderConnectionFixture(
     connectionName: label,
     providerId,
     label,
-    credentialRef
+    authMode,
+    credentialRef,
+    endpointUrl
   }
 }

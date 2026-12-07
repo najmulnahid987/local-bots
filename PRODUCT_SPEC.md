@@ -208,8 +208,10 @@ The system provides built-in adapter interfaces for the following five AI provid
 - Changing a Bot’s model does not alter, truncate, or wipe historical conversation messages.
 - The UI gracefully surfaces provider rate limits, authentication rejections (HTTP 401/403), context-window overflows, and temporary outages.
 
-### 9.4 Extensibility Architecture
-The provider integration layer is structured around a unified TypeScript interface (`IModelProviderAdapter`). Additional commercial, enterprise, or local providers (such as Ollama or LocalAI) can be added via future adapters without altering the core conversation or agent orchestration pipelines.
+### 9.4 Extensibility Architecture & Post-MVP Local AI Expansion
+The provider integration layer is structured around a unified TypeScript interface (`IModelProviderAdapter` / `ProviderAdapter`). Additional commercial, enterprise, or local providers (such as Ollama or LocalAI) can be added via future adapters without altering the core conversation or agent orchestration pipelines.
+
+> **Post-MVP Expansion (Phase 14 — Step 14.1):** Beginning in Phase 14, Orbit adds first-class support for **Ollama** (`ollama`) as a credential-free (`auth_mode = 'none'`) local AI provider communicating strictly over validated loopback HTTP (`http://127.0.0.1:11434` / `localhost` / `[::1]`) using the official Ollama REST API (`/api/version`, `/api/tags`, `/api/show`, `/api/chat`). Local Ollama requests never transmit prompts or Knowledge Base excerpts to external cloud endpoints and never silently fall back to cloud providers.
 
 ---
 
@@ -506,7 +508,7 @@ To ensure a robust, high-performance, and verifiable initial release, the follow
 2. **No Scanned PDF OCR:** PDFs must contain digital text streams. Scanned image-only PDFs will not yield text chunks in this release.
 3. **No Private Bot Documents:** All documents reside strictly at the Knowledge Base level. Sibling Bots cannot hold private, unshared documents.
 4. **No Autonomous Inter-Bot Chat:** Bots within the same Knowledge Base cannot autonomously initiate dialogue or pass messages to one another without the user directing the conversation.
-5. **No Local LLM Execution:** The MVP relies on external provider APIs (BYOK). Bundled local weight execution (e.g., llama.cpp embedded in Electron) is not supported in the initial release.
+5. **No Local LLM Execution (MVP Baseline):** The initial MVP relies on external provider APIs (BYOK). Bundled local weight execution (e.g., llama.cpp embedded in Electron) was excluded from the initial MVP release; post-MVP **Phase 14** introduces external local runtime integration via Ollama (`http://127.0.0.1:11434`).
 6. **No Cloud Account Sync:** Workspaces do not sync across devices via cloud accounts. Data transfer between machines is limited to manual directory backup or export.
 
 ---

@@ -861,6 +861,15 @@ describe('Conversation IPC Bridge & Preload Integration', () => {
         mockTurnStream
       )
 
+      let transferredPort: MockMessagePortMain | undefined
+      mockWebContents1.mainFrame.postMessage = vi.fn(
+        (channel: string, _payload: unknown, transfer?: unknown[]) => {
+          if (channel === CONVERSATION_IPC_CHANNELS.STREAM_PORT && transfer && transfer[0]) {
+            transferredPort = transfer[0] as MockMessagePortMain
+          }
+        }
+      )
+
       const sendHandler = mockIpcHandlers.get(CONVERSATION_IPC_CHANNELS.SEND_MESSAGE)
       await sendHandler!(
         { sender: mockWebContents1, senderFrame: mockWebContents1.mainFrame },
@@ -873,6 +882,13 @@ describe('Conversation IPC Bridge & Preload Integration', () => {
 
       expect(streamManager.hasStream(requestId)).toBe(true)
 
+      const receivedEvents: PublicConversationTurnEvent[] = []
+      const port = transferredPort as MockMessagePortMain | undefined
+      port?.on('message', (ev: { data: unknown }) => {
+        receivedEvents.push(ev.data as PublicConversationTurnEvent)
+      })
+      port?.start()
+
       const cancelHandler = mockIpcHandlers.get(CONVERSATION_IPC_CHANNELS.CANCEL_GENERATION)
       const cancelResult = (await cancelHandler!(
         { sender: mockWebContents1, senderFrame: mockWebContents1.mainFrame },
@@ -883,6 +899,11 @@ describe('Conversation IPC Bridge & Preload Integration', () => {
       expect(streamManager.hasStream(requestId)).toBe(false)
       await new Promise((r) => setTimeout(r, 40))
       expect(wasCancelled).toBe(true)
+      const abortedEvt = receivedEvents.find((e) => e.type === 'error')
+      expect(abortedEvt).toBeDefined()
+      if (abortedEvt && abortedEvt.type === 'error') {
+        expect(abortedEvt.error.code).toBe('OPERATION_ABORTED')
+      }
     })
 
     it('rejects attempt by another window to cancel a stream', async () => {
@@ -948,6 +969,81 @@ describe('Conversation IPC Bridge & Preload Integration', () => {
       // Emit did-start-navigation
       mockWebContents1.emit('did-start-navigation')
       expect(streamManager.hasStream(requestId)).toBe(false)
+    })
+
+    it('delivers terminal finish event before closing transferred MessagePortMain', async () => {
+      const conv = convManager.createConversation(1, { botId: bot1Id, title: 'Finish Flush Thread' })
+      const requestId = '66666666-6666-4666-8666-666666666666'
+
+      const assistantMessage: MessageDto = {
+        id: 'msg-fin-1',
+        conversationId: conv.id,
+        role: 'assistant',
+        content: 'Hello there!',
+        contentFormat: 'markdown',
+        metadata: {},
+        createdAt: Date.now()
+      }
+
+      async function* mockStream(): AsyncGenerator<ConversationTurnEvent> {
+        await new Promise((r) => setTimeout(r, 10))
+        yield { type: 'text_delta' as const, textDelta: 'Hello there!' }
+        yield {
+          type: 'finish' as const,
+          finishReason: 'stop',
+          usage: undefined,
+          totalTextLength: 12,
+          durationMs: 25,
+          message: assistantMessage
+        }
+      }
+
+      ;(turnService.sendMessage as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
+        [Symbol.asyncIterator]: mockStream,
+        getResult: vi.fn().mockResolvedValue({
+          finishReason: 'stop',
+          durationMs: 25,
+          assistantMessage
+        })
+      })
+
+      let transferredPort: MockMessagePortMain | undefined
+      mockWebContents1.mainFrame.postMessage = vi.fn(
+        (channel: string, _payload: unknown, transfer?: unknown[]) => {
+          if (channel === CONVERSATION_IPC_CHANNELS.STREAM_PORT && transfer && transfer[0]) {
+            transferredPort = transfer[0] as MockMessagePortMain
+          }
+        }
+      )
+
+      const sendHandler = mockIpcHandlers.get(CONVERSATION_IPC_CHANNELS.SEND_MESSAGE)
+      await sendHandler!(
+        { sender: mockWebContents1, senderFrame: mockWebContents1.mainFrame },
+        {
+          requestId,
+          conversationId: conv.id,
+          content: 'hi'
+        }
+      )
+
+      const receivedEvents: PublicConversationTurnEvent[] = []
+      let mainClosedWhenFinishArrived: boolean | null = null
+      transferredPort?.on('message', (ev: { data: unknown }) => {
+        const evt = ev.data as PublicConversationTurnEvent
+        receivedEvents.push(evt)
+        if (evt.type === 'finish') {
+          mainClosedWhenFinishArrived = transferredPort?.remotePort?.isClosed ?? null
+        }
+      })
+      transferredPort?.start()
+
+      await new Promise((r) => setTimeout(r, 60))
+
+      expect(streamManager.hasStream(requestId)).toBe(false)
+      expect(receivedEvents.some((e) => e.type === 'text_delta')).toBe(true)
+      expect(receivedEvents.some((e) => e.type === 'finish')).toBe(true)
+      expect(mainClosedWhenFinishArrived).toBe(false)
+      expect(transferredPort?.remotePort?.isClosed).toBe(true)
     })
   })
 

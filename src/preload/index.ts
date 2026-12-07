@@ -129,7 +129,31 @@ import {
   type PrivacyApi,
   type LocalStorageInfoDto,
   type OpenStorageFolderResponse,
-  type StorageTarget
+  type StorageTarget,
+  OLLAMA_RUNTIME_IPC_CHANNELS,
+  OLLAMA_RECOMMENDATIONS_IPC_CHANNELS,
+  OllamaRuntimeBridgeError,
+  type OllamaRuntimeApi,
+  type OllamaRuntimeStatusDto,
+  type OllamaServerHealthDto,
+  type OllamaStartResultDto,
+  type OllamaOpenDownloadResultDto,
+  type OllamaModelDiscoveryResultDto,
+  type HardwareProfileDto,
+  type HardwareProfileRequest,
+  type LocalModelRecommendationsResultDto,
+  type ModelRecommendationsRequest,
+  OLLAMA_MODEL_MANAGEMENT_IPC_CHANNELS,
+  OllamaModelManagementBridgeError,
+  type OllamaModelManagementApi,
+  type OllamaPullPreflightDto,
+  type OllamaPullStartResultDto,
+  type OllamaStopMonitoringResultDto,
+  type OllamaPullProgressDto,
+  type OllamaInstalledModelsListResultDto,
+  type OllamaModelDetailsResultDto,
+  type OllamaDeletePreflightDto,
+  type OllamaDeleteResultDto
 } from '../shared/ipc'
 
 /**
@@ -1512,12 +1536,264 @@ export function createPrivacyApi(ipc: typeof ipcRenderer): PrivacyApi {
   }
 }
 
+export function normalizeOllamaRuntimeBridgeError(error: unknown): OllamaRuntimeBridgeError {
+  if (error instanceof OllamaRuntimeBridgeError) {
+    return error
+  }
+  const rawMsg = error instanceof Error ? error.message : String(error)
+  const jsonMatch = rawMsg.match(/\{[\s\S]*"code"[\s\S]*"message"[\s\S]*\}/)
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        code?: string
+        message?: string
+        retryable?: boolean
+      }
+      if (parsed.code && parsed.message) {
+        return new OllamaRuntimeBridgeError(parsed.message, parsed.code, Boolean(parsed.retryable))
+      }
+    } catch {
+      // Fall through to default normalization
+    }
+  }
+
+  return new OllamaRuntimeBridgeError(rawMsg, 'OLLAMA_RUNTIME_ERROR', false)
+}
+
+export function createOllamaRuntimeApi(ipc: typeof ipcRenderer): OllamaRuntimeApi {
+  return {
+    detectRuntime: async (): Promise<OllamaRuntimeStatusDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_RUNTIME_IPC_CHANNELS.DETECT_RUNTIME)
+      } catch (err) {
+        throw normalizeOllamaRuntimeBridgeError(err)
+      }
+    },
+
+    getStatus: async (): Promise<OllamaRuntimeStatusDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_RUNTIME_IPC_CHANNELS.GET_STATUS)
+      } catch (err) {
+        throw normalizeOllamaRuntimeBridgeError(err)
+      }
+    },
+
+    checkHealth: async (): Promise<OllamaServerHealthDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_RUNTIME_IPC_CHANNELS.CHECK_HEALTH)
+      } catch (err) {
+        throw normalizeOllamaRuntimeBridgeError(err)
+      }
+    },
+
+    startRuntime: async (): Promise<OllamaStartResultDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_RUNTIME_IPC_CHANNELS.START_RUNTIME)
+      } catch (err) {
+        throw normalizeOllamaRuntimeBridgeError(err)
+      }
+    },
+
+    onStartupProgress: (listener: (status: OllamaRuntimeStatusDto) => void): (() => void) => {
+      const handler = (_event: unknown, payload: unknown): void => {
+        if (payload && typeof payload === 'object') {
+          listener(payload as OllamaRuntimeStatusDto)
+        }
+      }
+      ipc.on(OLLAMA_RUNTIME_IPC_CHANNELS.START_PROGRESS, handler)
+      return () => {
+        ipc.removeListener(OLLAMA_RUNTIME_IPC_CHANNELS.START_PROGRESS, handler)
+      }
+    },
+
+    openDownloadPage: async (): Promise<OllamaOpenDownloadResultDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_RUNTIME_IPC_CHANNELS.OPEN_DOWNLOAD_PAGE)
+      } catch (err) {
+        throw normalizeOllamaRuntimeBridgeError(err)
+      }
+    },
+
+    connectAndDiscoverModels: async (): Promise<OllamaModelDiscoveryResultDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_RUNTIME_IPC_CHANNELS.CONNECT_AND_DISCOVER_MODELS)
+      } catch (err) {
+        throw normalizeOllamaRuntimeBridgeError(err)
+      }
+    },
+
+    getHardwareProfile: async (options?: HardwareProfileRequest): Promise<HardwareProfileDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_RECOMMENDATIONS_IPC_CHANNELS.GET_HARDWARE_PROFILE, options)
+      } catch (err) {
+        throw normalizeOllamaRuntimeBridgeError(err)
+      }
+    },
+
+    getRecommendations: async (
+      options?: ModelRecommendationsRequest
+    ): Promise<LocalModelRecommendationsResultDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_RECOMMENDATIONS_IPC_CHANNELS.GET_RECOMMENDATIONS, options)
+      } catch (err) {
+        throw normalizeOllamaRuntimeBridgeError(err)
+      }
+    }
+  }
+}
+
+export function normalizeOllamaModelManagementBridgeError(
+  error: unknown
+): OllamaModelManagementBridgeError {
+  if (error instanceof OllamaModelManagementBridgeError) {
+    return error
+  }
+  const rawMsg = error instanceof Error ? error.message : String(error)
+  const jsonMatch = rawMsg.match(/\{[\s\S]*"code"[\s\S]*"message"[\s\S]*\}/)
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        code?: string
+        message?: string
+        retryable?: boolean
+      }
+      if (parsed.code && parsed.message) {
+        return new OllamaModelManagementBridgeError(
+          parsed.message,
+          parsed.code,
+          Boolean(parsed.retryable)
+        )
+      }
+    } catch {
+      // Fall through to default normalization
+    }
+  }
+
+  return new OllamaModelManagementBridgeError(rawMsg, 'OLLAMA_MODEL_MANAGEMENT_ERROR', false)
+}
+
+export function createOllamaModelsApi(ipc: typeof ipcRenderer): OllamaModelManagementApi {
+  return {
+    getPullPreflight: async (modelId: string): Promise<OllamaPullPreflightDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_MODEL_MANAGEMENT_IPC_CHANNELS.GET_PULL_PREFLIGHT, {
+          modelId
+        })
+      } catch (err) {
+        throw normalizeOllamaModelManagementBridgeError(err)
+      }
+    },
+
+    pullModel: async (modelId: string, approved: true): Promise<OllamaPullStartResultDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_MODEL_MANAGEMENT_IPC_CHANNELS.PULL_MODEL, {
+          modelId,
+          approved
+        })
+      } catch (err) {
+        throw normalizeOllamaModelManagementBridgeError(err)
+      }
+    },
+
+    retryPull: async (modelId: string, approved: true): Promise<OllamaPullStartResultDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_MODEL_MANAGEMENT_IPC_CHANNELS.RETRY_PULL, {
+          modelId,
+          approved
+        })
+      } catch (err) {
+        throw normalizeOllamaModelManagementBridgeError(err)
+      }
+    },
+
+    stopPullMonitoring: async (operationId?: string): Promise<OllamaStopMonitoringResultDto> => {
+      try {
+        return await ipc.invoke(
+          OLLAMA_MODEL_MANAGEMENT_IPC_CHANNELS.STOP_PULL_MONITORING,
+          operationId ? { operationId } : undefined
+        )
+      } catch (err) {
+        throw normalizeOllamaModelManagementBridgeError(err)
+      }
+    },
+
+    getPullStatus: async (): Promise<OllamaPullProgressDto | null> => {
+      try {
+        return await ipc.invoke(OLLAMA_MODEL_MANAGEMENT_IPC_CHANNELS.GET_PULL_STATUS)
+      } catch (err) {
+        throw normalizeOllamaModelManagementBridgeError(err)
+      }
+    },
+
+    onPullProgress: (listener: (progress: OllamaPullProgressDto) => void): (() => void) => {
+      const handler = (_event: unknown, payload: unknown): void => {
+        if (payload && typeof payload === 'object') {
+          listener(payload as OllamaPullProgressDto)
+        }
+      }
+      ipc.on(OLLAMA_MODEL_MANAGEMENT_IPC_CHANNELS.PULL_PROGRESS_EVENT, handler)
+      return () => {
+        ipc.removeListener(OLLAMA_MODEL_MANAGEMENT_IPC_CHANNELS.PULL_PROGRESS_EVENT, handler)
+      }
+    },
+
+    listInstalledModels: async (): Promise<OllamaInstalledModelsListResultDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_MODEL_MANAGEMENT_IPC_CHANNELS.LIST_INSTALLED_MODELS)
+      } catch (err) {
+        throw normalizeOllamaModelManagementBridgeError(err)
+      }
+    },
+
+    refreshInstalledModels: async (): Promise<OllamaInstalledModelsListResultDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_MODEL_MANAGEMENT_IPC_CHANNELS.REFRESH_INSTALLED_MODELS)
+      } catch (err) {
+        throw normalizeOllamaModelManagementBridgeError(err)
+      }
+    },
+
+    getModelDetails: async (modelId: string): Promise<OllamaModelDetailsResultDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_MODEL_MANAGEMENT_IPC_CHANNELS.GET_MODEL_DETAILS, {
+          modelId
+        })
+      } catch (err) {
+        throw normalizeOllamaModelManagementBridgeError(err)
+      }
+    },
+
+    getDeletePreflight: async (modelId: string): Promise<OllamaDeletePreflightDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_MODEL_MANAGEMENT_IPC_CHANNELS.GET_DELETE_PREFLIGHT, {
+          modelId
+        })
+      } catch (err) {
+        throw normalizeOllamaModelManagementBridgeError(err)
+      }
+    },
+
+    deleteModel: async (modelId: string, confirmed: true): Promise<OllamaDeleteResultDto> => {
+      try {
+        return await ipc.invoke(OLLAMA_MODEL_MANAGEMENT_IPC_CHANNELS.DELETE_MODEL, {
+          modelId,
+          confirmed
+        })
+      } catch (err) {
+        throw normalizeOllamaModelManagementBridgeError(err)
+      }
+    }
+  }
+}
+
 // Bounded, typed APIs exposed to the Renderer
 export const api = {
   ping: (request: PingRequest): Promise<PingResponse> => {
     return ipcRenderer.invoke(IPC_CHANNELS.PING, request)
   },
   providers: createProvidersApi(ipcRenderer),
+  ollamaRuntime: createOllamaRuntimeApi(ipcRenderer),
+  ollamaModels: createOllamaModelsApi(ipcRenderer),
   knowledgeBases: createKnowledgeBasesApi(ipcRenderer),
   knowledgeDocuments: createKnowledgeDocumentsApi(ipcRenderer),
   bots: createBotsApi(ipcRenderer),

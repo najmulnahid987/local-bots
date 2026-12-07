@@ -13,6 +13,7 @@ import {
 import { MemoryRouter, Routes, Route, Outlet, useNavigate } from 'react-router-dom'
 import { BotConversationsWorkspacePage } from './BotConversationsWorkspacePage'
 import { WorkspaceBotsPage } from './WorkspaceBotsPage'
+import { BotSessionProvider } from '../../contexts/BotSessionContext'
 import type { WorkspaceOutletContext } from '../../components/kb/KnowledgeBaseWorkspaceLayout'
 import type { BotDto } from '../../../../shared/bots'
 import {
@@ -448,7 +449,8 @@ describe('Renderer: BotConversationsWorkspacePage Unified Single Conversation (P
 
   function renderPageWithRouter(initialEntry: string, includeSwitchers = false): RenderResult {
     return render(
-      <MemoryRouter initialEntries={[initialEntry]}>
+      <BotSessionProvider>
+        <MemoryRouter initialEntries={[initialEntry]}>
         {includeSwitchers && (
           <div>
             <TestBotRouteSwitcher kbId={activeKbId} targetBotId={activeBotId} label="Go Bot 1" />
@@ -480,7 +482,8 @@ describe('Renderer: BotConversationsWorkspacePage Unified Single Conversation (P
             <Route path="bots/:botId/conversations" element={<BotConversationsWorkspacePage />} />
           </Route>
         </Routes>
-      </MemoryRouter>
+        </MemoryRouter>
+      </BotSessionProvider>
     )
   }
 
@@ -1443,6 +1446,205 @@ describe('Renderer: BotConversationsWorkspacePage Unified Single Conversation (P
     renderPageWithRouter(`/knowledge-bases/${activeKbId}/bots/${activeBotId}/conversations`)
     await waitFor(() => {
       expect(screen.getByTestId('bot-response-policy').textContent).toBe('General AI Chat')
+    })
+  })
+
+  it('27. keeps previous Bot chat streaming and auto-updates messages across A -> B -> A switches', async () => {
+    const callbacksByConv = new Map<string, (event: PublicConversationTurnEvent) => void>()
+    const resolversByConv = new Map<string, (res: ConversationTurnResultDto) => void>()
+
+    vi.mocked(window.api.conversation!.sendMessage).mockImplementation(
+      (req: { conversationId: string; content: string }, onEvent) => {
+        if (onEvent) {
+          callbacksByConv.set(req.conversationId, onEvent)
+        }
+        return new Promise<ConversationTurnResultDto>((resolve) => {
+          resolversByConv.set(req.conversationId, resolve)
+        })
+      }
+    )
+
+    renderPageWithRouter(`/knowledge-bases/${activeKbId}/bots/${activeBotId}/conversations`, true)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('message-input')).toBeDefined()
+    })
+
+    // Start Bot 1 generation
+    fireEvent.change(screen.getByTestId('message-input'), {
+      target: { value: 'Analyze Q4 revenue' }
+    })
+    fireEvent.click(screen.getByTestId('send-message-btn'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('stop-generation-btn')).toBeDefined()
+    })
+
+    act(() => {
+      callbacksByConv.get(canonicalConv1.id)?.({
+        type: 'text_delta',
+        requestId: 'req-bot1',
+        botId: activeBotId,
+        conversationId: canonicalConv1.id,
+        executionMode: 'chat',
+        sequenceNumber: 1,
+        timestamp: 1000,
+        stage: 'streaming',
+        textDelta: 'Revenue grew '
+      })
+    })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('streaming-text-preview').textContent).toContain('Revenue grew')
+    })
+
+    // Switch to Bot 2 while Bot 1 is still streaming
+    fireEvent.click(screen.getByTestId(`switch-to-${secondBotId}`))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('selected-conversation-title').textContent).toContain(
+        canonicalConv2.title
+      )
+      expect(screen.queryByTestId('streaming-text-preview')).toBeNull()
+      expect(screen.getByTestId('send-message-btn')).toBeDefined()
+    })
+
+    // Bot 1 continues emitting tokens in the background while user is on Bot 2
+    act(() => {
+      callbacksByConv.get(canonicalConv1.id)?.({
+        type: 'text_delta',
+        requestId: 'req-bot1',
+        botId: activeBotId,
+        conversationId: canonicalConv1.id,
+        executionMode: 'chat',
+        sequenceNumber: 2,
+        timestamp: 1100,
+        stage: 'streaming',
+        textDelta: 'by 24% YoY.'
+      })
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30))
+    })
+
+    // Switch back to Bot 1: must NOT be frozen — shows live stream & Stop button
+    fireEvent.click(screen.getByTestId(`switch-to-${activeBotId}`))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('selected-conversation-title').textContent).toContain(
+        canonicalConv1.title
+      )
+      expect(screen.getByTestId('stop-generation-btn')).toBeDefined()
+      expect(screen.getByTestId('streaming-text-preview').textContent).toContain(
+        'Revenue grew by 24% YoY.'
+      )
+    })
+
+    // Now finish Bot 1 and verify final message appears without manual refresh
+    const finalUserMsg: MessageDto = {
+      id: 'msg-user-bot1-final',
+      conversationId: canonicalConv1.id,
+      role: 'user',
+      content: 'Analyze Q4 revenue',
+      contentFormat: 'markdown',
+      metadata: {},
+      tokenUsage: null,
+      createdAt: 1700000009000
+    }
+    const finalAssistMsg: MessageDto = {
+      id: 'msg-assist-bot1-final',
+      conversationId: canonicalConv1.id,
+      role: 'assistant',
+      content: 'Revenue grew by 24% YoY.',
+      contentFormat: 'markdown',
+      metadata: {},
+      tokenUsage: null,
+      createdAt: 1700000010000
+    }
+    mockMessagesByConv.set(canonicalConv1.id, [sampleMessage, finalUserMsg, finalAssistMsg])
+
+    await act(async () => {
+      resolversByConv.get(canonicalConv1.id)?.({
+        userMessage: finalUserMsg,
+        assistantMessage: finalAssistMsg,
+        finishReason: 'stop',
+        durationMs: 400
+      })
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('streaming-text-preview')).toBeNull()
+      expect(screen.getByTestId(`message-item-${finalAssistMsg.id}`)).toBeDefined()
+    })
+    expect(window.api.conversation!.cancelGeneration).not.toHaveBeenCalled()
+  })
+
+  it('28. keeps previous Bot agent task running and preserves tool timeline across A -> B -> A switches', async () => {
+    let bot1Listener: ((evt: import('../../../../shared/agents').AgentStreamEvent) => void) | null =
+      null
+    vi.mocked(window.api.agents!.subscribeToTaskEvents).mockImplementation((_runId, listener) => {
+      bot1Listener = listener
+      return () => {}
+    })
+    vi.mocked(window.api.agents!.getRun).mockResolvedValue({
+      id: 'run-test-01',
+      botId: activeBotId,
+      conversationId: canonicalConv1.id,
+      status: 'running',
+      selectedModel: 'gpt-6-luna',
+      iterationCount: 1,
+      errorSummary: null,
+      startedAt: Date.now(),
+      completedAt: null
+    })
+
+    renderPageWithRouter(`/knowledge-bases/${activeKbId}/bots/${activeBotId}/conversations`, true)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('composer-mode-agent-btn')).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByTestId('composer-mode-agent-btn'))
+    fireEvent.change(screen.getByTestId('message-input'), { target: { value: 'Audit contracts' } })
+    fireEvent.click(screen.getByTestId('dispatch-task-btn'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('task-timeline-run-test-01')).toBeDefined()
+    })
+
+    // Switch to Bot 2
+    fireEvent.click(screen.getByTestId(`switch-to-${secondBotId}`))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('selected-conversation-title').textContent).toContain(
+        canonicalConv2.title
+      )
+      expect(screen.queryByTestId('task-timeline-run-test-01')).toBeNull()
+    })
+
+    // Emit tool activity for Bot 1 while user is viewing Bot 2
+    act(() => {
+      bot1Listener?.({
+        type: 'tool_call_started',
+        agentRunId: 'run-test-01',
+        conversationId: canonicalConv1.id,
+        botId: activeBotId,
+        executionMode: 'agent',
+        stage: 'streaming',
+        sequenceNumber: 1,
+        timestamp: Date.now(),
+        toolEventId: 'tool-bg-1',
+        toolName: 'search_knowledge_base',
+        argumentsSummary: '{"query":"contracts"}'
+      })
+    })
+
+    // Switch back to Bot 1 -> live agent task timeline and tool activity must still be there!
+    fireEvent.click(screen.getByTestId(`switch-to-${activeBotId}`))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('task-timeline-run-test-01')).toBeDefined()
+      expect(screen.getByText('Search Knowledge Base')).toBeDefined()
     })
   })
 })

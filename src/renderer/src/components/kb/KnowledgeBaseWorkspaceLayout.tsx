@@ -1,16 +1,85 @@
 import { ReactElement, useEffect, useRef, useState } from 'react'
 import { useParams, useLocation, useNavigate, Link, Outlet, Navigate } from 'react-router-dom'
-import { FolderOpen, Check, AlertCircle, Loader2, ChevronRight, Plus } from 'lucide-react'
+import {
+  FolderOpen,
+  Check,
+  AlertCircle,
+  Loader2,
+  ChevronRight,
+  Plus,
+  Network,
+  ShieldAlert
+} from 'lucide-react'
 import { useKnowledgeBases } from '../../contexts/KnowledgeBaseContext'
+import {
+  BotSessionProviderIfMissing,
+  useBotSessionActivity
+} from '../../contexts/BotSessionContext'
 import { useBots } from '../../hooks/useBots'
 import { getBotInitials } from './canvas/canvas-geometry'
 import { CreateBotModal } from '../bots/CreateBotModal'
+import type { BotDto } from '../../../../shared/bots'
 import type { KnowledgeBaseDto } from '../../../../shared/knowledge-bases'
 
 export interface WorkspaceOutletContext {
   readonly knowledgeBase: KnowledgeBaseDto
   readonly isWorkspaceActivated?: boolean
   readonly workspaceActivationError?: string | null
+  readonly withoutKnowledgeBase?: boolean
+}
+
+interface WorkspaceBotRailItemProps {
+  readonly item: BotDto
+  readonly isSelected: boolean
+  readonly onSelect: () => void
+}
+
+function WorkspaceBotRailItem({
+  item,
+  isSelected,
+  onSelect
+}: WorkspaceBotRailItemProps): ReactElement {
+  const activity = useBotSessionActivity(item.id)
+  const subtitle = activity.needsApproval
+    ? 'Approval needed'
+    : activity.isWorking
+      ? 'Working in background...'
+      : item.description.trim() || item.modelId
+
+  return (
+    <button
+      type="button"
+      role="listitem"
+      className={`kb-canvas-bot-item ${isSelected ? 'active' : ''} ${activity.isWorking ? 'is-working' : ''}`}
+      onClick={onSelect}
+      data-testid={`chat-panel-bot-${item.id}`}
+    >
+      <span className="kb-canvas-bot-avatar" aria-hidden="true">
+        {getBotInitials(item.name)}
+      </span>
+      <span className="kb-canvas-bot-copy">
+        <strong>{item.name}</strong>
+        <small>{subtitle}</small>
+      </span>
+      {activity.needsApproval ? (
+        <ShieldAlert
+          size={14}
+          className="kb-bot-rail-status-icon is-approval"
+          aria-label={`${item.name} needs approval`}
+          data-testid={`chat-panel-bot-approval-${item.id}`}
+        />
+      ) : activity.isWorking ? (
+        <Loader2
+          size={14}
+          className="spinner kb-bot-rail-status-icon is-working"
+          aria-label={`${item.name} is working in background`}
+          data-testid={`chat-panel-bot-busy-${item.id}`}
+        />
+      ) : (
+        <ChevronRight size={15} className="chevron" aria-hidden="true" />
+      )}
+    </button>
+  )
 }
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -24,6 +93,7 @@ export function KnowledgeBaseWorkspaceLayout(): ReactElement {
     knowledgeBases,
     activeKnowledgeBaseId,
     selectKnowledgeBase,
+    isWithoutKnowledgeBase,
     loading,
     initialized,
     refresh
@@ -36,6 +106,7 @@ export function KnowledgeBaseWorkspaceLayout(): ReactElement {
 
   // Find KB in authoritative context collection
   const kb = isValidUuid ? knowledgeBases.find((item) => item.id === kbId) : undefined
+  const withoutKnowledgeBase = kb ? isWithoutKnowledgeBase(kb.id) : false
 
   // Attempt refresh if initialized but KB not found in memory (e.g. freshly created or deleted)
   useEffect(() => {
@@ -238,7 +309,8 @@ export function KnowledgeBaseWorkspaceLayout(): ReactElement {
           context={{
             knowledgeBase: kb,
             isWorkspaceActivated,
-            workspaceActivationError
+            workspaceActivationError,
+            withoutKnowledgeBase
           }}
         />
       </main>
@@ -246,78 +318,75 @@ export function KnowledgeBaseWorkspaceLayout(): ReactElement {
   )
 
   if (!isBotConversationsRoute) {
-    return workspaceBody
+    return <BotSessionProviderIfMissing>{workspaceBody}</BotSessionProviderIfMissing>
   }
 
   return (
-    <div className="kb-workspace-with-rail" data-testid="workspace-with-bots-rail">
-      <aside
-        className="kb-workspace-bots-rail"
-        aria-label="Bots in this Knowledge Base"
-        data-testid="chat-bots-panel"
-      >
-        <div className="kb-workspace-bots-rail-top">
-          <button
-            type="button"
-            className="kb-workspace-bots-rail-add-btn"
-            onClick={() => setIsCreateBotOpen(true)}
-            aria-label="Create Bot"
-            title="Create Bot"
-            data-testid="chat-bots-panel-create-btn"
-          >
-            <Plus size={15} aria-hidden="true" />
-          </button>
-        </div>
+    <BotSessionProviderIfMissing>
+      <div className="kb-workspace-with-rail" data-testid="workspace-with-bots-rail">
+        <aside
+          className="kb-workspace-bots-rail"
+          aria-label="Bots in this Knowledge Base"
+          data-testid="chat-bots-panel"
+        >
+          <div className="kb-workspace-bots-rail-top">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => navigate(`/knowledge-bases/${kb.id}/canvas`)}
+              data-testid="chat-bots-panel-canvas-btn"
+            >
+              <Network size={13} className="inline-icon" aria-hidden="true" />
+              <span>Canvas</span>
+            </button>
+            <button
+              type="button"
+              className="kb-workspace-bots-rail-add-btn"
+              onClick={() => setIsCreateBotOpen(true)}
+              aria-label="Create Bot"
+              title="Create Bot"
+              data-testid="chat-bots-panel-create-btn"
+            >
+              <Plus size={15} aria-hidden="true" />
+            </button>
+          </div>
 
-        <div className="kb-canvas-bot-list kb-workspace-bots-rail-list" role="list">
-          {kbBots.length === 0 ? (
-            <div className="empty-note" style={{ padding: '16px 12px' }}>
-              No active Bots in this Knowledge Base.
-            </div>
-          ) : (
-            kbBots.map((item) => {
-              const isSelected = item.id === botId
-              const subtitle = item.description.trim() || item.modelId
-              return (
-                <button
+          <div className="kb-canvas-bot-list kb-workspace-bots-rail-list" role="list">
+            {kbBots.length === 0 ? (
+              <div className="empty-note" style={{ padding: '16px 12px' }}>
+                No active Bots in this Knowledge Base.
+              </div>
+            ) : (
+              kbBots.map((item) => (
+                <WorkspaceBotRailItem
                   key={item.id}
-                  type="button"
-                  role="listitem"
-                  className={`kb-canvas-bot-item ${isSelected ? 'active' : ''}`}
-                  onClick={() => {
+                  item={item}
+                  isSelected={item.id === botId}
+                  onSelect={() => {
                     if (item.id !== botId) {
                       navigate(`/knowledge-bases/${kb.id}/bots/${item.id}/conversations`)
                     }
                   }}
-                  data-testid={`chat-panel-bot-${item.id}`}
-                >
-                  <span className="kb-canvas-bot-avatar" aria-hidden="true">
-                    {getBotInitials(item.name)}
-                  </span>
-                  <span className="kb-canvas-bot-copy">
-                    <strong>{item.name}</strong>
-                    <small>{subtitle}</small>
-                  </span>
-                  <ChevronRight size={15} className="chevron" aria-hidden="true" />
-                </button>
-              )
-            })
-          )}
-        </div>
-      </aside>
+                />
+              ))
+            )}
+          </div>
+        </aside>
 
-      {workspaceBody}
+        {workspaceBody}
 
-      <CreateBotModal
-        isOpen={isCreateBotOpen}
-        onClose={() => setIsCreateBotOpen(false)}
-        createBotFn={createBot}
-        knowledgeBaseName={kb.name}
-        onSuccess={(created) => {
-          void refreshBots()
-          navigate(`/knowledge-bases/${kb.id}/bots/${created.id}/conversations`)
-        }}
-      />
-    </div>
+        <CreateBotModal
+          isOpen={isCreateBotOpen}
+          onClose={() => setIsCreateBotOpen(false)}
+          createBotFn={createBot}
+          knowledgeBaseName={kb.name}
+          withoutKnowledgeBase={withoutKnowledgeBase}
+          onSuccess={(created) => {
+            void refreshBots()
+            navigate(`/knowledge-bases/${kb.id}/bots/${created.id}/conversations`)
+          }}
+        />
+      </div>
+    </BotSessionProviderIfMissing>
   )
 }
