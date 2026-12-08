@@ -363,13 +363,27 @@ export class ProviderRegistry {
       )
     }
 
+    const previousEntry = this.discoveredByConnection.get(connectionId)
+    let changed = !previousEntry || previousEntry.providerId !== providerId || previousEntry.models.size !== sanitizedMap.size
+    if (!changed && previousEntry) {
+      for (const [id, nextModel] of sanitizedMap) {
+        const prevModel = previousEntry.models.get(id)
+        if (!prevModel || JSON.stringify(prevModel) !== JSON.stringify(nextModel)) {
+          changed = true
+          break
+        }
+      }
+    }
+
     this.discoveredByConnection.set(connectionId, {
       providerId,
       models: sanitizedMap,
       updatedAt: Date.now()
     })
 
-    this.savePersistedDiscoveredModels()
+    if (changed) {
+      this.savePersistedDiscoveredModels()
+    }
   }
 
   /**

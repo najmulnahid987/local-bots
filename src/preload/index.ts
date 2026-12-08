@@ -803,6 +803,181 @@ export function normalizeConversationBridgeError(error: unknown): ConversationBr
   return new ConversationBridgeError(rawMsg, 'CONVERSATION_ERROR', false)
 }
 
+export async function executeConversationStreamTurn(
+  ipc: Pick<typeof ipcRenderer, 'invoke' | 'on' | 'removeListener'>,
+  channel: string,
+  invokePayload: Record<string, unknown>,
+  requestId: string,
+  onEvent?: (event: PublicConversationTurnEvent) => void,
+  portTransferTimeoutMs = 10_000
+): Promise<ConversationTurnResultDto> {
+  let transferredPort: MessagePort | null = null
+  let portSettled = false
+  let portTimer: ReturnType<typeof setTimeout> | null = null
+  let resolvePort!: (port: MessagePort) => void
+  let rejectPort!: (err: Error) => void
+
+  const portPromise = new Promise<MessagePort>((resolve, reject) => {
+    resolvePort = resolve
+    rejectPort = reject
+  })
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const onStreamPort = (event: any, data: unknown): void => {
+    const payload = data as { requestId?: string } | undefined
+    if (payload?.requestId === requestId && event.ports && event.ports[0]) {
+      if (portSettled) {
+        try {
+          event.ports[0].close()
+        } catch {
+          // Ignore duplicate port close error
+        }
+        return
+      }
+      portSettled = true
+      if (portTimer) {
+        clearTimeout(portTimer)
+        portTimer = null
+      }
+      ipc.removeListener(CONVERSATION_IPC_CHANNELS.STREAM_PORT, onStreamPort)
+      transferredPort = event.ports[0]
+      resolvePort(event.ports[0])
+    }
+  }
+
+  const cleanupPortWait = (): void => {
+    if (portTimer) {
+      clearTimeout(portTimer)
+      portTimer = null
+    }
+    ipc.removeListener(CONVERSATION_IPC_CHANNELS.STREAM_PORT, onStreamPort)
+  }
+
+  ipc.on(CONVERSATION_IPC_CHANNELS.STREAM_PORT, onStreamPort)
+
+  try {
+    await ipc.invoke(channel, invokePayload)
+    if (!portSettled) {
+      portTimer = setTimeout(() => {
+        if (portSettled) return
+        portSettled = true
+        cleanupPortWait()
+        rejectPort(
+          new ConversationBridgeError(
+            'Timeout waiting for stream port transfer',
+            'STREAM_TIMEOUT'
+          )
+        )
+      }, portTransferTimeoutMs)
+    }
+    transferredPort = await portPromise
+  } catch (err) {
+    if (!portSettled) {
+      portSettled = true
+      // Prevent unhandled rejection if portPromise is never awaited
+      portPromise.catch(() => {})
+    }
+    cleanupPortWait()
+    if (transferredPort) {
+      try {
+        ;(transferredPort as MessagePort).close()
+      } catch {
+        // Ignore close error
+      }
+    }
+    throw normalizeConversationBridgeError(err)
+  }
+
+  const activePort = transferredPort
+  return new Promise<ConversationTurnResultDto>((resolve, reject) => {
+    let isDone = false
+
+    const cleanupActivePort = (): void => {
+      activePort.onmessage = null
+      activePort.onmessageerror = null
+      if (typeof activePort.removeEventListener === 'function') {
+        activePort.removeEventListener('close', onPortClose)
+      }
+      try {
+        activePort.close()
+      } catch {
+        // Ignore port close errors
+      }
+    }
+
+    const settleError = (bridgeError: ConversationBridgeError): void => {
+      if (isDone) return
+      isDone = true
+      cleanupActivePort()
+      reject(bridgeError)
+    }
+
+    const onPortClose = (): void => {
+      settleError(
+        new ConversationBridgeError(
+          'Stream channel closed unexpectedly before completion.',
+          'STREAM_CLOSED',
+          true
+        )
+      )
+    }
+
+    activePort.onmessageerror = () => {
+      settleError(
+        new ConversationBridgeError(
+          'Stream channel encountered a message error.',
+          'STREAM_ERROR',
+          true
+        )
+      )
+    }
+
+    if (typeof activePort.addEventListener === 'function') {
+      activePort.addEventListener('close', onPortClose, { once: true })
+    }
+
+    activePort.onmessage = (event: MessageEvent<PublicConversationTurnEvent>) => {
+      if (isDone) return
+      const chunk = event.data
+      if (!chunk || typeof chunk !== 'object' || typeof chunk.type !== 'string') {
+        return
+      }
+      try {
+        onEvent?.(chunk)
+      } catch {
+        // Callback execution error ignored
+      }
+
+      if (chunk.type === 'finish') {
+        isDone = true
+        cleanupActivePort()
+        resolve({
+          userMessage: chunk.userMessage,
+          assistantMessage: chunk.message,
+          finishReason: chunk.finishReason,
+          durationMs: chunk.durationMs,
+          usage: chunk.usage
+        })
+      } else if (chunk.type === 'error') {
+        const bridgeError = new ConversationBridgeError(
+          chunk.error.message,
+          chunk.error.code,
+          chunk.error.retryable
+        )
+        if ('partialMessage' in chunk && chunk.partialMessage) {
+          ;(bridgeError as unknown as { partialMessage?: MessageDto }).partialMessage =
+            chunk.partialMessage
+        }
+        settleError(bridgeError)
+      }
+    }
+
+    if (typeof activePort.start === 'function') {
+      activePort.start()
+    }
+  })
+}
+
 /**
  * Creates the typed ConversationApi bridge wrapping ipcRenderer.
  * Encapsulates MessageChannel port creation, event streaming, cleanup, and cancellation.
@@ -904,97 +1079,18 @@ export function createConversationApi(ipc: typeof ipcRenderer): ConversationApi 
       onEvent?: (event: PublicConversationTurnEvent) => void
     ): Promise<ConversationTurnResultDto> => {
       const requestId = request.requestId ?? crypto.randomUUID()
-      let port: MessagePort | null = null
-
-      const portPromise = new Promise<MessagePort>((resolve, reject) => {
-        let timer: ReturnType<typeof setTimeout> | null = null
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const onStreamPort = (event: any, data: unknown): void => {
-          const payload = data as { requestId?: string } | undefined
-          if (payload?.requestId === requestId && event.ports && event.ports[0]) {
-            if (timer) clearTimeout(timer)
-            ipc.removeListener(CONVERSATION_IPC_CHANNELS.STREAM_PORT, onStreamPort)
-            resolve(event.ports[0])
-          }
-        }
-        ipc.on(CONVERSATION_IPC_CHANNELS.STREAM_PORT, onStreamPort)
-
-        timer = setTimeout(() => {
-          ipc.removeListener(CONVERSATION_IPC_CHANNELS.STREAM_PORT, onStreamPort)
-          reject(
-            new ConversationBridgeError(
-              'Timeout waiting for stream port transfer',
-              'STREAM_TIMEOUT'
-            )
-          )
-        }, 10000)
-      })
-
-      try {
-        await ipc.invoke(CONVERSATION_IPC_CHANNELS.SEND_MESSAGE, {
+      return executeConversationStreamTurn(
+        ipc,
+        CONVERSATION_IPC_CHANNELS.SEND_MESSAGE,
+        {
           requestId,
           conversationId: request.conversationId,
           content: request.content,
           contentFormat: request.contentFormat
-        })
-        port = await portPromise
-      } catch (err) {
-        throw normalizeConversationBridgeError(err)
-      }
-
-      return new Promise<ConversationTurnResultDto>((resolve, reject) => {
-        let isDone = false
-
-        port!.onmessage = (event: MessageEvent<PublicConversationTurnEvent>) => {
-          if (isDone) return
-          const chunk = event.data
-          if (!chunk || typeof chunk !== 'object' || typeof chunk.type !== 'string') {
-            return
-          }
-          try {
-            onEvent?.(chunk)
-          } catch {
-            // Callback execution error ignored
-          }
-
-          if (chunk.type === 'finish') {
-            isDone = true
-            try {
-              port?.close()
-            } catch {
-              // Ignore port close errors
-            }
-            resolve({
-              userMessage: chunk.userMessage,
-              assistantMessage: chunk.message,
-              finishReason: chunk.finishReason,
-              durationMs: chunk.durationMs,
-              usage: chunk.usage
-            })
-          } else if (chunk.type === 'error') {
-            isDone = true
-            try {
-              port?.close()
-            } catch {
-              // Ignore port close errors
-            }
-            const bridgeError = new ConversationBridgeError(
-              chunk.error.message,
-              chunk.error.code,
-              chunk.error.retryable
-            )
-            if ('partialMessage' in chunk && chunk.partialMessage) {
-              ;(bridgeError as unknown as { partialMessage?: MessageDto }).partialMessage =
-                chunk.partialMessage
-            }
-            reject(bridgeError)
-          }
-        }
-
-        if (typeof port!.start === 'function') {
-          port!.start()
-        }
-      })
+        },
+        requestId,
+        onEvent
+      )
     },
 
     retryLastUserMessage: async (
@@ -1002,96 +1098,17 @@ export function createConversationApi(ipc: typeof ipcRenderer): ConversationApi 
       onEvent?: (event: PublicConversationTurnEvent) => void
     ): Promise<ConversationTurnResultDto> => {
       const requestId = request.requestId ?? crypto.randomUUID()
-      let port: MessagePort | null = null
-
-      const portPromise = new Promise<MessagePort>((resolve, reject) => {
-        let timer: ReturnType<typeof setTimeout> | null = null
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const onStreamPort = (event: any, data: unknown): void => {
-          const payload = data as { requestId?: string } | undefined
-          if (payload?.requestId === requestId && event.ports && event.ports[0]) {
-            if (timer) clearTimeout(timer)
-            ipc.removeListener(CONVERSATION_IPC_CHANNELS.STREAM_PORT, onStreamPort)
-            resolve(event.ports[0])
-          }
-        }
-        ipc.on(CONVERSATION_IPC_CHANNELS.STREAM_PORT, onStreamPort)
-
-        timer = setTimeout(() => {
-          ipc.removeListener(CONVERSATION_IPC_CHANNELS.STREAM_PORT, onStreamPort)
-          reject(
-            new ConversationBridgeError(
-              'Timeout waiting for stream port transfer',
-              'STREAM_TIMEOUT'
-            )
-          )
-        }, 10000)
-      })
-
-      try {
-        await ipc.invoke(CONVERSATION_IPC_CHANNELS.RETRY_LAST_USER_MESSAGE, {
+      return executeConversationStreamTurn(
+        ipc,
+        CONVERSATION_IPC_CHANNELS.RETRY_LAST_USER_MESSAGE,
+        {
           requestId,
           conversationId: request.conversationId,
           messageId: request.messageId
-        })
-        port = await portPromise
-      } catch (err) {
-        throw normalizeConversationBridgeError(err)
-      }
-
-      return new Promise<ConversationTurnResultDto>((resolve, reject) => {
-        let isDone = false
-
-        port!.onmessage = (event: MessageEvent<PublicConversationTurnEvent>) => {
-          if (isDone) return
-          const chunk = event.data
-          if (!chunk || typeof chunk !== 'object' || typeof chunk.type !== 'string') {
-            return
-          }
-          try {
-            onEvent?.(chunk)
-          } catch {
-            // Callback execution error ignored
-          }
-
-          if (chunk.type === 'finish') {
-            isDone = true
-            try {
-              port?.close()
-            } catch {
-              // Ignore port close errors
-            }
-            resolve({
-              userMessage: chunk.userMessage,
-              assistantMessage: chunk.message,
-              finishReason: chunk.finishReason,
-              durationMs: chunk.durationMs,
-              usage: chunk.usage
-            })
-          } else if (chunk.type === 'error') {
-            isDone = true
-            try {
-              port?.close()
-            } catch {
-              // Ignore port close errors
-            }
-            const bridgeError = new ConversationBridgeError(
-              chunk.error.message,
-              chunk.error.code,
-              chunk.error.retryable
-            )
-            if ('partialMessage' in chunk && chunk.partialMessage) {
-              ;(bridgeError as unknown as { partialMessage?: MessageDto }).partialMessage =
-                chunk.partialMessage
-            }
-            reject(bridgeError)
-          }
-        }
-
-        if (typeof port!.start === 'function') {
-          port!.start()
-        }
-      })
+        },
+        requestId,
+        onEvent
+      )
     },
 
     cancelGeneration: async (request: CancelGenerationIpcRequest | string): Promise<void> => {

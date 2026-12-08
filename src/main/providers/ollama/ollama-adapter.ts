@@ -12,7 +12,12 @@ import type {
   TokenUsage,
   ToolCall
 } from '../types'
-import { ProviderAdapterError, sanitizeOllamaError } from './errors'
+import {
+  createOllamaTimeoutError,
+  ProviderAdapterError,
+  sanitizeOllamaError,
+  type OllamaTimeoutCategory
+} from './errors'
 import {
   assertNoOllamaRedirect,
   buildValidatedOllamaApiUrl,
@@ -31,6 +36,7 @@ import {
   DEFAULT_OLLAMA_CONNECTION_TEST_TIMEOUT_MS,
   DEFAULT_OLLAMA_DISCOVERY_TIMEOUT_MS,
   DEFAULT_OLLAMA_GENERATION_TIMEOUT_MS,
+  DEFAULT_OLLAMA_TOTAL_GENERATION_TIMEOUT_MS,
   DEFAULT_OLLAMA_PULL_TIMEOUT_MS,
   DEFAULT_OLLAMA_SHOW_TIMEOUT_MS,
   ollamaChatResponseSchema,
@@ -46,40 +52,78 @@ import { providerRegistry } from '../provider-registry'
 
 function composeTimeoutAbortSignal(
   timeoutMs: number,
-  callerSignal?: AbortSignal
+  callerSignal?: AbortSignal,
+  totalDeadlineMs?: number,
+  initialCategory: OllamaTimeoutCategory = 'endpoint'
 ): {
   signal: AbortSignal
   isTimedOut: () => boolean
+  getTimeoutReason: () => 'idle' | 'total' | null
+  getTimeoutCategory: () => OllamaTimeoutCategory | null
   isCallerAborted: () => boolean
+  markStreamStarted: () => void
   touch: () => void
   cleanup: () => void
 } {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
+  let totalTimer: ReturnType<typeof setTimeout> | undefined
   let timedOut = false
+  let timeoutReason: 'idle' | 'total' | null = null
+  let activeCategory: OllamaTimeoutCategory = initialCategory
+  let firedCategory: OllamaTimeoutCategory | null = null
   let callerAborted = false
 
-  const clearTimer = (): void => {
+  const clearIdleTimer = (): void => {
     if (timer) {
       clearTimeout(timer)
       timer = undefined
     }
   }
 
-  const scheduleTimeout = (): void => {
-    clearTimer()
+  const clearTotalTimer = (): void => {
+    if (totalTimer) {
+      clearTimeout(totalTimer)
+      totalTimer = undefined
+    }
+  }
+
+  const clearTimers = (): void => {
+    clearIdleTimer()
+    clearTotalTimer()
+  }
+
+  const abortForTimeout = (
+    reason: 'idle' | 'total',
+    category: OllamaTimeoutCategory,
+    message: string
+  ): void => {
+    if (callerAborted || controller.signal.aborted) {
+      return
+    }
+    timedOut = true
+    timeoutReason = reason
+    firedCategory = category
+    clearTimers()
+    if (callerSignal) {
+      callerSignal.removeEventListener('abort', onCallerAbort)
+    }
+    controller.abort(createOllamaTimeoutError(category, message))
+  }
+
+  const scheduleIdleTimeout = (): void => {
+    clearIdleTimer()
     timer = setTimeout(() => {
       timer = undefined
-      if (callerAborted || controller.signal.aborted) {
-        return
-      }
-      timedOut = true
-      if (callerSignal) {
-        callerSignal.removeEventListener('abort', onCallerAbort)
-      }
-      controller.abort(
-        new DOMException(`Ollama request timed out after ${timeoutMs}ms.`, 'TimeoutError')
-      )
+      const msg =
+        activeCategory === 'initial_response'
+          ? `Ollama initial response timed out after ${timeoutMs}ms.`
+          : activeCategory === 'connection'
+            ? `Ollama server connection timed out after ${timeoutMs}ms.`
+            : activeCategory === 'stream_idle'
+              ? `Ollama stream stalled with no data for ${timeoutMs}ms.`
+              : `Ollama request timed out after ${timeoutMs}ms.`
+      abortForTimeout('idle', activeCategory, msg)
     }, timeoutMs)
   }
 
@@ -88,7 +132,7 @@ function composeTimeoutAbortSignal(
       return
     }
     callerAborted = true
-    clearTimer()
+    clearTimers()
     controller.abort(
       callerSignal?.reason ?? new DOMException('Request aborted by caller.', 'AbortError')
     )
@@ -100,7 +144,10 @@ function composeTimeoutAbortSignal(
       return {
         signal: controller.signal,
         isTimedOut: () => false,
+        getTimeoutReason: () => null,
+        getTimeoutCategory: () => null,
         isCallerAborted: () => true,
+        markStreamStarted: () => {},
         touch: () => {},
         cleanup: () => {}
       }
@@ -108,19 +155,40 @@ function composeTimeoutAbortSignal(
     callerSignal.addEventListener('abort', onCallerAbort, { once: true })
   }
 
-  scheduleTimeout()
+  scheduleIdleTimeout()
+  if (typeof totalDeadlineMs === 'number' && totalDeadlineMs > 0 && Number.isFinite(totalDeadlineMs)) {
+    totalTimer = setTimeout(() => {
+      totalTimer = undefined
+      abortForTimeout(
+        'total',
+        'total_deadline',
+        `Ollama generation exceeded total request deadline of ${totalDeadlineMs}ms.`
+      )
+    }, totalDeadlineMs)
+  }
 
   return {
     signal: controller.signal,
     isTimedOut: () => timedOut,
+    getTimeoutReason: () => timeoutReason,
+    getTimeoutCategory: () => firedCategory,
     isCallerAborted: () => callerAborted,
+    markStreamStarted: () => {
+      if (!timedOut && !callerAborted && !controller.signal.aborted) {
+        activeCategory = 'stream_idle'
+        scheduleIdleTimeout()
+      }
+    },
     touch: () => {
       if (!timedOut && !callerAborted && !controller.signal.aborted) {
-        scheduleTimeout()
+        if (activeCategory === 'initial_response') {
+          activeCategory = 'stream_idle'
+        }
+        scheduleIdleTimeout()
       }
     },
     cleanup: () => {
-      clearTimer()
+      clearTimers()
       if (callerSignal) {
         callerSignal.removeEventListener('abort', onCallerAbort)
       }
@@ -133,13 +201,24 @@ function resolveExecutionError(
   timeoutMs: number,
   isTimedOut: () => boolean,
   isCallerAborted: () => boolean,
-  callerSignal?: AbortSignal
+  callerSignal?: AbortSignal,
+  getTimeoutReason?: () => 'idle' | 'total' | null,
+  totalTimeoutMs?: number,
+  getTimeoutCategory?: () => OllamaTimeoutCategory | null
 ): unknown {
-  if (isTimedOut()) {
-    return new DOMException(`Ollama request timed out after ${timeoutMs}ms.`, 'TimeoutError')
-  }
   if (isCallerAborted() || callerSignal?.aborted) {
     return new DOMException('Ollama request was cancelled.', 'AbortError')
+  }
+  if (isTimedOut()) {
+    const category = getTimeoutCategory?.() ?? 'endpoint'
+    const reason = getTimeoutReason?.()
+    if (reason === 'total' && totalTimeoutMs) {
+      return createOllamaTimeoutError(
+        'total_deadline',
+        `Ollama generation exceeded total request deadline of ${totalTimeoutMs}ms.`
+      )
+    }
+    return createOllamaTimeoutError(category, `Ollama request timed out after ${timeoutMs}ms.`)
   }
   return err
 }
@@ -254,8 +333,17 @@ export class OllamaAdapter implements ProviderAdapter {
   private readonly discoveryTimeoutMs: number
   private readonly showTimeoutMs: number
   private readonly generationTimeoutMs: number
+  private readonly generationTotalTimeoutMs: number
   private readonly pullTimeoutMs: number
   private readonly thinkingCapabilityCache = new Map<string, boolean>()
+  private readonly modelShowCache = new Map<
+    string,
+    {
+      readonly digest: string
+      readonly modifiedAt: string
+      readonly descriptor: ModelDescriptor
+    }
+  >()
 
   constructor(options: OllamaAdapterOptions = {}) {
     this.baseURL = validateOllamaBaseUrl(options.baseURL ?? OLLAMA_DEFAULT_BASE_URL)
@@ -265,6 +353,8 @@ export class OllamaAdapter implements ProviderAdapter {
     this.discoveryTimeoutMs = options.discoveryTimeoutMs ?? DEFAULT_OLLAMA_DISCOVERY_TIMEOUT_MS
     this.showTimeoutMs = options.showTimeoutMs ?? DEFAULT_OLLAMA_SHOW_TIMEOUT_MS
     this.generationTimeoutMs = options.generationTimeoutMs ?? DEFAULT_OLLAMA_GENERATION_TIMEOUT_MS
+    this.generationTotalTimeoutMs =
+      options.generationTotalTimeoutMs ?? DEFAULT_OLLAMA_TOTAL_GENERATION_TIMEOUT_MS
     this.pullTimeoutMs = options.pullTimeoutMs ?? DEFAULT_OLLAMA_PULL_TIMEOUT_MS
   }
 
@@ -280,7 +370,18 @@ export class OllamaAdapter implements ProviderAdapter {
     callerSignal?: AbortSignal
   ): Promise<Response> {
     const targetUrl = buildValidatedOllamaApiUrl(baseUrl, apiPath)
-    const composed = composeTimeoutAbortSignal(timeoutMs, callerSignal)
+    const timeoutCategory: OllamaTimeoutCategory =
+      apiPath === '/api/version' || apiPath === '/api/ps'
+        ? 'connection'
+        : apiPath === '/api/chat'
+          ? 'initial_response'
+          : 'endpoint'
+    const composed = composeTimeoutAbortSignal(
+      timeoutMs,
+      callerSignal,
+      undefined,
+      timeoutCategory
+    )
 
     try {
       const response = await this.fetchFn(targetUrl, {
@@ -297,7 +398,10 @@ export class OllamaAdapter implements ProviderAdapter {
         timeoutMs,
         composed.isTimedOut,
         composed.isCallerAborted,
-        callerSignal
+        callerSignal,
+        composed.getTimeoutReason,
+        undefined,
+        composed.getTimeoutCategory
       )
     } finally {
       composed.cleanup()
@@ -673,6 +777,20 @@ export class OllamaAdapter implements ProviderAdapter {
     return this.discoverEndpointModelMetadata(this.baseURL, signal)
   }
 
+  public invalidateModelDiscoveryCache(endpointUrl?: string): void {
+    if (!endpointUrl) {
+      this.modelShowCache.clear()
+      return
+    }
+    const baseUrl = this.resolveTargetBaseUrl(endpointUrl)
+    const prefix = `${baseUrl}::`
+    for (const key of this.modelShowCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.modelShowCache.delete(key)
+      }
+    }
+  }
+
   public async discoverEndpointModelMetadata(
     endpointUrl: string,
     signal?: AbortSignal
@@ -687,18 +805,71 @@ export class OllamaAdapter implements ProviderAdapter {
         signal
       )
       const entries = parseOllamaTagsResponse(data)
-      const descriptors: ModelDescriptor[] = []
-      for (const entry of entries) {
+      const prefix = `${baseUrl}::`
+      const activeKeys = new Set<string>()
+      const descriptors: Array<ModelDescriptor | undefined> = new Array(entries.length)
+      const uncachedIndices: number[] = []
+
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i]
         const exactId = (entry.name || entry.model || '').trim()
-        let showData: OllamaShowResponse | undefined
-        try {
-          showData = await this.showModel(exactId, baseUrl, signal)
-        } catch {
-          // Preserve model entry with conservative defaults if /api/show fails on one model
+        const cacheKey = `${prefix}${exactId}`
+        activeKeys.add(cacheKey)
+        const digest = (entry.digest ?? '').trim()
+        const modifiedAt = (entry.modified_at ?? '').trim()
+        const cached = this.modelShowCache.get(cacheKey)
+        const digestMatch = digest.length > 0 ? cached?.digest === digest : cached?.digest === ''
+        const modifiedMatch =
+          modifiedAt.length > 0 ? cached?.modifiedAt === modifiedAt : cached?.modifiedAt === ''
+        if (
+          cached &&
+          (digest.length > 0 || modifiedAt.length > 0) &&
+          digestMatch &&
+          modifiedMatch
+        ) {
+          descriptors[i] = cached.descriptor
+        } else {
+          uncachedIndices.push(i)
         }
-        descriptors.push(buildOllamaModelDescriptor(entry, showData))
       }
-      return descriptors
+
+      // Evict deleted models from /api/show cache for this endpoint
+      for (const key of this.modelShowCache.keys()) {
+        if (key.startsWith(prefix) && !activeKeys.has(key)) {
+          this.modelShowCache.delete(key)
+        }
+      }
+
+      // Fetch missing or changed model metadata with bounded concurrency (max 4)
+      if (uncachedIndices.length > 0) {
+        const concurrency = Math.min(4, uncachedIndices.length)
+        let cursor = 0
+        const runWorker = async (): Promise<void> => {
+          while (cursor < uncachedIndices.length) {
+            const idx = uncachedIndices[cursor++]
+            const entry = entries[idx]
+            const exactId = (entry.name || entry.model || '').trim()
+            let showData: OllamaShowResponse | undefined
+            try {
+              showData = await this.showModel(exactId, baseUrl, signal)
+            } catch {
+              // Preserve model entry with conservative defaults if /api/show fails on one model
+            }
+            const descriptor = buildOllamaModelDescriptor(entry, showData)
+            descriptors[idx] = descriptor
+            if (showData) {
+              this.modelShowCache.set(`${prefix}${exactId}`, {
+                digest: (entry.digest ?? '').trim(),
+                modifiedAt: (entry.modified_at ?? '').trim(),
+                descriptor
+              })
+            }
+          }
+        }
+        await Promise.all(Array.from({ length: concurrency }, () => runWorker()))
+      }
+
+      return descriptors.filter((d): d is ModelDescriptor => d !== undefined)
     } catch (err) {
       throw new ProviderAdapterError(sanitizeOllamaError(err))
     }
@@ -845,6 +1016,9 @@ export class OllamaAdapter implements ProviderAdapter {
       }
       return
     }
+
+    // Response headers arrived: switch timeout phase from initial_response to stream_idle
+    composed.markStreamStarted()
 
     const reader = response.body.getReader()
     const decoder = new TextDecoder('utf-8', { fatal: false })
@@ -1082,6 +1256,8 @@ export class OllamaAdapter implements ProviderAdapter {
         }
       }
 
+      this.modelShowCache.delete(`${baseUrl}::${idCheck.data}`)
+      this.thinkingCapabilityCache.delete(`${baseUrl}::${idCheck.data}`)
       return { deleted: true, modelId: idCheck.data }
     } catch (err) {
       throw new ProviderAdapterError(sanitizeOllamaError(err, { modelId: idCheck.data }))
@@ -1482,7 +1658,12 @@ export class OllamaAdapter implements ProviderAdapter {
       return
     }
 
-    const composed = composeTimeoutAbortSignal(this.generationTimeoutMs, options.abortSignal)
+    const composed = composeTimeoutAbortSignal(
+      this.generationTimeoutMs,
+      options.abortSignal,
+      this.generationTotalTimeoutMs,
+      'initial_response'
+    )
     const requestBody = this.buildChatRequestBody(
       options,
       true,
@@ -1507,7 +1688,10 @@ export class OllamaAdapter implements ProviderAdapter {
         this.generationTimeoutMs,
         composed.isTimedOut,
         composed.isCallerAborted,
-        options.abortSignal
+        options.abortSignal,
+        composed.getTimeoutReason,
+        this.generationTotalTimeoutMs,
+        composed.getTimeoutCategory
       )
       yield {
         type: 'error',
@@ -1550,6 +1734,9 @@ export class OllamaAdapter implements ProviderAdapter {
       }
       return
     }
+
+    // Response headers arrived: switch timeout phase from initial_response to stream_idle
+    composed.markStreamStarted()
 
     const reader = response.body.getReader()
     const decoder = new TextDecoder('utf-8', { fatal: false })
@@ -1651,20 +1838,6 @@ export class OllamaAdapter implements ProviderAdapter {
       while (true) {
         const { value, done } = await reader.read()
 
-        if (composed.isTimedOut()) {
-          yield {
-            type: 'error',
-            error: sanitizeOllamaError(
-              new DOMException(
-                `Ollama request timed out after ${this.generationTimeoutMs}ms.`,
-                'TimeoutError'
-              ),
-              { modelId: idCheck.data }
-            )
-          }
-          return
-        }
-
         if (composed.isCallerAborted() || options.abortSignal?.aborted) {
           yield {
             type: 'error',
@@ -1672,6 +1845,21 @@ export class OllamaAdapter implements ProviderAdapter {
               new DOMException('Ollama request was cancelled.', 'AbortError'),
               { modelId: idCheck.data }
             )
+          }
+          return
+        }
+
+        if (composed.isTimedOut()) {
+          const category = composed.getTimeoutCategory() ?? 'stream_idle'
+          const timeoutMsg =
+            category === 'total_deadline'
+              ? `Ollama generation exceeded total request deadline of ${this.generationTotalTimeoutMs}ms.`
+              : `Ollama stream stalled with no data for ${this.generationTimeoutMs}ms.`
+          yield {
+            type: 'error',
+            error: sanitizeOllamaError(createOllamaTimeoutError(category, timeoutMsg), {
+              modelId: idCheck.data
+            })
           }
           return
         }
@@ -1726,7 +1914,10 @@ export class OllamaAdapter implements ProviderAdapter {
         this.generationTimeoutMs,
         composed.isTimedOut,
         composed.isCallerAborted,
-        options.abortSignal
+        options.abortSignal,
+        composed.getTimeoutReason,
+        this.generationTotalTimeoutMs,
+        composed.getTimeoutCategory
       )
       yield {
         type: 'error',
@@ -1738,6 +1929,11 @@ export class OllamaAdapter implements ProviderAdapter {
         await reader.cancel()
       } catch {
         // Ignore reader cleanup errors
+      }
+      try {
+        reader.releaseLock()
+      } catch {
+        // Ignore reader lock release errors
       }
     }
   }

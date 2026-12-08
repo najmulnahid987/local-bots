@@ -601,6 +601,7 @@ export class BotSessionStore {
 
     this.updateChatState(conversationId, undefined, (prev) => ({
       ...prev,
+      stage: 'streaming',
       firstVisibleTextMs: firstMsUpdate !== undefined ? firstMsUpdate : prev.firstVisibleTextMs,
       streamingText: prev.streamingText + chunk
     }))
@@ -658,12 +659,13 @@ export class BotSessionStore {
           stage: event.stage
         }))
       } else if (event.type === 'text_delta') {
-        this.updateChatState(conversationId, resolvedBotId, (prev) =>
-          prev.stage === 'streaming' ? prev : { ...prev, stage: 'streaming' }
-        )
         if (event.textDelta.length > 0) {
           meta.pendingDelta += event.textDelta
           this.scheduleDeltaFlush(conversationId, requestId)
+        } else {
+          this.updateChatState(conversationId, resolvedBotId, (prev) =>
+            prev.stage === 'streaming' ? prev : { ...prev, stage: 'streaming' }
+          )
         }
       } else if (event.type === 'finish') {
         this.cancelScheduledFlush(meta)
@@ -688,6 +690,7 @@ export class BotSessionStore {
           stage: isCancelled ? 'cancelled' : 'failed',
           error: turnError,
           isGenerating: false,
+          streamingText: '',
           pendingUserMessage: null,
           lastPartialMessage: event.partialMessage ?? prev.lastPartialMessage,
           completionVersion: event.partialMessage ? prev.completionVersion + 1 : prev.completionVersion
@@ -807,6 +810,7 @@ export class BotSessionStore {
             partialMessage: turnError.partialMessage ?? prev.error?.partialMessage
           },
           isGenerating: false,
+          streamingText: '',
           activeRequestId: null,
           pendingUserMessage: null,
           lastPartialMessage:
@@ -912,6 +916,7 @@ export class BotSessionStore {
             partialMessage: turnError.partialMessage ?? prev.error?.partialMessage
           },
           isGenerating: false,
+          streamingText: '',
           activeRequestId: null,
           pendingUserMessage: null,
           lastPartialMessage:

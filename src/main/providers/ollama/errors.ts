@@ -22,9 +22,28 @@ export function redactOllamaErrorText(message: string): string {
     .slice(0, MAX_SANITIZED_LENGTH)
 }
 
+export type OllamaTimeoutCategory =
+  | 'connection'
+  | 'endpoint'
+  | 'initial_response'
+  | 'stream_idle'
+  | 'total_deadline'
+
+export function createOllamaTimeoutError(
+  category: OllamaTimeoutCategory,
+  message: string
+): Error {
+  const err = new DOMException(message, 'TimeoutError') as DOMException & {
+    timeoutCategory?: OllamaTimeoutCategory
+  }
+  err.timeoutCategory = category
+  return err
+}
+
 interface CollectedMetadata {
   readonly adapterError?: ProviderError
   readonly statusCode?: number
+  readonly timeoutCategory?: OllamaTimeoutCategory
   readonly names: readonly string[]
   readonly errorCodes: readonly string[]
   readonly messagesRaw: readonly string[]
@@ -40,6 +59,7 @@ function collectMetadata(err: unknown, statusCodeOverride?: number): CollectedMe
   const messagesLower: string[] = []
   let statusCode = statusCodeOverride
   let adapterError: ProviderError | undefined
+  let timeoutCategory: OllamaTimeoutCategory | undefined
 
   const visit = (node: unknown, depth: number): void => {
     if (node == null || depth > 6 || visited.has(node)) {
@@ -69,6 +89,15 @@ function collectMetadata(err: unknown, statusCodeOverride?: number): CollectedMe
 
     const obj = node as Record<string, unknown>
 
+    if (
+      typeof obj.timeoutCategory === 'string' &&
+      timeoutCategory === undefined &&
+      ['connection', 'endpoint', 'initial_response', 'stream_idle', 'total_deadline'].includes(
+        obj.timeoutCategory
+      )
+    ) {
+      timeoutCategory = obj.timeoutCategory as OllamaTimeoutCategory
+    }
     if (typeof obj.name === 'string' && obj.name.trim().length > 0) {
       names.push(obj.name.trim())
     }
@@ -100,6 +129,7 @@ function collectMetadata(err: unknown, statusCodeOverride?: number): CollectedMe
   return {
     adapterError,
     statusCode,
+    timeoutCategory,
     names,
     errorCodes,
     messagesRaw,
@@ -143,17 +173,33 @@ export function sanitizeOllamaError(
       meta.adapterError.details
     )
   } else if (
+    meta.timeoutCategory !== undefined ||
     meta.names.includes('TimeoutError') ||
     meta.errorCodes.some((c) => c === 'ETIMEDOUT' || c === 'UND_ERR_CONNECT_TIMEOUT') ||
     meta.combinedTextLower.includes('timed out') ||
     meta.combinedTextLower.includes('timeout')
   ) {
-    normalized = makeError(
-      'TIMEOUT',
-      'Local Ollama request timed out. Ensure the Ollama server is responsive.',
-      true,
-      meta.statusCode
-    )
+    let timeoutMessage =
+      'Local Ollama server did not respond in time. Check that Ollama is running.'
+    if (
+      meta.timeoutCategory === 'connection' ||
+      meta.errorCodes.some((c) => c === 'ETIMEDOUT' || c === 'UND_ERR_CONNECT_TIMEOUT')
+    ) {
+      timeoutMessage = 'Could not connect to the local Ollama server. Check that Ollama is running.'
+    } else if (meta.timeoutCategory === 'initial_response') {
+      timeoutMessage =
+        'The local model has not started responding yet. It may still be loading or processing a large prompt.'
+    } else if (meta.timeoutCategory === 'stream_idle') {
+      timeoutMessage =
+        'The local model stopped sending response data. The generation was interrupted.'
+    } else if (meta.timeoutCategory === 'total_deadline') {
+      timeoutMessage =
+        'The local model exceeded its maximum generation time. Try a shorter prompt or a smaller context.'
+    } else if (meta.timeoutCategory === 'endpoint') {
+      timeoutMessage =
+        'Local Ollama server did not respond in time while inspecting models. Check that Ollama is responsive.'
+    }
+    normalized = makeError('TIMEOUT', timeoutMessage, true, meta.statusCode)
   } else if (
     meta.names.includes('AbortError') ||
     meta.combinedTextLower.includes('aborted') ||

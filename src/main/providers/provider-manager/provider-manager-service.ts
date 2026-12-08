@@ -975,13 +975,30 @@ export class ProviderManagerService {
    * Reuses fresh persisted/cached metadata, coalesces concurrent fetches, and refreshes via adapter when stale/missing.
    * For local Ollama connections, queries the live local server on demand so external pulls/deletions stay current.
    */
-  public async getAvailableModels(connectionId: string): Promise<readonly ModelDescriptor[]> {
+  public async getAvailableModels(
+    connectionId: string,
+    options?: { readonly maxAgeMs?: number }
+  ): Promise<readonly ModelDescriptor[]> {
     const connection = this.connectionRepo.getById(connectionId)
     if (!connection) {
       throw new ProviderManagerError(
         `Provider connection '${connectionId}' not found.`,
         'CONNECTION_NOT_FOUND'
       )
+    }
+
+    const maxAgeMs = options?.maxAgeMs ?? 0
+    if (
+      maxAgeMs > 0 &&
+      (connection.authMode === 'none' || connection.providerId === 'ollama')
+    ) {
+      const providerId = connection.providerId as ProviderId
+      if (!this.registry.isDiscoveredModelsStale(connectionId, maxAgeMs)) {
+        const cached = this.registry.getDiscoveredModels(connectionId, providerId)
+        if (cached.length > 0) {
+          return cached
+        }
+      }
     }
 
     const existingPromise = this.inFlightModelDiscovery.get(connectionId)
@@ -1105,7 +1122,10 @@ export class ProviderManagerService {
    * Synchronizes installed Ollama models into the registry when a connection uses local Ollama.
    * No-op for cloud provider connections or missing connections.
    */
-  public async refreshOllamaModelsIfConnected(connectionId?: string | null): Promise<void> {
+  public async refreshOllamaModelsIfConnected(
+    connectionId?: string | null,
+    options?: { readonly maxAgeMs?: number }
+  ): Promise<void> {
     if (!connectionId) {
       return
     }
@@ -1114,7 +1134,7 @@ export class ProviderManagerService {
       return
     }
     if (connection.authMode === 'none' || connection.providerId === 'ollama') {
-      await this.getAvailableModels(connectionId)
+      await this.getAvailableModels(connectionId, options)
     }
   }
 
@@ -1136,6 +1156,14 @@ export class ProviderManagerService {
     for (const conn of ollamaConns) {
       this.connectionModelCache.delete(conn.id)
       this.registry.clearDiscoveredModels(conn.id)
+      try {
+        const adapter = this.getAdapter(conn.providerId as ProviderId) as
+          | { invalidateModelDiscoveryCache?: (endpointUrl?: string) => void }
+          | undefined
+        adapter?.invalidateModelDiscoveryCache?.()
+      } catch {
+        // Ignore if adapter is not registered for this providerId
+      }
     }
 
     for (const conn of ollamaConns) {

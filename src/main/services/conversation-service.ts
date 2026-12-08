@@ -513,6 +513,7 @@ export class ConversationService {
       providerConnectionId: bot.providerConnectionId,
       modelId: bot.modelId,
       connectionRepo: this.providerConnectionRepo,
+      preloadedConnection: connection,
       registry: this.registry
     })
 

@@ -71,6 +71,7 @@ export interface ValidateBotModelCompatibilityOptions {
   readonly providerConnectionId?: string | null
   readonly modelId: string
   readonly connectionRepo?: ProviderConnectionLookup
+  readonly preloadedConnection?: ProviderConnection
   readonly registry?: ProviderRegistry
 }
 
@@ -96,7 +97,13 @@ export interface BotModelCompatibilityResult {
 export function validateBotModelCompatibility(
   options: ValidateBotModelCompatibilityOptions
 ): BotModelCompatibilityResult {
-  const { providerConnectionId, modelId, connectionRepo, registry = providerRegistry } = options
+  const {
+    providerConnectionId,
+    modelId,
+    connectionRepo,
+    preloadedConnection,
+    registry = providerRegistry
+  } = options
 
   // 1. Validate modelId string format
   if (!modelId || typeof modelId !== 'string' || modelId.trim().length === 0) {
@@ -123,7 +130,7 @@ export function validateBotModelCompatibility(
       }
     }
 
-    if (!connectionRepo) {
+    if (!connectionRepo && (!preloadedConnection || preloadedConnection.id !== providerConnectionId)) {
       return {
         valid: false,
         error: {
@@ -134,7 +141,10 @@ export function validateBotModelCompatibility(
       }
     }
 
-    const connection = connectionRepo.getById(providerConnectionId)
+    const connection =
+      preloadedConnection && preloadedConnection.id === providerConnectionId
+        ? preloadedConnection
+        : connectionRepo!.getById(providerConnectionId)
     if (!connection) {
       return {
         valid: false,

@@ -80,7 +80,9 @@ export function registerConversationIpcHandlers(options: ConversationIpcHandlerO
     if (!conv) return
     const bot = botRepository.getByIdOnly(conv.botId)
     if (bot?.providerConnectionId) {
-      await providerManager.refreshOllamaModelsIfConnected(bot.providerConnectionId)
+      await providerManager.refreshOllamaModelsIfConnected(bot.providerConnectionId, {
+        maxAgeMs: 30_000
+      })
     }
   }
   let streamManager = options.streamManager

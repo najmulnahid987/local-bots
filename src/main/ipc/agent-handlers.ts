@@ -187,7 +187,9 @@ export function registerAgentIpcHandlers(options: AgentIpcHandlerOptions): void 
         // Pre-flight check: Model Native Tool Calling Capability
         if (bot.providerConnectionId) {
           if (options.providerManager) {
-            await options.providerManager.refreshOllamaModelsIfConnected(bot.providerConnectionId)
+            await options.providerManager.refreshOllamaModelsIfConnected(bot.providerConnectionId, {
+              maxAgeMs: 30_000
+            })
           }
           let providerId = 'openai'
           if (options.providerConnectionRepository) {

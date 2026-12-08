@@ -577,4 +577,87 @@ describe('Renderer: useConversationTurn Hook (Phase 7 Step 7.8)', () => {
     })
     expect(result.current.isGenerating).toBe(false)
   })
+
+  it('12. clears streamingText and resets generating state on terminal timeout error after partial deltas, and recovers cleanly on retry', async () => {
+    const { api, sendMessageMock, retryMock } = createMockApi()
+    let staleCallback: ((event: PublicConversationTurnEvent) => void) | undefined
+
+    sendMessageMock.mockImplementation(
+      async (req: { requestId?: string }, onEvent?: (event: PublicConversationTurnEvent) => void) => {
+        staleCallback = onEvent
+        const reqId = req.requestId ?? baseMeta.requestId
+        onEvent?.({
+          ...baseMeta,
+          requestId: reqId,
+          stage: 'streaming',
+          type: 'text_delta',
+          textDelta: 'Partial local output '
+        })
+        onEvent?.({
+          ...baseMeta,
+          requestId: reqId,
+          stage: 'failed',
+          type: 'error',
+          error: {
+            code: 'TIMEOUT',
+            message:
+              'The local model stopped sending response data. The generation was interrupted.',
+            retryable: true
+          }
+        })
+        throw new ConversationBridgeError(
+          'The local model stopped sending response data. The generation was interrupted.',
+          'TIMEOUT',
+          true
+        )
+      }
+    )
+
+    retryMock.mockImplementation(
+      async (req: { requestId?: string }, onEvent?: (event: PublicConversationTurnEvent) => void) => {
+        const reqId = req.requestId ?? 'retry-req-2'
+        onEvent?.({
+          ...baseMeta,
+          requestId: reqId,
+          stage: 'streaming',
+          type: 'text_delta',
+          textDelta: 'Recovered response'
+        })
+        return mockTurnResult
+      }
+    )
+
+    const { result } = renderHook(() => useConversationTurn({ conversationId, api }))
+
+    await act(async () => {
+      await expect(result.current.sendMessage('Hello Ollama')).rejects.toThrow(
+        'The local model stopped sending response data. The generation was interrupted.'
+      )
+    })
+
+    expect(result.current.isGenerating).toBe(false)
+    expect(result.current.stage).toBe('failed')
+    expect(result.current.streamingText).toBe('')
+    expect(result.current.error).toMatchObject({
+      code: 'TIMEOUT',
+      retryable: true
+    })
+
+    // Retry starts a fresh turn and ignores stale callbacks from the failed turn
+    await act(async () => {
+      const retryPromise = result.current.retryLastUserMessage({ messageId: 'user-msg-1' })
+      staleCallback?.({
+        ...baseMeta,
+        stage: 'streaming',
+        type: 'text_delta',
+        textDelta: 'STALE_LEAK'
+      })
+      await retryPromise
+    })
+
+    expect(result.current.isGenerating).toBe(false)
+    expect(result.current.stage).toBe('completed')
+    expect(result.current.streamingText).toBe('')
+    expect(result.current.finishResult).toEqual(mockTurnResult)
+  })
 })

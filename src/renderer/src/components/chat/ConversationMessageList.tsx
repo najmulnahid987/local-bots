@@ -348,7 +348,7 @@ export function ConversationMessageList({
       {activeTaskElement}
 
       {/* Temporary Assistant Streaming Bubble (for normal chat generation) */}
-      {streamingText ? (
+      {isGenerating && streamingText ? (
         <StreamingAssistantBubble botName={botName} streamingText={streamingText} />
       ) : isGenerating ? (
         <div

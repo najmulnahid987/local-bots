@@ -543,13 +543,13 @@ describe('OllamaAdapter (Official REST API + Loopback Security)', () => {
           JSON.stringify({ model: 'qwen3.5:4b', message: { role: 'assistant', content: 'local ' }, done: false }) +
             '\n'
         )
-      }, 30)
+      }, 60)
       setTimeout(() => {
         res.write(
           JSON.stringify({ model: 'qwen3.5:4b', message: { role: 'assistant', content: 'reply!' }, done: false }) +
             '\n'
         )
-      }, 60)
+      }, 120)
       setTimeout(() => {
         res.end(
           JSON.stringify({
@@ -559,14 +559,14 @@ describe('OllamaAdapter (Official REST API + Loopback Security)', () => {
             done_reason: 'stop'
           }) + '\n'
         )
-      }, 90)
+      }, 180)
     })
     closers.push(srv.close)
 
-    // Total stream duration (~100ms) > generationTimeoutMs (55ms), but each idle gap (~30ms) < 55ms
+    // Total stream duration (~180ms) > generationTimeoutMs (120ms), but each idle gap (~60ms) < 120ms
     const adapter = new OllamaAdapter({
       baseURL: srv.baseURL,
-      generationTimeoutMs: 55
+      generationTimeoutMs: 120
     })
     await adapter.showModel('qwen3.5:4b')
 
@@ -583,5 +583,216 @@ describe('OllamaAdapter (Official REST API + Loopback Security)', () => {
     expect(finished).toBe(true)
     expect(texts.join('')).toBe('Fast local reply!')
     expect(capturedBodies[0].think).toBe(false)
+  })
+
+  it('9. caches /api/show metadata by digest and evicts deleted models on refresh', async () => {
+    let digest = 'sha256:aaa111'
+    let includeSecond = true
+    let showCalls = 0
+    const srv = await startMockOllamaServer((req, body, res) => {
+      res.setHeader('Content-Type', 'application/json')
+      if (req.url === '/api/tags') {
+        const models = [
+          {
+            name: 'qwen3.5:4b',
+            digest,
+            modified_at: '2026-11-01T00:00:00Z',
+            size: 1024
+          },
+          ...(includeSecond
+            ? [
+                {
+                  name: 'llama3.2:latest',
+                  digest: 'sha256:bbb222',
+                  modified_at: '2026-11-01T00:00:00Z',
+                  size: 1024
+                }
+              ]
+            : [])
+        ]
+        res.end(JSON.stringify({ models }))
+        return
+      }
+      if (req.url === '/api/show') {
+        showCalls++
+        const parsed = JSON.parse(body) as { model: string }
+        res.end(JSON.stringify({ capabilities: ['completion', 'tools'], details: { family: parsed.model } }))
+        return
+      }
+    })
+    closers.push(srv.close)
+
+    const adapter = new OllamaAdapter({ baseURL: srv.baseURL })
+    const first = await adapter.discoverEndpointModelMetadata(srv.baseURL)
+    expect(first).toHaveLength(2)
+    expect(showCalls).toBe(2)
+
+    // Unchanged digest: 0 additional /api/show calls
+    const second = await adapter.discoverEndpointModelMetadata(srv.baseURL)
+    expect(second).toHaveLength(2)
+    expect(showCalls).toBe(2)
+
+    // Digest changed on qwen3.5:4b, llama3.2 deleted: only 1 /api/show call
+    digest = 'sha256:aaa999'
+    includeSecond = false
+    const third = await adapter.discoverEndpointModelMetadata(srv.baseURL)
+    expect(third).toHaveLength(1)
+    expect(third[0].id).toBe('qwen3.5:4b')
+    expect(showCalls).toBe(3)
+  })
+
+  it('10. enforces generationTotalTimeoutMs even when chunks trickle within idle timeout', async () => {
+    const timers: ReturnType<typeof setTimeout>[] = []
+    const srv = await startMockOllamaServer((_req, _body, res) => {
+      res.setHeader('Content-Type', 'application/x-ndjson')
+      res.write(
+        JSON.stringify({ model: 'llama3.2:latest', message: { role: 'assistant', content: 'A' }, done: false }) +
+          '\n'
+      )
+      for (let i = 1; i <= 5; i++) {
+        timers.push(
+          setTimeout(() => {
+            if (!res.writableEnded) {
+              res.write(
+                JSON.stringify({ model: 'llama3.2:latest', message: { role: 'assistant', content: 'B' }, done: false }) +
+                  '\n'
+              )
+            }
+          }, i * 25)
+        )
+      }
+      timers.push(
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.end(
+              JSON.stringify({ model: 'llama3.2:latest', message: { role: 'assistant', content: '' }, done: true }) +
+                '\n'
+            )
+          }
+        }, 180)
+      )
+    })
+    closers.push(async () => {
+      for (const t of timers) clearTimeout(t)
+      await srv.close()
+    })
+
+    const adapter = new OllamaAdapter({
+      baseURL: srv.baseURL,
+      generationTimeoutMs: 60,
+      generationTotalTimeoutMs: 75
+    })
+
+    const errors: Array<{ code: string; message: string }> = []
+    for await (const chunk of adapter.streamText('', {
+      modelId: 'llama3.2:latest',
+      messages: [{ role: 'user', content: 'Stream slowly' }]
+    })) {
+      if (chunk.type === 'error') {
+        errors.push({ code: chunk.error.code, message: chunk.error.message })
+      }
+    }
+
+    expect(errors).toHaveLength(1)
+    expect(errors[0].code).toBe('TIMEOUT')
+    expect(errors[0].message).toBe(
+      'The local model exceeded its maximum generation time. Try a shorter prompt or a smaller context.'
+    )
+  })
+
+  it('11. classifies connection, initial-response, stream-idle, and cancellation distinctly without generic fallback', async () => {
+    // 11a. /api/version connection timeout
+    const hangServer = await startMockOllamaServer((_req, _body, res) => {
+      // Never respond; cleaned up by close()
+      res.on('close', () => {})
+    })
+    closers.push(hangServer.close)
+
+    const connAdapter = new OllamaAdapter({
+      baseURL: hangServer.baseURL,
+      connectionTestTimeoutMs: 40
+    })
+    const health = await connAdapter.checkServerHealth(hangServer.baseURL)
+    expect(health.reachable).toBe(false)
+    expect(health.error?.code).toBe('TIMEOUT')
+    expect(health.error?.message).toBe(
+      'Could not connect to the local Ollama server. Check that Ollama is running.'
+    )
+
+    // 11b. Initial response timeout (headers never arrive before generationTimeoutMs)
+    const initAdapter = new OllamaAdapter({
+      baseURL: hangServer.baseURL,
+      generationTimeoutMs: 45,
+      generationTotalTimeoutMs: 500
+    })
+    const initErrors: Array<{ code: string; message: string }> = []
+    for await (const chunk of initAdapter.streamText('', {
+      modelId: 'llama3.2:latest',
+      messages: [{ role: 'user', content: 'Wait for headers' }]
+    })) {
+      if (chunk.type === 'error') {
+        initErrors.push({ code: chunk.error.code, message: chunk.error.message })
+      }
+    }
+    expect(initErrors).toEqual([
+      {
+        code: 'TIMEOUT',
+        message:
+          'The local model has not started responding yet. It may still be loading or processing a large prompt.'
+      }
+    ])
+
+    // 11c. Stream idle timeout (first chunk arrives, then stream stalls)
+    const idleServer = await startMockOllamaServer((_req, _body, res) => {
+      res.setHeader('Content-Type', 'application/x-ndjson')
+      res.write(
+        JSON.stringify({
+          model: 'llama3.2:latest',
+          message: { role: 'assistant', content: 'Started ' },
+          done: false
+        }) + '\n'
+      )
+      res.on('close', () => {})
+    })
+    closers.push(idleServer.close)
+
+    const idleAdapter = new OllamaAdapter({
+      baseURL: idleServer.baseURL,
+      generationTimeoutMs: 55,
+      generationTotalTimeoutMs: 500
+    })
+    const idleChunks: Array<{ type: string; code?: string; message?: string }> = []
+    for await (const chunk of idleAdapter.streamText('', {
+      modelId: 'llama3.2:latest',
+      messages: [{ role: 'user', content: 'Stall mid stream' }]
+    })) {
+      if (chunk.type === 'text-delta') idleChunks.push({ type: 'text-delta' })
+      if (chunk.type === 'error') {
+        idleChunks.push({ type: 'error', code: chunk.error.code, message: chunk.error.message })
+      }
+    }
+    expect(idleChunks).toEqual([
+      { type: 'text-delta' },
+      {
+        type: 'error',
+        code: 'TIMEOUT',
+        message: 'The local model stopped sending response data. The generation was interrupted.'
+      }
+    ])
+
+    // 11d. Explicit caller cancellation takes precedence over timeout
+    const cancelController = new AbortController()
+    setTimeout(() => cancelController.abort(), 20)
+    const cancelErrors: Array<{ code: string; message: string }> = []
+    for await (const chunk of initAdapter.streamText('', {
+      modelId: 'llama3.2:latest',
+      messages: [{ role: 'user', content: 'Cancel me' }],
+      abortSignal: cancelController.signal
+    })) {
+      if (chunk.type === 'error') {
+        cancelErrors.push({ code: chunk.error.code, message: chunk.error.message })
+      }
+    }
+    expect(cancelErrors[0]?.code).toBe('OPERATION_ABORTED')
   })
 })
