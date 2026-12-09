@@ -7,7 +7,10 @@ vi.mock('electron', () => ({
 }))
 
 import { executeConversationStreamTurn } from './index'
-import { CONVERSATION_IPC_CHANNELS, type PublicConversationTurnEvent } from '../shared/conversations'
+import {
+  CONVERSATION_IPC_CHANNELS,
+  type PublicConversationTurnEvent
+} from '../shared/conversations'
 
 class MockPort extends EventEmitter {
   public onmessage: ((ev: { data: PublicConversationTurnEvent }) => void) | null = null
@@ -112,7 +115,11 @@ describe('Preload executeConversationStreamTurn MessagePort lifecycle', () => {
     port.onmessage?.({ data: finishMsg })
     // Duplicate error after finish must be ignored
     port.onmessage?.({
-      data: { ...finishMsg, type: 'error', error: { code: 'TIMEOUT', message: 'late', retryable: true } } as unknown as PublicConversationTurnEvent
+      data: {
+        ...finishMsg,
+        type: 'error',
+        error: { code: 'TIMEOUT', message: 'late', retryable: true }
+      } as unknown as PublicConversationTurnEvent
     })
 
     const result = await promise
@@ -178,7 +185,9 @@ describe('Preload executeConversationStreamTurn MessagePort lifecycle', () => {
 
   it('3. rejects cleanly when Main rejects before port transfer and removes listeners', async () => {
     const ipc = createMockIpc()
-    ipc.invoke.mockRejectedValueOnce(new Error(JSON.stringify({ code: 'NOT_FOUND', message: 'Bot missing' })))
+    ipc.invoke.mockRejectedValueOnce(
+      new Error(JSON.stringify({ code: 'NOT_FOUND', message: 'Bot missing' }))
+    )
 
     await expect(
       executeConversationStreamTurn(

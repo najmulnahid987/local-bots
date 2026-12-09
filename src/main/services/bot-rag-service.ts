@@ -581,8 +581,7 @@ export class BotRagService {
         }))
         readySourceMeta = listedSources
           .filter(
-            (src) =>
-              src.indexing_status === 'completed' || String(src.indexing_status) === 'ready'
+            (src) => src.indexing_status === 'completed' || String(src.indexing_status) === 'ready'
           )
           .map((src) => ({
             id: src.id,
@@ -624,7 +623,11 @@ export class BotRagService {
     let rawMatches: SearchChunkMatchRow[]
     let matchStrategy: BotRagMatchStrategy = 'exact'
     try {
-      rawMatches = this.sourceRepo.searchChunks(authoritativeKbId, sanitizedQuery, candidatePoolSize)
+      rawMatches = this.sourceRepo.searchChunks(
+        authoritativeKbId,
+        sanitizedQuery,
+        candidatePoolSize
+      )
 
       if ((!rawMatches || rawMatches.length === 0) && kbChunkCount === 0) {
         return {

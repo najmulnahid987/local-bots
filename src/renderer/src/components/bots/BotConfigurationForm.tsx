@@ -1,4 +1,13 @@
-import { ReactElement, useState, useEffect, useMemo, useRef, useCallback, FormEvent, ChangeEvent } from 'react'
+import {
+  ReactElement,
+  useState,
+  useEffect,
+  useMemo,
+  useRef,
+  useCallback,
+  FormEvent,
+  ChangeEvent
+} from 'react'
 import {
   Loader2,
   AlertCircle,
@@ -134,7 +143,9 @@ export function BotConfigurationForm({
   const [isDetectingModels, setIsDetectingModels] = useState<boolean>(false)
 
   // Local AI (Ollama) live runtime & discovery state
-  const [ollamaRuntimeStatus, setOllamaRuntimeStatus] = useState<OllamaRuntimeStatusDto | null>(null)
+  const [ollamaRuntimeStatus, setOllamaRuntimeStatus] = useState<OllamaRuntimeStatusDto | null>(
+    null
+  )
   const [ollamaLiveModels, setOllamaLiveModels] = useState<readonly ModelDescriptorDto[] | null>(
     null
   )
@@ -412,10 +423,7 @@ export function BotConfigurationForm({
               ? await modelsApi.refreshInstalledModels()
               : await modelsApi.listInstalledModels()
           if (!isMountedRef.current) return []
-          if (
-            installedResult.status === 'ready' ||
-            installedResult.status === 'empty'
-          ) {
+          if (installedResult.status === 'ready' || installedResult.status === 'empty') {
             rawDescriptors = installedResult.models.map(installedEntryToModelDescriptor)
           } else {
             setOllamaLiveModels([])
@@ -583,7 +591,6 @@ export function BotConfigurationForm({
     }
     fetchedConnectionsRef.current.add(providerConnectionId)
 
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setIsDetectingModels(true)
     window.api.providers
       .getAvailableModels({ connectionId: providerConnectionId })
@@ -1148,8 +1155,8 @@ export function BotConfigurationForm({
                   ? 'Tools supported'
                   : 'Chat only'}
               {!isOllamaSelected &&
-                selectedModelMeta.inputModalities &&
-                selectedModelMeta.inputModalities.length > 0
+              selectedModelMeta.inputModalities &&
+              selectedModelMeta.inputModalities.length > 0
                 ? ` · Inputs: ${selectedModelMeta.inputModalities.join(', ')}`
                 : ''}
               {isOllamaSelected
@@ -1209,8 +1216,8 @@ export function BotConfigurationForm({
             </span>
           </div>
           <p className="form-helper" style={{ margin: '4px 0 8px 0' }}>
-            Runs on your computer using your hardware. Prompts and Knowledge Base context stay
-            local and never fall back to cloud providers.
+            Runs on your computer using your hardware. Prompts and Knowledge Base context stay local
+            and never fall back to cloud providers.
           </p>
 
           {ollamaPreferenceBanner?.kind === 'applied' && (
@@ -1269,9 +1276,7 @@ export function BotConfigurationForm({
               <AlertCircle size={15} className="alert-icon text-danger" aria-hidden="true" />
               <div className="alert-body">
                 <strong>Ollama is not installed</strong>
-                <span>
-                  Install Ollama on your computer to run local AI models with this Bot.
-                </span>
+                <span>Install Ollama on your computer to run local AI models with this Bot.</span>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '6px' }}>
                   <button
                     type="button"

@@ -253,26 +253,26 @@ export const ConversationMessage = memo(function ConversationMessage({
             {formattedTime && <span>• {formattedTime}</span>}
             {(message.metadata?.executionMode === 'agent' ||
               Boolean(message.metadata?.agentRunId)) && (
-                <span
-                  className="chat-execution-mode-pill"
-                  data-testid={`message-execution-mode-${message.id}`}
-                  title="Executed via explicit Agent Task mode"
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '3px',
-                    padding: '1px 6px',
-                    borderRadius: '999px',
-                    fontSize: '10px',
-                    fontWeight: 500,
-                    backgroundColor: '#f1f5f9',
-                    color: '#475569',
-                    border: '1px solid #cbd5e1'
-                  }}
-                >
-                  <span>Agent Task</span>
-                </span>
-              )}
+              <span
+                className="chat-execution-mode-pill"
+                data-testid={`message-execution-mode-${message.id}`}
+                title="Executed via explicit Agent Task mode"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '3px',
+                  padding: '1px 6px',
+                  borderRadius: '999px',
+                  fontSize: '10px',
+                  fontWeight: 500,
+                  backgroundColor: '#f1f5f9',
+                  color: '#475569',
+                  border: '1px solid #cbd5e1'
+                }}
+              >
+                <span>Agent Task</span>
+              </span>
+            )}
             {(() => {
               const badge = getGroundingBadgeMeta(message.metadata?.groundingMode)
               if (!badge) return null

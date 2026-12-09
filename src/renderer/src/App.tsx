@@ -50,7 +50,10 @@ export default function App(): ReactElement {
                   path="/settings/database"
                   element={<SettingsPage initialSection="database" />}
                 />
-                <Route path="/settings/privacy" element={<SettingsPage initialSection="privacy" />} />
+                <Route
+                  path="/settings/privacy"
+                  element={<SettingsPage initialSection="privacy" />}
+                />
                 <Route path="*" element={<DefaultWorkspaceRedirect />} />
               </Route>
             </Routes>

@@ -27,7 +27,10 @@ describe('Renderer: BotSessionContext multi-bot background execution', () => {
 
     const mockApi = {
       sendMessage: vi.fn(
-        (req: { conversationId: string }, onEvent?: (event: PublicConversationTurnEvent) => void) => {
+        (
+          req: { conversationId: string },
+          onEvent?: (event: PublicConversationTurnEvent) => void
+        ) => {
           if (onEvent) {
             callbacks.set(req.conversationId, onEvent)
           }
@@ -183,7 +186,10 @@ describe('Renderer: BotSessionContext multi-bot background execution', () => {
 
     const mockApi = {
       sendMessage: vi.fn(
-        (req: { conversationId: string; requestId?: string }, onEvent?: (event: PublicConversationTurnEvent) => void) => {
+        (
+          req: { conversationId: string; requestId?: string },
+          onEvent?: (event: PublicConversationTurnEvent) => void
+        ) => {
           if (req.requestId && onEvent) {
             callbacks.set(req.requestId, onEvent)
           }

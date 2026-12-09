@@ -105,7 +105,9 @@ export function BotList({
           <BotCard
             bot={bot}
             providerId={
-              bot.providerConnectionId ? providerByConnectionId?.[bot.providerConnectionId] : undefined
+              bot.providerConnectionId
+                ? providerByConnectionId?.[bot.providerConnectionId]
+                : undefined
             }
             onSelect={onSelectBot}
             onEdit={onEditBot}

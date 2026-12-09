@@ -270,7 +270,12 @@ describe('BotConfigurationForm & Workspace — Ollama Integration (Phase 14 Step
               displayName: 'qwen3.5:4b',
               description: 'Qwen 4B',
               availability: 'stable',
-              capabilities: { streaming: true, tools: false, imageInput: false, structuredOutput: false },
+              capabilities: {
+                streaming: true,
+                tools: false,
+                imageInput: false,
+                structuredOutput: false
+              },
               docUrl: ''
             },
             isCatalogModel: false,
@@ -362,27 +367,30 @@ describe('BotConfigurationForm & Workspace — Ollama Integration (Phase 14 Step
       )
       .mockResolvedValue(makeRuntimeStatus())
 
-    const listInstalledMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        makeInstalledList([
-          {
-            model: {
-              id: 'llama3.2:latest',
-              providerId: 'ollama',
-              displayName: 'llama3.2:latest',
-              description: 'Llama 3.2',
-              availability: 'stable',
-              capabilities: { streaming: true, tools: false, imageInput: false, structuredOutput: false },
-              docUrl: ''
+    const listInstalledMock = vi.fn().mockResolvedValueOnce(
+      makeInstalledList([
+        {
+          model: {
+            id: 'llama3.2:latest',
+            providerId: 'ollama',
+            displayName: 'llama3.2:latest',
+            description: 'Llama 3.2',
+            availability: 'stable',
+            capabilities: {
+              streaming: true,
+              tools: false,
+              imageInput: false,
+              structuredOutput: false
             },
-            isCatalogModel: false,
-            isCurrentlyLoaded: false,
-            verifiedMetadata: true,
-            referencingBots: []
-          }
-        ])
-      )
+            docUrl: ''
+          },
+          isCatalogModel: false,
+          isCurrentlyLoaded: false,
+          verifiedMetadata: true,
+          referencingBots: []
+        }
+      ])
+    )
 
     ;(window as unknown as { api: unknown }).api = {
       providers: {
@@ -512,7 +520,9 @@ describe('BotConfigurationForm & Workspace — Ollama Integration (Phase 14 Step
 
     render(
       <MemoryRouter
-        initialEntries={[`/knowledge-bases/${localBot.knowledgeBaseId}/bots/${localBot.id}/conversations`]}
+        initialEntries={[
+          `/knowledge-bases/${localBot.knowledgeBaseId}/bots/${localBot.id}/conversations`
+        ]}
       >
         <Routes>
           <Route

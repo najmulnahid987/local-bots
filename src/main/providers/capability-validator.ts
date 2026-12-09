@@ -130,7 +130,10 @@ export function validateBotModelCompatibility(
       }
     }
 
-    if (!connectionRepo && (!preloadedConnection || preloadedConnection.id !== providerConnectionId)) {
+    if (
+      !connectionRepo &&
+      (!preloadedConnection || preloadedConnection.id !== providerConnectionId)
+    ) {
       return {
         valid: false,
         error: {

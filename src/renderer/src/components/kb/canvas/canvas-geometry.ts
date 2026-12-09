@@ -34,8 +34,7 @@ export function defaultLayout(count: number): Point2D[] {
       { x: 132, y: 0 }
     ]
   }
-  const radius =
-    count <= 5 ? 148 : count <= 8 ? 158 : clamp(164 + (count - 8) * 14, 158, 280)
+  const radius = count <= 5 ? 148 : count <= 8 ? 158 : clamp(164 + (count - 8) * 14, 158, 280)
   const startAngle = count === 4 ? -Math.PI / 4 : -Math.PI / 2
   return Array.from({ length: count }, (_, i) => {
     const angle = startAngle + (2 * Math.PI * i) / count

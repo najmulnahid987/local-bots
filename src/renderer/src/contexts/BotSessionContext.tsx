@@ -693,7 +693,9 @@ export class BotSessionStore {
           streamingText: '',
           pendingUserMessage: null,
           lastPartialMessage: event.partialMessage ?? prev.lastPartialMessage,
-          completionVersion: event.partialMessage ? prev.completionVersion + 1 : prev.completionVersion
+          completionVersion: event.partialMessage
+            ? prev.completionVersion + 1
+            : prev.completionVersion
         }))
       }
     }
@@ -814,7 +816,10 @@ export class BotSessionStore {
           activeRequestId: null,
           pendingUserMessage: null,
           lastPartialMessage:
-            turnError.partialMessage ?? prev.lastPartialMessage ?? prev.error?.partialMessage ?? null,
+            turnError.partialMessage ??
+            prev.lastPartialMessage ??
+            prev.error?.partialMessage ??
+            null,
           completionVersion: prev.completionVersion + 1
         }))
       }
@@ -920,7 +925,10 @@ export class BotSessionStore {
           activeRequestId: null,
           pendingUserMessage: null,
           lastPartialMessage:
-            turnError.partialMessage ?? prev.lastPartialMessage ?? prev.error?.partialMessage ?? null,
+            turnError.partialMessage ??
+            prev.lastPartialMessage ??
+            prev.error?.partialMessage ??
+            null,
           completionVersion: prev.completionVersion + 1
         }))
       }
@@ -1050,7 +1058,9 @@ export class BotSessionStore {
         runStatus: run.status,
         iteration: run.iterationCount,
         toolActivities: sortedTools,
-        streamError: run.errorSummary ? { code: 'RUN_FAILED', message: run.errorSummary } : prev.streamError,
+        streamError: run.errorSummary
+          ? { code: 'RUN_FAILED', message: run.errorSummary }
+          : prev.streamError,
         isConnected: isAgentStatusActive(run.status),
         isRecovering: false
       }))
@@ -1085,184 +1095,187 @@ export class BotSessionStore {
       return
     }
 
-    meta.unsubscribe = agentsApi.subscribeToTaskEvents(agentRunId, (streamEvt: AgentStreamEvent) => {
-      if (this.disposed) return
-      const snap = this.getConversationSnapshot(conversationId)
-      if (snap.agent.activeRunId !== streamEvt.agentRunId) {
-        return
-      }
+    meta.unsubscribe = agentsApi.subscribeToTaskEvents(
+      agentRunId,
+      (streamEvt: AgentStreamEvent) => {
+        if (this.disposed) return
+        const snap = this.getConversationSnapshot(conversationId)
+        if (snap.agent.activeRunId !== streamEvt.agentRunId) {
+          return
+        }
 
-      const resolvedBotId = botId ?? streamEvt.botId ?? snap.botId
+        const resolvedBotId = botId ?? streamEvt.botId ?? snap.botId
 
-      switch (streamEvt.type) {
-        case 'agent_run_started': {
-          this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
-            ...prev,
-            events: [...prev.events, streamEvt],
-            status: 'running',
-            runStatus: 'running'
-          }))
-          break
-        }
-        case 'agent_iteration_started': {
-          this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
-            ...prev,
-            events: [...prev.events, streamEvt],
-            iteration: streamEvt.iteration
-          }))
-          break
-        }
-        case 'tool_call_started': {
-          meta.toolMap.set(streamEvt.toolEventId, {
-            id: streamEvt.toolEventId,
-            sequenceNumber: streamEvt.sequenceNumber,
-            toolName: streamEvt.toolName,
-            status: 'running',
-            argumentsSummary: streamEvt.argumentsSummary,
-            resultSummary: '',
-            errorMessage: null
-          })
-          const sortedTools = sortToolActivities(meta.toolMap)
-          this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
-            ...prev,
-            events: [...prev.events, streamEvt],
-            toolActivities: sortedTools
-          }))
-          break
-        }
-        case 'tool_call_completed': {
-          const existing = meta.toolMap.get(streamEvt.toolEventId)
-          meta.toolMap.set(streamEvt.toolEventId, {
-            id: streamEvt.toolEventId,
-            sequenceNumber: existing?.sequenceNumber ?? streamEvt.sequenceNumber,
-            toolName: streamEvt.toolName,
-            status: 'completed',
-            argumentsSummary: existing?.argumentsSummary ?? '',
-            resultSummary: streamEvt.resultSummary,
-            errorMessage: null
-          })
-          const sortedTools = sortToolActivities(meta.toolMap)
-          this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
-            ...prev,
-            events: [...prev.events, streamEvt],
-            toolActivities: sortedTools
-          }))
-          break
-        }
-        case 'tool_call_failed': {
-          const existing = meta.toolMap.get(streamEvt.toolEventId)
-          meta.toolMap.set(streamEvt.toolEventId, {
-            id: streamEvt.toolEventId,
-            sequenceNumber: existing?.sequenceNumber ?? streamEvt.sequenceNumber,
-            toolName: streamEvt.toolName,
-            status: 'failed',
-            argumentsSummary: existing?.argumentsSummary ?? '',
-            resultSummary: '',
-            errorMessage: streamEvt.errorMessage
-          })
-          const sortedTools = sortToolActivities(meta.toolMap)
-          this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
-            ...prev,
-            events: [...prev.events, streamEvt],
-            toolActivities: sortedTools
-          }))
-          break
-        }
-        case 'approval_requested': {
-          this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
-            ...prev,
-            events: [...prev.events, streamEvt],
-            status: 'waiting_approval',
-            runStatus: 'waiting_approval'
-          }))
-          if (agentsApi.getApprovalDetails) {
-            void agentsApi
-              .getApprovalDetails({
-                agentRunId: streamEvt.agentRunId,
-                approvalRequestId: streamEvt.approvalRequestId
-              })
-              .then((details) => {
-                const currentSnap = this.getConversationSnapshot(conversationId)
-                if (!this.disposed && currentSnap.agent.activeRunId === streamEvt.agentRunId) {
-                  this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
-                    ...prev,
-                    pendingApproval: details
-                  }))
-                }
-              })
-              .catch(() => {
-                // Ignore approval details fetch error
-              })
+        switch (streamEvt.type) {
+          case 'agent_run_started': {
+            this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
+              ...prev,
+              events: [...prev.events, streamEvt],
+              status: 'running',
+              runStatus: 'running'
+            }))
+            break
           }
-          break
-        }
-        case 'approval_resolved': {
-          this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
-            ...prev,
-            events: [...prev.events, streamEvt],
-            pendingApproval: null,
-            status: streamEvt.status === 'approved' ? 'running' : prev.status,
-            runStatus: streamEvt.status === 'approved' ? 'running' : prev.runStatus
-          }))
-          break
-        }
-        case 'agent_run_completed': {
-          this.unsubscribeAgentRun(conversationId)
-          this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
-            ...prev,
-            events: [...prev.events, streamEvt],
-            status: 'completed',
-            runStatus: 'completed',
-            finalResponse: streamEvt.finalResponse,
-            iteration: streamEvt.iterations,
-            isConnected: false,
-            pendingApproval: null,
-            lastTerminalStatus: 'completed',
-            lastTerminalReason: null,
-            completionVersion: prev.completionVersion + 1
-          }))
-          break
-        }
-        case 'agent_run_failed': {
-          this.unsubscribeAgentRun(conversationId)
-          this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
-            ...prev,
-            events: [...prev.events, streamEvt],
-            status: 'failed',
-            runStatus: 'failed',
-            streamError: streamEvt.error,
-            isConnected: false,
-            pendingApproval: null,
-            lastTerminalStatus: 'failed',
-            lastTerminalReason: streamEvt.error.message,
-            completionVersion: prev.completionVersion + 1
-          }))
-          break
-        }
-        case 'agent_run_cancelled': {
-          this.unsubscribeAgentRun(conversationId)
-          this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
-            ...prev,
-            events: [...prev.events, streamEvt],
-            status: 'cancelled',
-            runStatus: 'cancelled',
-            isConnected: false,
-            pendingApproval: null,
-            lastTerminalStatus: 'cancelled',
-            lastTerminalReason: streamEvt.reason,
-            completionVersion: prev.completionVersion + 1
-          }))
-          break
-        }
-        default: {
-          this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
-            ...prev,
-            events: [...prev.events, streamEvt]
-          }))
-          break
+          case 'agent_iteration_started': {
+            this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
+              ...prev,
+              events: [...prev.events, streamEvt],
+              iteration: streamEvt.iteration
+            }))
+            break
+          }
+          case 'tool_call_started': {
+            meta.toolMap.set(streamEvt.toolEventId, {
+              id: streamEvt.toolEventId,
+              sequenceNumber: streamEvt.sequenceNumber,
+              toolName: streamEvt.toolName,
+              status: 'running',
+              argumentsSummary: streamEvt.argumentsSummary,
+              resultSummary: '',
+              errorMessage: null
+            })
+            const sortedTools = sortToolActivities(meta.toolMap)
+            this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
+              ...prev,
+              events: [...prev.events, streamEvt],
+              toolActivities: sortedTools
+            }))
+            break
+          }
+          case 'tool_call_completed': {
+            const existing = meta.toolMap.get(streamEvt.toolEventId)
+            meta.toolMap.set(streamEvt.toolEventId, {
+              id: streamEvt.toolEventId,
+              sequenceNumber: existing?.sequenceNumber ?? streamEvt.sequenceNumber,
+              toolName: streamEvt.toolName,
+              status: 'completed',
+              argumentsSummary: existing?.argumentsSummary ?? '',
+              resultSummary: streamEvt.resultSummary,
+              errorMessage: null
+            })
+            const sortedTools = sortToolActivities(meta.toolMap)
+            this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
+              ...prev,
+              events: [...prev.events, streamEvt],
+              toolActivities: sortedTools
+            }))
+            break
+          }
+          case 'tool_call_failed': {
+            const existing = meta.toolMap.get(streamEvt.toolEventId)
+            meta.toolMap.set(streamEvt.toolEventId, {
+              id: streamEvt.toolEventId,
+              sequenceNumber: existing?.sequenceNumber ?? streamEvt.sequenceNumber,
+              toolName: streamEvt.toolName,
+              status: 'failed',
+              argumentsSummary: existing?.argumentsSummary ?? '',
+              resultSummary: '',
+              errorMessage: streamEvt.errorMessage
+            })
+            const sortedTools = sortToolActivities(meta.toolMap)
+            this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
+              ...prev,
+              events: [...prev.events, streamEvt],
+              toolActivities: sortedTools
+            }))
+            break
+          }
+          case 'approval_requested': {
+            this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
+              ...prev,
+              events: [...prev.events, streamEvt],
+              status: 'waiting_approval',
+              runStatus: 'waiting_approval'
+            }))
+            if (agentsApi.getApprovalDetails) {
+              void agentsApi
+                .getApprovalDetails({
+                  agentRunId: streamEvt.agentRunId,
+                  approvalRequestId: streamEvt.approvalRequestId
+                })
+                .then((details) => {
+                  const currentSnap = this.getConversationSnapshot(conversationId)
+                  if (!this.disposed && currentSnap.agent.activeRunId === streamEvt.agentRunId) {
+                    this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
+                      ...prev,
+                      pendingApproval: details
+                    }))
+                  }
+                })
+                .catch(() => {
+                  // Ignore approval details fetch error
+                })
+            }
+            break
+          }
+          case 'approval_resolved': {
+            this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
+              ...prev,
+              events: [...prev.events, streamEvt],
+              pendingApproval: null,
+              status: streamEvt.status === 'approved' ? 'running' : prev.status,
+              runStatus: streamEvt.status === 'approved' ? 'running' : prev.runStatus
+            }))
+            break
+          }
+          case 'agent_run_completed': {
+            this.unsubscribeAgentRun(conversationId)
+            this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
+              ...prev,
+              events: [...prev.events, streamEvt],
+              status: 'completed',
+              runStatus: 'completed',
+              finalResponse: streamEvt.finalResponse,
+              iteration: streamEvt.iterations,
+              isConnected: false,
+              pendingApproval: null,
+              lastTerminalStatus: 'completed',
+              lastTerminalReason: null,
+              completionVersion: prev.completionVersion + 1
+            }))
+            break
+          }
+          case 'agent_run_failed': {
+            this.unsubscribeAgentRun(conversationId)
+            this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
+              ...prev,
+              events: [...prev.events, streamEvt],
+              status: 'failed',
+              runStatus: 'failed',
+              streamError: streamEvt.error,
+              isConnected: false,
+              pendingApproval: null,
+              lastTerminalStatus: 'failed',
+              lastTerminalReason: streamEvt.error.message,
+              completionVersion: prev.completionVersion + 1
+            }))
+            break
+          }
+          case 'agent_run_cancelled': {
+            this.unsubscribeAgentRun(conversationId)
+            this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
+              ...prev,
+              events: [...prev.events, streamEvt],
+              status: 'cancelled',
+              runStatus: 'cancelled',
+              isConnected: false,
+              pendingApproval: null,
+              lastTerminalStatus: 'cancelled',
+              lastTerminalReason: streamEvt.reason,
+              completionVersion: prev.completionVersion + 1
+            }))
+            break
+          }
+          default: {
+            this.updateAgentState(conversationId, resolvedBotId, (prev) => ({
+              ...prev,
+              events: [...prev.events, streamEvt]
+            }))
+            break
+          }
         }
       }
-    })
+    )
   }
 
   public async dispatchTask(params: {
@@ -1288,10 +1301,7 @@ export class BotSessionStore {
     }
 
     const currentSnap = this.getConversationSnapshot(conversationId)
-    if (
-      currentSnap.agent.isDispatching ||
-      isAgentStatusActive(currentSnap.agent.status)
-    ) {
+    if (currentSnap.agent.isDispatching || isAgentStatusActive(currentSnap.agent.status)) {
       this.updateAgentState(conversationId, botId, (prev) => ({
         ...prev,
         error: 'An agent task is already in progress for this conversation.'
@@ -1610,10 +1620,7 @@ export function useBotSessionActivity(botId: string | null | undefined): BotActi
     [store]
   )
 
-  const getSnapshot = useCallback(
-    () => (store ? store.getBotActivityVersion() : 0),
-    [store]
-  )
+  const getSnapshot = useCallback(() => (store ? store.getBotActivityVersion() : 0), [store])
 
   useSyncExternalStore(subscribe, getSnapshot)
 

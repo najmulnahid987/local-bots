@@ -126,37 +126,40 @@ export function OllamaModelManagerPanel({
   const lastCompletedOpRef = useRef<string | null>(null)
   const lastRefreshTriggerRef = useRef<number>(refreshTrigger)
 
-  const fetchInstalledModels = useCallback(async (isRefresh = false): Promise<void> => {
-    const modelsApi = window.api?.ollamaModels
-    if (!modelsApi) {
-      setListError('Ollama model management bridge is unavailable.')
-      setIsLoadingList(false)
-      onInstalledListUpdated?.(null)
-      return
-    }
-    setIsLoadingList(true)
-    setListError(null)
-    try {
-      const res = isRefresh
-        ? await modelsApi.refreshInstalledModels()
-        : await modelsApi.listInstalledModels()
-      if (!isMountedRef.current) return
-      setInstalledList(res)
-      onInstalledListUpdated?.(res)
-      if (res.activePull) {
-        setPullProgress(res.activePull)
-        onPullStateChanged?.(res.activePull)
-      }
-    } catch (err: unknown) {
-      if (!isMountedRef.current) return
-      setListError(err instanceof Error ? err.message : 'Failed to inspect installed models.')
-      onInstalledListUpdated?.(null)
-    } finally {
-      if (isMountedRef.current) {
+  const fetchInstalledModels = useCallback(
+    async (isRefresh = false): Promise<void> => {
+      const modelsApi = window.api?.ollamaModels
+      if (!modelsApi) {
+        setListError('Ollama model management bridge is unavailable.')
         setIsLoadingList(false)
+        onInstalledListUpdated?.(null)
+        return
       }
-    }
-  }, [onInstalledListUpdated, onPullStateChanged])
+      setIsLoadingList(true)
+      setListError(null)
+      try {
+        const res = isRefresh
+          ? await modelsApi.refreshInstalledModels()
+          : await modelsApi.listInstalledModels()
+        if (!isMountedRef.current) return
+        setInstalledList(res)
+        onInstalledListUpdated?.(res)
+        if (res.activePull) {
+          setPullProgress(res.activePull)
+          onPullStateChanged?.(res.activePull)
+        }
+      } catch (err: unknown) {
+        if (!isMountedRef.current) return
+        setListError(err instanceof Error ? err.message : 'Failed to inspect installed models.')
+        onInstalledListUpdated?.(null)
+      } finally {
+        if (isMountedRef.current) {
+          setIsLoadingList(false)
+        }
+      }
+    },
+    [onInstalledListUpdated, onPullStateChanged]
+  )
 
   useEffect(() => {
     isMountedRef.current = true
@@ -1018,7 +1021,10 @@ export function OllamaModelManagerPanel({
             style={{ padding: '10px 12px', marginTop: 0 }}
             data-testid="installed-models-empty"
           >
-            <p className="form-helper" style={{ margin: onBrowseRecommendations ? '0 0 8px 0' : 0 }}>
+            <p
+              className="form-helper"
+              style={{ margin: onBrowseRecommendations ? '0 0 8px 0' : 0 }}
+            >
               Ollama is running, but no local models are installed yet. Review hardware-matched
               recommendations below to download a model.
             </p>

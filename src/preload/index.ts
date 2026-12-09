@@ -863,10 +863,7 @@ export async function executeConversationStreamTurn(
         portSettled = true
         cleanupPortWait()
         rejectPort(
-          new ConversationBridgeError(
-            'Timeout waiting for stream port transfer',
-            'STREAM_TIMEOUT'
-          )
+          new ConversationBridgeError('Timeout waiting for stream port transfer', 'STREAM_TIMEOUT')
         )
       }, portTransferTimeoutMs)
     }

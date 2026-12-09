@@ -67,7 +67,10 @@ function getFileExtensionLabel(doc: KnowledgeSourceDto): string {
   }
   const dotIdx = doc.originalFileName.lastIndexOf('.')
   if (dotIdx > 0 && dotIdx < doc.originalFileName.length - 1) {
-    return doc.originalFileName.slice(dotIdx + 1).toUpperCase().slice(0, 5)
+    return doc.originalFileName
+      .slice(dotIdx + 1)
+      .toUpperCase()
+      .slice(0, 5)
   }
   return 'FILE'
 }
@@ -534,7 +537,9 @@ export function CanvasViewport({
           onPointerUp={handleCanvasPointerUp}
           onPointerCancel={handleCanvasPointerUp}
         >
-          <g transform={`translate(${view.x.toFixed(1)}, ${view.y.toFixed(1)}) scale(${view.k.toFixed(3)})`}>
+          <g
+            transform={`translate(${view.x.toFixed(1)}, ${view.y.toFixed(1)}) scale(${view.k.toFixed(3)})`}
+          >
             {/* Dynamic Outline */}
             {hullPath && (
               <path

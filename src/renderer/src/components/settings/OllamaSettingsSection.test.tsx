@@ -347,8 +347,7 @@ describe('OllamaSettingsSection & Settings Navigation (Phase 14 Step 14.7)', () 
         status: 'server_unavailable',
         endpointUrl: 'http://127.0.0.1:11434',
         models: [],
-        errorMessage:
-          'Cannot reach C:\\Users\\Alice\\ollama.exe with key sk-abcdef1234567890',
+        errorMessage: 'Cannot reach C:\\Users\\Alice\\ollama.exe with key sk-abcdef1234567890',
         checkedAt: Date.now()
       } satisfies OllamaInstalledModelsListResultDto)
       .mockResolvedValueOnce({
@@ -424,7 +423,9 @@ describe('OllamaSettingsSection & Settings Navigation (Phase 14 Step 14.7)', () 
     const updateEndpointMock = vi
       .fn()
       .mockRejectedValueOnce(
-        new Error('Ollama endpoint host must be a validated loopback address (127.0.0.1, localhost, or [::1]).')
+        new Error(
+          'Ollama endpoint host must be a validated loopback address (127.0.0.1, localhost, or [::1]).'
+        )
       )
       .mockResolvedValueOnce({
         success: true,
@@ -597,7 +598,9 @@ describe('OllamaSettingsSection & Settings Navigation (Phase 14 Step 14.7)', () 
     fireEvent.click(screen.getByTestId('btn-stop-monitoring-pull'))
     await waitFor(() => {
       expect(stopMonitoringMock).toHaveBeenCalledWith('op-1')
-      expect(screen.getByTestId('pull-progress-card').textContent).toContain('Download monitoring stopped')
+      expect(screen.getByTestId('pull-progress-card').textContent).toContain(
+        'Download monitoring stopped'
+      )
       expect(screen.getByTestId('pull-progress-card').textContent).toContain(
         'Ollama may continue downloading in the background'
       )
@@ -625,7 +628,9 @@ describe('OllamaSettingsSection & Settings Navigation (Phase 14 Step 14.7)', () 
     await waitFor(() => {
       expect(screen.getByTestId('delete-affected-bots-warning')).toBeTruthy()
     })
-    expect((screen.getByTestId('btn-confirm-delete-model') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('btn-confirm-delete-model') as HTMLButtonElement).disabled).toBe(
+      true
+    )
 
     fireEvent.click(screen.getByTestId('btn-open-dependent-bot-bot-1'))
     expect(onNavigateToBot).toHaveBeenCalledWith(

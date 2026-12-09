@@ -686,7 +686,9 @@ export class ConversationTurnService {
             internalController.signal.aborted || event.error.code === 'OPERATION_ABORTED'
           const turnError = new ConversationTurnError(
             event.error.message,
-            isAbort ? 'OPERATION_ABORTED' : (event.error.code as ConversationTurnErrorCode) ?? 'EXECUTION_ERROR',
+            isAbort
+              ? 'OPERATION_ABORTED'
+              : ((event.error.code as ConversationTurnErrorCode) ?? 'EXECUTION_ERROR'),
             event.error.retryable
           )
           let partialMsg: MessageDto | undefined
@@ -917,7 +919,9 @@ export class ConversationTurnService {
             internalController.signal.aborted || event.error.code === 'OPERATION_ABORTED'
           const turnError = new ConversationTurnError(
             event.error.message,
-            isAbort ? 'OPERATION_ABORTED' : (event.error.code as ConversationTurnErrorCode) ?? 'EXECUTION_ERROR',
+            isAbort
+              ? 'OPERATION_ABORTED'
+              : ((event.error.code as ConversationTurnErrorCode) ?? 'EXECUTION_ERROR'),
             event.error.retryable
           )
           let partialMsg: MessageDto | undefined

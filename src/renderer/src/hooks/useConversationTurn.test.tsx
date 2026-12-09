@@ -583,7 +583,10 @@ describe('Renderer: useConversationTurn Hook (Phase 7 Step 7.8)', () => {
     let staleCallback: ((event: PublicConversationTurnEvent) => void) | undefined
 
     sendMessageMock.mockImplementation(
-      async (req: { requestId?: string }, onEvent?: (event: PublicConversationTurnEvent) => void) => {
+      async (
+        req: { requestId?: string },
+        onEvent?: (event: PublicConversationTurnEvent) => void
+      ) => {
         staleCallback = onEvent
         const reqId = req.requestId ?? baseMeta.requestId
         onEvent?.({
@@ -614,7 +617,10 @@ describe('Renderer: useConversationTurn Hook (Phase 7 Step 7.8)', () => {
     )
 
     retryMock.mockImplementation(
-      async (req: { requestId?: string }, onEvent?: (event: PublicConversationTurnEvent) => void) => {
+      async (
+        req: { requestId?: string },
+        onEvent?: (event: PublicConversationTurnEvent) => void
+      ) => {
         const reqId = req.requestId ?? 'retry-req-2'
         onEvent?.({
           ...baseMeta,

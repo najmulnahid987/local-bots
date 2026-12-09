@@ -85,7 +85,10 @@ import { HardwareDetectionService } from './providers/ollama/hardware-detection-
 import { ModelRecommendationService } from './providers/ollama/model-recommendation-service'
 import { OllamaModelManagerService } from './providers/ollama/ollama-model-manager-service'
 import { ONBOARDING_SETTING_KEYS, OnboardingService } from './providers/ollama/onboarding-service'
-import { OLLAMA_DEFAULT_BASE_URL, validateOllamaBaseUrl } from './providers/ollama/endpoint-security'
+import {
+  OLLAMA_DEFAULT_BASE_URL,
+  validateOllamaBaseUrl
+} from './providers/ollama/endpoint-security'
 import { sanitizeErrorMessage } from './providers/provider-manager/errors'
 import { sanitizeDocumentErrorMessage } from './ipc/document-validation'
 import { BackupExportManager } from './services/backup-export-manager'

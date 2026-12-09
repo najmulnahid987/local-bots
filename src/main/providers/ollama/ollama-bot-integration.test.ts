@@ -266,7 +266,9 @@ describe('Bot-Level Local AI Integration (Phase 14 Step 14.6)', () => {
   it('1. Bot-specific model isolation, non-chat model rejection, RAG policies, streaming cancellation & zero cloud fallback', async () => {
     const mockOpenAi: ProviderAdapter = {
       providerId: 'openai',
-      testConnection: vi.fn().mockResolvedValue({ success: true, latencyMs: 5, testedModelId: 'gpt-6-luna' }),
+      testConnection: vi
+        .fn()
+        .mockResolvedValue({ success: true, latencyMs: 5, testedModelId: 'gpt-6-luna' }),
       generateText: vi.fn(),
       streamText: vi.fn()
     }
@@ -351,9 +353,17 @@ describe('Bot-Level Local AI Integration (Phase 14 Step 14.6)', () => {
     fs.writeFileSync(sampleDoc, 'Orbit strict local policy: Data never leaves your device.', 'utf8')
     await ingestService.ingest({ knowledgeBaseId: kb.id, filePath: sampleDoc })
 
-    const convSvc = new ConversationService({ db: dbContext.db, activeWorkspaceContext: activeCtx, registry })
+    const convSvc = new ConversationService({
+      db: dbContext.db,
+      activeWorkspaceContext: activeCtx,
+      registry
+    })
     const execSvc = new ConversationExecutionService(providerManager)
-    const persistSvc = new ConversationPersistenceService({ db: dbContext.db, conversationRepo: convRepo, messageRepo: msgRepo })
+    const persistSvc = new ConversationPersistenceService({
+      db: dbContext.db,
+      conversationRepo: convRepo,
+      messageRepo: msgRepo
+    })
     const turnSvc = new ConversationTurnService({
       db: dbContext.db,
       conversationRepo: convRepo,
@@ -456,7 +466,11 @@ describe('Bot-Level Local AI Integration (Phase 14 Step 14.6)', () => {
       modelId: 'qwen3.5:4b',
       toolPermissions: ['search_knowledge_base']
     })
-    const toolConv = convRepo.getOrCreate({ botId: toolBot.id, knowledgeBaseId: kb.id, title: 'Chat' })
+    const toolConv = convRepo.getOrCreate({
+      botId: toolBot.id,
+      knowledgeBaseId: kb.id,
+      title: 'Chat'
+    })
 
     const chatOnlyBot = botRepo.create({
       knowledgeBaseId: kb.id,
@@ -477,7 +491,10 @@ describe('Bot-Level Local AI Integration (Phase 14 Step 14.6)', () => {
       knowledgeBaseRepository: kbRepo,
       knowledgeSourceRepository: sourceRepo
     })
-    const toolRegistry = new ToolRegistry({ botRepository: botRepo, knowledgeBaseRepository: kbRepo })
+    const toolRegistry = new ToolRegistry({
+      botRepository: botRepo,
+      knowledgeBaseRepository: kbRepo
+    })
     toolRegistry.register(new SearchKnowledgeBaseTool(ragService))
 
     const stepExecutor = new AiSdkAgentModelStepExecutor({

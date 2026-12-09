@@ -137,12 +137,12 @@ export function WorkspaceOverviewTab(): ReactElement {
   const filteredActivity =
     overview && trimmedQuery
       ? overview.recentActivity.filter(
-        (item) =>
-          item.title.toLowerCase().includes(trimmedQuery) ||
-          (item.detail?.toLowerCase().includes(trimmedQuery) ?? false) ||
-          item.type.toLowerCase().includes(trimmedQuery)
-      )
-      : overview?.recentActivity ?? []
+          (item) =>
+            item.title.toLowerCase().includes(trimmedQuery) ||
+            (item.detail?.toLowerCase().includes(trimmedQuery) ?? false) ||
+            item.type.toLowerCase().includes(trimmedQuery)
+        )
+      : (overview?.recentActivity ?? [])
 
   return (
     <div className="workspace-tab-panel" data-testid="workspace-overview-tab">
@@ -164,7 +164,10 @@ export function WorkspaceOverviewTab(): ReactElement {
             </div>
           </div>
 
-          <div className="overview-welcome-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          <div
+            className="overview-welcome-actions"
+            style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}
+          >
             <div className="overview-search-box">
               <Search size={14} className="overview-search-icon" aria-hidden="true" />
               <input
@@ -394,7 +397,9 @@ export function WorkspaceOverviewTab(): ReactElement {
                 navigate(`/knowledge-bases/${knowledgeBase.id}/bots/${botId}/conversations`)
               }
               onBotMemories={(botId) =>
-                navigate(`/knowledge-bases/${knowledgeBase.id}/bots/${botId}/conversations?tab=memories`)
+                navigate(
+                  `/knowledge-bases/${knowledgeBase.id}/bots/${botId}/conversations?tab=memories`
+                )
               }
               onEditBot={async (botId) => {
                 setBotActionError(null)

@@ -423,9 +423,7 @@ export class RagPromptBuilder {
       input.retrievalResult.availableDocuments &&
       input.retrievalResult.availableDocuments.length > 0
     ) {
-      formattedManifest = formatAvailableDocumentsManifest(
-        input.retrievalResult.availableDocuments
-      )
+      formattedManifest = formatAvailableDocumentsManifest(input.retrievalResult.availableDocuments)
     }
 
     let formattedMemories = ''

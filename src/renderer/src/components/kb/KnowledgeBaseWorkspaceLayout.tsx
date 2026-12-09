@@ -132,9 +132,15 @@ export function KnowledgeBaseWorkspaceLayout(): ReactElement {
   const isBotConversationsRoute =
     Boolean(botId) && kbSegIdx !== -1 && segmentsForBots[kbSegIdx + 1] === 'bots'
 
-  const { bots: kbBots, createBot, refresh: refreshBots } = useBots({
+  const {
+    bots: kbBots,
+    createBot,
+    refresh: refreshBots
+  } = useBots({
     status: 'active',
-    enabled: Boolean(kb && kb.archivedAt === null && isWorkspaceActivated && isBotConversationsRoute)
+    enabled: Boolean(
+      kb && kb.archivedAt === null && isWorkspaceActivated && isBotConversationsRoute
+    )
   })
   const [isCreateBotOpen, setIsCreateBotOpen] = useState<boolean>(false)
 
@@ -174,9 +180,9 @@ export function KnowledgeBaseWorkspaceLayout(): ReactElement {
       setActivatedKbId(null)
       try {
         if (window.api?.bots?.deactivateWorkspace) {
-          void window.api.bots.deactivateWorkspace().catch(() => { })
+          void window.api.bots.deactivateWorkspace().catch(() => {})
         } else if (window.api?.knowledgeBases?.deactivateWorkspace) {
-          void window.api.knowledgeBases.deactivateWorkspace().catch(() => { })
+          void window.api.knowledgeBases.deactivateWorkspace().catch(() => {})
         }
       } catch {
         // Ignore deactivation errors on unmount

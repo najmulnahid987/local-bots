@@ -440,7 +440,7 @@ export function OllamaSettingsSection({
     (installedList.status === 'server_unavailable' ||
       installedList.status === 'discovery_failed' ||
       installedList.status === 'malformed_response')
-      ? installedList.errorMessage ?? 'Unable to query installed models from Ollama.'
+      ? (installedList.errorMessage ?? 'Unable to query installed models from Ollama.')
       : null) ??
     runtimeStatus?.serverHealth.error?.message ??
     null
@@ -535,7 +535,11 @@ export function OllamaSettingsSection({
           <div className="settings-metadata-row">
             <span className="settings-metadata-key">Runtime status</span>
             <span className="settings-metadata-val">
-              {runtimeStatus ? runtimeBadge.label : isCheckingRuntime ? 'Checking...' : 'Unavailable'}
+              {runtimeStatus
+                ? runtimeBadge.label
+                : isCheckingRuntime
+                  ? 'Checking...'
+                  : 'Unavailable'}
             </span>
           </div>
           <div className="settings-metadata-row">
@@ -597,7 +601,8 @@ export function OllamaSettingsSection({
         )}
 
         <p className="privacy-block-text" style={{ margin: '0 0 10px 0', fontSize: '13px' }}>
-          {runtimeStatus?.message ?? 'Checking your local Ollama runtime installation and server status...'}
+          {runtimeStatus?.message ??
+            'Checking your local Ollama runtime installation and server status...'}
         </p>
 
         <div className="settings-metadata-list" style={{ marginBottom: '12px' }}>
@@ -847,9 +852,9 @@ export function OllamaSettingsSection({
         <p className="form-helper" style={{ margin: '0 0 10px 0' }}>
           Orbit connects exclusively to validated loopback addresses (
           <code>http://127.0.0.1:11434</code>, <code>http://localhost:11434</code>, or{' '}
-          <code>http://[::1]:11434</code>). Remote hosts, LAN IPs, and external redirects are
-          always blocked. Updating this address updates all Local AI Bots without altering their
-          chosen models.
+          <code>http://[::1]:11434</code>). Remote hosts, LAN IPs, and external redirects are always
+          blocked. Updating this address updates all Local AI Bots without altering their chosen
+          models.
         </p>
 
         <div className="settings-metadata-list" style={{ marginBottom: '12px' }}>
@@ -994,7 +999,9 @@ export function OllamaSettingsSection({
           </div>
           <div className="settings-metadata-row">
             <span className="settings-metadata-key">Runtime state</span>
-            <span className="settings-metadata-val">{runtimeStatus?.classification ?? 'unchecked'}</span>
+            <span className="settings-metadata-val">
+              {runtimeStatus?.classification ?? 'unchecked'}
+            </span>
           </div>
           <div className="settings-metadata-row">
             <span className="settings-metadata-key">Validated endpoint</span>

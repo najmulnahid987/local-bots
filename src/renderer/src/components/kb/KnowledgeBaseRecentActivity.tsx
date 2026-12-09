@@ -195,9 +195,7 @@ export function KnowledgeBaseRecentActivity({
         const botId = hasBotActions ? rawBotId : null
         const clickableBotId = onSelectBot && rawBotId ? rawBotId : null
         const isMenuOpen = openMenuId === item.id
-        const isBusy = Boolean(
-          sourceId && (reindexingId === sourceId || deletingId === sourceId)
-        )
+        const isBusy = Boolean(sourceId && (reindexingId === sourceId || deletingId === sourceId))
         const isArchivedBot = item.status === 'archived'
 
         return (
@@ -208,9 +206,9 @@ export function KnowledgeBaseRecentActivity({
             onClick={
               clickableBotId
                 ? (e) => {
-                  if ((e.target as HTMLElement).closest('.overview-activity-actions')) return
-                  onSelectBot?.(clickableBotId)
-                }
+                    if ((e.target as HTMLElement).closest('.overview-activity-actions')) return
+                    onSelectBot?.(clickableBotId)
+                  }
                 : undefined
             }
           >

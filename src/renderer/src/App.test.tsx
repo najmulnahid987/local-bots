@@ -18,7 +18,9 @@ describe('Renderer: App and Navigation Shell', () => {
     expect(screen.queryByRole('link', { name: 'Home' })).toBeNull()
     expect(screen.queryByRole('link', { name: 'Knowledge Bases' })).toBeNull()
     expect(screen.getByTestId('sidebar-new-orbit-btn')).toBeTruthy()
-    expect(screen.getByRole('heading', { level: 1, name: /no active orbit workspaces/i })).toBeTruthy()
+    expect(
+      screen.getByRole('heading', { level: 1, name: /no active orbit workspaces/i })
+    ).toBeTruthy()
   })
 
   it('navigates across Activity and Settings via the sidebar and updates active status', () => {
@@ -59,6 +61,8 @@ describe('Renderer: App and Navigation Shell', () => {
     window.location.hash = '#/unknown-route-that-does-not-exist'
     render(<App />)
 
-    expect(screen.getByRole('heading', { level: 1, name: /no active orbit workspaces/i })).toBeTruthy()
+    expect(
+      screen.getByRole('heading', { level: 1, name: /no active orbit workspaces/i })
+    ).toBeTruthy()
   })
 })

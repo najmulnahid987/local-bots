@@ -21,7 +21,10 @@ import {
 import { HardwareDetectionService } from '../providers/ollama/hardware-detection-service'
 import { ModelRecommendationService } from '../providers/ollama/model-recommendation-service'
 import { OllamaRuntimeService } from '../providers/ollama/ollama-runtime-service'
-import { OLLAMA_DEFAULT_BASE_URL, validateOllamaBaseUrl } from '../providers/ollama/endpoint-security'
+import {
+  OLLAMA_DEFAULT_BASE_URL,
+  validateOllamaBaseUrl
+} from '../providers/ollama/endpoint-security'
 import { sanitizeOllamaError } from '../providers/ollama/errors'
 import { validateIpcSender, type BrowserWindowLike, type IpcSenderEventLike } from '../security'
 

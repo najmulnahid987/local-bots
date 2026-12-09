@@ -376,9 +376,7 @@ export class ProviderManagerService {
 
     let testResult: ConnectionTestResult
     if (connection.authMode === 'none' || providerId === 'ollama') {
-      const safeEndpoint = validateOllamaBaseUrl(
-        connection.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL
-      )
+      const safeEndpoint = validateOllamaBaseUrl(connection.endpointUrl ?? OLLAMA_DEFAULT_BASE_URL)
       testResult =
         typeof adapter.testEndpointConnection === 'function'
           ? await adapter.testEndpointConnection(safeEndpoint, modelId)
@@ -988,10 +986,7 @@ export class ProviderManagerService {
     }
 
     const maxAgeMs = options?.maxAgeMs ?? 0
-    if (
-      maxAgeMs > 0 &&
-      (connection.authMode === 'none' || connection.providerId === 'ollama')
-    ) {
+    if (maxAgeMs > 0 && (connection.authMode === 'none' || connection.providerId === 'ollama')) {
       const providerId = connection.providerId as ProviderId
       if (!this.registry.isDiscoveredModelsStale(connectionId, maxAgeMs)) {
         const cached = this.registry.getDiscoveredModels(connectionId, providerId)
@@ -1158,8 +1153,7 @@ export class ProviderManagerService {
       this.registry.clearDiscoveredModels(conn.id)
       try {
         const adapter = this.getAdapter(conn.providerId as ProviderId) as
-          | { invalidateModelDiscoveryCache?: (endpointUrl?: string) => void }
-          | undefined
+          { invalidateModelDiscoveryCache?: (endpointUrl?: string) => void } | undefined
         adapter?.invalidateModelDiscoveryCache?.()
       } catch {
         // Ignore if adapter is not registered for this providerId
@@ -1201,7 +1195,10 @@ export class ProviderManagerService {
       id: connection.id,
       providerId: connection.providerId as ProviderId,
       label: connection.label,
-      status: requiresCredential && !fileExists && connection.status === 'active' ? 'error' : connection.status,
+      status:
+        requiresCredential && !fileExists && connection.status === 'active'
+          ? 'error'
+          : connection.status,
       authMode: connection.authMode ?? (requiresCredential ? 'api_key' : 'none'),
       ...(connection.endpointUrl ? { endpointUrl: connection.endpointUrl } : {}),
       hasCredential: fileExists,

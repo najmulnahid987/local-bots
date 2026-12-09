@@ -477,9 +477,7 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
       fireEvent.click(screen.getByTestId('btn-submit-create-kb'))
 
       await waitFor(() => {
-        expect(window.location.hash).toMatch(
-          /^#\/knowledge-bases\/[0-9a-f-]+\/overview$/
-        )
+        expect(window.location.hash).toMatch(/^#\/knowledge-bases\/[0-9a-f-]+\/overview$/)
       })
     })
 
@@ -544,9 +542,7 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
         expect(screen.queryByTestId('breadcrumb-link-kbs')).toBeNull()
         expect(screen.queryByTestId('breadcrumb-link-workspace')).toBeNull()
         expect(screen.queryByTestId('breadcrumb-current-tab')).toBeNull()
-        expect(screen.getByTestId('workspace-description').textContent).toBe(
-          activeKb1.description
-        )
+        expect(screen.getByTestId('workspace-description').textContent).toBe(activeKb1.description)
         expect(document.querySelector('main.workspace-content')).toBeTruthy()
       }
     )
@@ -578,8 +574,12 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
         expect(screen.getByTestId(`sidebar-recent-kb-${activeKb1.id}`)).toBeTruthy()
       })
 
-      expect(screen.getByTestId(`sidebar-recent-kb-${activeKb1.id}`).className).not.toContain('active')
-      expect(screen.getByTestId(`sidebar-recent-kb-${activeKb2.id}`).className).not.toContain('active')
+      expect(screen.getByTestId(`sidebar-recent-kb-${activeKb1.id}`).className).not.toContain(
+        'active'
+      )
+      expect(screen.getByTestId(`sidebar-recent-kb-${activeKb2.id}`).className).not.toContain(
+        'active'
+      )
       expect(screen.queryByTestId(`sidebar-recent-kb-${archivedKb.id}`)).toBeNull()
     })
 
@@ -588,8 +588,12 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
       render(<App />)
 
       await waitFor(() => {
-        expect(screen.getByTestId(`sidebar-recent-kb-${activeKb1.id}`).className).toContain('active')
-        expect(screen.getByTestId(`sidebar-recent-kb-${activeKb2.id}`).className).not.toContain('active')
+        expect(screen.getByTestId(`sidebar-recent-kb-${activeKb1.id}`).className).toContain(
+          'active'
+        )
+        expect(screen.getByTestId(`sidebar-recent-kb-${activeKb2.id}`).className).not.toContain(
+          'active'
+        )
       })
     })
 

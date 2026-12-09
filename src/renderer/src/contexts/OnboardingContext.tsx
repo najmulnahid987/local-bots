@@ -1,11 +1,4 @@
-import {
-  ReactElement,
-  ReactNode,
-  useCallback,
-  useEffect,
-  useRef,
-  useState
-} from 'react'
+import { ReactElement, ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import type {
   PersistedOnboardingStateDto,
   UpdateOnboardingStateInput

@@ -99,7 +99,9 @@ export function BotConversationsWorkspacePage(): ReactElement {
                   if (!isCurrent) return
                   const matched = conns.find((c) => c.id === fetched.providerConnectionId)
                   setIsLocalOllamaBot(
-                    Boolean(matched && (matched.providerId === 'ollama' || matched.authMode === 'none'))
+                    Boolean(
+                      matched && (matched.providerId === 'ollama' || matched.authMode === 'none')
+                    )
                   )
                 })
                 .catch(() => {
@@ -400,11 +402,11 @@ export function BotConversationsWorkspacePage(): ReactElement {
   const effectiveApprovalTarget =
     activeApprovalTarget ??
     (agentTaskEvents.pendingApproval &&
-      dismissedApprovalId !== agentTaskEvents.pendingApproval.requestId
+    dismissedApprovalId !== agentTaskEvents.pendingApproval.requestId
       ? {
-        agentRunId: agentTaskEvents.pendingApproval.agentRunId,
-        approvalRequestId: agentTaskEvents.pendingApproval.requestId
-      }
+          agentRunId: agentTaskEvents.pendingApproval.agentRunId,
+          approvalRequestId: agentTaskEvents.pendingApproval.requestId
+        }
       : null)
   const effectiveApprovalModalOpen =
     Boolean(effectiveApprovalTarget) &&
@@ -638,25 +640,25 @@ export function BotConversationsWorkspacePage(): ReactElement {
         onReviewApproval={
           agentTaskEvents.pendingApproval
             ? () => {
-              setActiveApprovalTarget({
-                agentRunId: agentTaskEvents.pendingApproval!.agentRunId,
-                approvalRequestId: agentTaskEvents.pendingApproval!.requestId
-              })
-              setIsApprovalModalOpen(true)
-            }
+                setActiveApprovalTarget({
+                  agentRunId: agentTaskEvents.pendingApproval!.agentRunId,
+                  approvalRequestId: agentTaskEvents.pendingApproval!.requestId
+                })
+                setIsApprovalModalOpen(true)
+              }
             : undefined
         }
         hasPendingApproval={Boolean(agentTaskEvents.pendingApproval)}
         onSaveAsMemory={
           (agentTaskEvents.runStatus ?? agentTask.status) === 'completed'
             ? () => {
-              const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
-              setTaskSummaryModal({
-                isOpen: true,
-                content: lastAssistant?.content ?? 'Task completed successfully with findings.',
-                taskTitle: 'Completed Agent Task'
-              })
-            }
+                const lastAssistant = [...messages].reverse().find((m) => m.role === 'assistant')
+                setTaskSummaryModal({
+                  isOpen: true,
+                  content: lastAssistant?.content ?? 'Task completed successfully with findings.',
+                  taskTitle: 'Completed Agent Task'
+                })
+              }
             : undefined
         }
       />
@@ -1120,7 +1122,9 @@ export function BotConversationsWorkspacePage(): ReactElement {
                     )}
                   </div>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <div
+                    style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}
+                  >
                     {isLocalOllamaBot &&
                       effectiveLocalRuntimeStatus?.classification === 'installed_stopped' && (
                         <button

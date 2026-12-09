@@ -241,7 +241,9 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
       expect(screen.getByTestId('canvas-empty-state')).toBeTruthy()
     })
 
-    expect(screen.getByTestId('canvas-empty-state').textContent).toContain('No Bots in Alpha Knowledge Base yet')
+    expect(screen.getByTestId('canvas-empty-state').textContent).toContain(
+      'No Bots in Alpha Knowledge Base yet'
+    )
     fireEvent.click(screen.getByTestId('canvas-empty-create-bot-btn'))
     expect(screen.getByTestId('create-bot-modal')).toBeTruthy()
   })

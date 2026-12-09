@@ -47,7 +47,9 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
   const promptSeqRef = useRef<number>(0)
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null)
   const [quickChatBotId, setQuickChatBotId] = useState<string | null>(null)
-  const [pendingQuickPrompt, setPendingQuickPrompt] = useState<CanvasQuickPromptRequest | null>(null)
+  const [pendingQuickPrompt, setPendingQuickPrompt] = useState<CanvasQuickPromptRequest | null>(
+    null
+  )
   const [prevKbId, setPrevKbId] = useState<string>(knowledgeBase.id)
   if (knowledgeBase.id !== prevKbId) {
     setPrevKbId(knowledgeBase.id)

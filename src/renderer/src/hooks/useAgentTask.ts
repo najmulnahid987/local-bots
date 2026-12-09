@@ -1,9 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import type {
-  AgentRunDto,
-  AgentRunStatus,
-  DispatchAgentTaskResponse
-} from '../../../shared/agents'
+import type { AgentRunDto, AgentRunStatus, DispatchAgentTaskResponse } from '../../../shared/agents'
 import {
   BotSessionStore,
   useBotSessionStore,
@@ -196,11 +192,7 @@ export function useAgentTask(options?: UseAgentTaskOptions): UseAgentTaskState {
         workspaceAccessRequested
       })
 
-      if (
-        response?.accepted &&
-        mountedRef.current &&
-        activeConvIdRef.current === targetConvId
-      ) {
+      if (response?.accepted && mountedRef.current && activeConvIdRef.current === targetConvId) {
         onAcceptedRef.current?.(response)
       }
 

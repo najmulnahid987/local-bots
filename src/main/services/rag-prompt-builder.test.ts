@@ -1016,7 +1016,12 @@ describe('RagPromptBuilder (Phase 7 Step 7.4)', () => {
       retrievalResult: {
         ...createMockRetrieval([createMockChunk(1)]),
         availableDocuments: [
-          { fileName: 'Inventory-Tracker.xlsx', fileType: 'xlsx', status: 'completed', chunkCount: 4 },
+          {
+            fileName: 'Inventory-Tracker.xlsx',
+            fileType: 'xlsx',
+            status: 'completed',
+            chunkCount: 4
+          },
           { fileName: 'README.md', fileType: 'md', status: 'completed', chunkCount: 2 },
           { fileName: 'Slides.pptx', fileType: 'pptx', status: 'completed', chunkCount: 6 }
         ]

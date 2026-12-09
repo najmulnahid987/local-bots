@@ -156,7 +156,11 @@ function composeTimeoutAbortSignal(
   }
 
   scheduleIdleTimeout()
-  if (typeof totalDeadlineMs === 'number' && totalDeadlineMs > 0 && Number.isFinite(totalDeadlineMs)) {
+  if (
+    typeof totalDeadlineMs === 'number' &&
+    totalDeadlineMs > 0 &&
+    Number.isFinite(totalDeadlineMs)
+  ) {
     totalTimer = setTimeout(() => {
       totalTimer = undefined
       abortForTimeout(
@@ -376,12 +380,7 @@ export class OllamaAdapter implements ProviderAdapter {
         : apiPath === '/api/chat'
           ? 'initial_response'
           : 'endpoint'
-    const composed = composeTimeoutAbortSignal(
-      timeoutMs,
-      callerSignal,
-      undefined,
-      timeoutCategory
-    )
+    const composed = composeTimeoutAbortSignal(timeoutMs, callerSignal, undefined, timeoutCategory)
 
     try {
       const response = await this.fetchFn(targetUrl, {

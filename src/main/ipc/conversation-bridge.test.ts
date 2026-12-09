@@ -972,7 +972,10 @@ describe('Conversation IPC Bridge & Preload Integration', () => {
     })
 
     it('delivers terminal finish event before closing transferred MessagePortMain', async () => {
-      const conv = convManager.createConversation(1, { botId: bot1Id, title: 'Finish Flush Thread' })
+      const conv = convManager.createConversation(1, {
+        botId: bot1Id,
+        title: 'Finish Flush Thread'
+      })
       const requestId = '66666666-6666-4666-8666-666666666666'
 
       const assistantMessage: MessageDto = {

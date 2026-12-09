@@ -451,37 +451,37 @@ describe('Renderer: BotConversationsWorkspacePage Unified Single Conversation (P
     return render(
       <BotSessionProvider>
         <MemoryRouter initialEntries={[initialEntry]}>
-        {includeSwitchers && (
-          <div>
-            <TestBotRouteSwitcher kbId={activeKbId} targetBotId={activeBotId} label="Go Bot 1" />
-            <TestBotRouteSwitcher kbId={activeKbId} targetBotId={secondBotId} label="Go Bot 2" />
-          </div>
-        )}
-        <Routes>
-          <Route
-            path="/knowledge-bases/:kbId"
-            element={
-              <Outlet
-                context={
-                  {
-                    knowledgeBase: {
-                      id: activeKbId,
-                      name: 'Finance Vault',
-                      description: 'Financial documents',
-                      createdAt: 1700000000000,
-                      updatedAt: 1700000000000,
-                      archivedAt: null
-                    },
-                    isWorkspaceActivated: true
-                  } satisfies WorkspaceOutletContext
-                }
-              />
-            }
-          >
-            <Route path="bots" element={<WorkspaceBotsPage />} />
-            <Route path="bots/:botId/conversations" element={<BotConversationsWorkspacePage />} />
-          </Route>
-        </Routes>
+          {includeSwitchers && (
+            <div>
+              <TestBotRouteSwitcher kbId={activeKbId} targetBotId={activeBotId} label="Go Bot 1" />
+              <TestBotRouteSwitcher kbId={activeKbId} targetBotId={secondBotId} label="Go Bot 2" />
+            </div>
+          )}
+          <Routes>
+            <Route
+              path="/knowledge-bases/:kbId"
+              element={
+                <Outlet
+                  context={
+                    {
+                      knowledgeBase: {
+                        id: activeKbId,
+                        name: 'Finance Vault',
+                        description: 'Financial documents',
+                        createdAt: 1700000000000,
+                        updatedAt: 1700000000000,
+                        archivedAt: null
+                      },
+                      isWorkspaceActivated: true
+                    } satisfies WorkspaceOutletContext
+                  }
+                />
+              }
+            >
+              <Route path="bots" element={<WorkspaceBotsPage />} />
+              <Route path="bots/:botId/conversations" element={<BotConversationsWorkspacePage />} />
+            </Route>
+          </Routes>
         </MemoryRouter>
       </BotSessionProvider>
     )

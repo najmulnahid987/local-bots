@@ -1,13 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from 'react'
-import type {
-  AgentStreamEvent,
-  AgentRunStatus,
-  ApprovalDetailsDto
-} from '../../../shared/agents'
-import {
-  useBotSessionStore,
-  type ReconciledToolActivity
-} from '../contexts/BotSessionContext'
+import type { AgentStreamEvent, AgentRunStatus, ApprovalDetailsDto } from '../../../shared/agents'
+import { useBotSessionStore, type ReconciledToolActivity } from '../contexts/BotSessionContext'
 
 export type { ReconciledToolActivity }
 

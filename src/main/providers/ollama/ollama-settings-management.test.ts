@@ -197,7 +197,9 @@ describe('Ollama Settings Management, Endpoint Security & Coordination (Phase 14
     registry = new ProviderRegistry()
     const mockOpenAi: ProviderAdapter = {
       providerId: 'openai',
-      testConnection: vi.fn().mockResolvedValue({ success: true, latencyMs: 5, testedModelId: 'gpt-6-luna' }),
+      testConnection: vi
+        .fn()
+        .mockResolvedValue({ success: true, latencyMs: 5, testedModelId: 'gpt-6-luna' }),
       generateText: vi.fn(),
       streamText: vi.fn()
     }
@@ -222,18 +224,25 @@ describe('Ollama Settings Management, Endpoint Security & Coordination (Phase 14
   it('1. validates loopback-only Ollama endpoints via Main IPC, rejects remote/LAN/credential/redirect URLs, and keeps Cloud connections untouched', async () => {
     const srvA = await startMockOllamaServer((req, res) => {
       if (req.url === '/api/version') {
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version: '0.40.21' }))
+        res
+          .writeHead(200, { 'Content-Type': 'application/json' })
+          .end(JSON.stringify({ version: '0.40.21' }))
         return
       }
       if (req.url === '/api/tags') {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(
-          JSON.stringify({ models: [{ name: 'qwen3.5:4b', model: 'qwen3.5:4b', size: 3_000_000_000 }] })
+          JSON.stringify({
+            models: [{ name: 'qwen3.5:4b', model: 'qwen3.5:4b', size: 3_000_000_000 }]
+          })
         )
         return
       }
       if (req.url === '/api/show') {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(
-          JSON.stringify({ capabilities: ['completion', 'tools'], details: { parameter_size: '4B', quantization_level: 'Q4_K_M' } })
+          JSON.stringify({
+            capabilities: ['completion', 'tools'],
+            details: { parameter_size: '4B', quantization_level: 'Q4_K_M' }
+          })
         )
         return
       }
@@ -340,9 +349,7 @@ describe('Ollama Settings Management, Endpoint Security & Coordination (Phase 14
     }
 
     // Redirect rejection guard verified directly
-    expect(() =>
-      assertNoOllamaRedirect({ status: 302, redirected: true })
-    ).toThrow(/redirect/i)
+    expect(() => assertNoOllamaRedirect({ status: 302, redirected: true })).toThrow(/redirect/i)
     expect(validateOllamaBaseUrl('http://[::1]:11434/')).toBe('http://[::1]:11434')
 
     // Cloud connection completely untouched
@@ -357,18 +364,25 @@ describe('Ollama Settings Management, Endpoint Security & Coordination (Phase 14
   it('2. propagates validated loopback endpoint updates across Ollama services, SQLite, and Bot chat execution without invalidating Bots', async () => {
     const srvA = await startMockOllamaServer((req, res) => {
       if (req.url === '/api/version') {
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version: '0.40.21' }))
+        res
+          .writeHead(200, { 'Content-Type': 'application/json' })
+          .end(JSON.stringify({ version: '0.40.21' }))
         return
       }
       if (req.url === '/api/tags') {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(
-          JSON.stringify({ models: [{ name: 'qwen3.5:4b', model: 'qwen3.5:4b', size: 3_000_000_000 }] })
+          JSON.stringify({
+            models: [{ name: 'qwen3.5:4b', model: 'qwen3.5:4b', size: 3_000_000_000 }]
+          })
         )
         return
       }
       if (req.url === '/api/show') {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(
-          JSON.stringify({ capabilities: ['completion'], details: { parameter_size: '4B', quantization_level: 'Q4_K_M' } })
+          JSON.stringify({
+            capabilities: ['completion'],
+            details: { parameter_size: '4B', quantization_level: 'Q4_K_M' }
+          })
         )
         return
       }
@@ -378,18 +392,25 @@ describe('Ollama Settings Management, Endpoint Security & Coordination (Phase 14
     let srvBChatCalls = 0
     const srvB = await startMockOllamaServer((req, res) => {
       if (req.url === '/api/version') {
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ version: '0.40.22' }))
+        res
+          .writeHead(200, { 'Content-Type': 'application/json' })
+          .end(JSON.stringify({ version: '0.40.22' }))
         return
       }
       if (req.url === '/api/tags') {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(
-          JSON.stringify({ models: [{ name: 'qwen3.5:4b', model: 'qwen3.5:4b', size: 3_000_000_000 }] })
+          JSON.stringify({
+            models: [{ name: 'qwen3.5:4b', model: 'qwen3.5:4b', size: 3_000_000_000 }]
+          })
         )
         return
       }
       if (req.url === '/api/show') {
         res.writeHead(200, { 'Content-Type': 'application/json' }).end(
-          JSON.stringify({ capabilities: ['completion'], details: { parameter_size: '4B', quantization_level: 'Q4_K_M' } })
+          JSON.stringify({
+            capabilities: ['completion'],
+            details: { parameter_size: '4B', quantization_level: 'Q4_K_M' }
+          })
         )
         return
       }

@@ -23,16 +23,9 @@ export function redactOllamaErrorText(message: string): string {
 }
 
 export type OllamaTimeoutCategory =
-  | 'connection'
-  | 'endpoint'
-  | 'initial_response'
-  | 'stream_idle'
-  | 'total_deadline'
+  'connection' | 'endpoint' | 'initial_response' | 'stream_idle' | 'total_deadline'
 
-export function createOllamaTimeoutError(
-  category: OllamaTimeoutCategory,
-  message: string
-): Error {
+export function createOllamaTimeoutError(category: OllamaTimeoutCategory, message: string): Error {
   const err = new DOMException(message, 'TimeoutError') as DOMException & {
     timeoutCategory?: OllamaTimeoutCategory
   }

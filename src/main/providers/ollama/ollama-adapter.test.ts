@@ -535,19 +535,28 @@ describe('OllamaAdapter (Official REST API + Loopback Security)', () => {
       capturedBodies.push(parsed)
       res.setHeader('Content-Type', 'application/x-ndjson')
       res.write(
-        JSON.stringify({ model: 'qwen3.5:4b', message: { role: 'assistant', content: 'Fast ' }, done: false }) +
-          '\n'
+        JSON.stringify({
+          model: 'qwen3.5:4b',
+          message: { role: 'assistant', content: 'Fast ' },
+          done: false
+        }) + '\n'
       )
       setTimeout(() => {
         res.write(
-          JSON.stringify({ model: 'qwen3.5:4b', message: { role: 'assistant', content: 'local ' }, done: false }) +
-            '\n'
+          JSON.stringify({
+            model: 'qwen3.5:4b',
+            message: { role: 'assistant', content: 'local ' },
+            done: false
+          }) + '\n'
         )
       }, 60)
       setTimeout(() => {
         res.write(
-          JSON.stringify({ model: 'qwen3.5:4b', message: { role: 'assistant', content: 'reply!' }, done: false }) +
-            '\n'
+          JSON.stringify({
+            model: 'qwen3.5:4b',
+            message: { role: 'assistant', content: 'reply!' },
+            done: false
+          }) + '\n'
         )
       }, 120)
       setTimeout(() => {
@@ -616,7 +625,12 @@ describe('OllamaAdapter (Official REST API + Loopback Security)', () => {
       if (req.url === '/api/show') {
         showCalls++
         const parsed = JSON.parse(body) as { model: string }
-        res.end(JSON.stringify({ capabilities: ['completion', 'tools'], details: { family: parsed.model } }))
+        res.end(
+          JSON.stringify({
+            capabilities: ['completion', 'tools'],
+            details: { family: parsed.model }
+          })
+        )
         return
       }
     })
@@ -646,16 +660,22 @@ describe('OllamaAdapter (Official REST API + Loopback Security)', () => {
     const srv = await startMockOllamaServer((_req, _body, res) => {
       res.setHeader('Content-Type', 'application/x-ndjson')
       res.write(
-        JSON.stringify({ model: 'llama3.2:latest', message: { role: 'assistant', content: 'A' }, done: false }) +
-          '\n'
+        JSON.stringify({
+          model: 'llama3.2:latest',
+          message: { role: 'assistant', content: 'A' },
+          done: false
+        }) + '\n'
       )
       for (let i = 1; i <= 5; i++) {
         timers.push(
           setTimeout(() => {
             if (!res.writableEnded) {
               res.write(
-                JSON.stringify({ model: 'llama3.2:latest', message: { role: 'assistant', content: 'B' }, done: false }) +
-                  '\n'
+                JSON.stringify({
+                  model: 'llama3.2:latest',
+                  message: { role: 'assistant', content: 'B' },
+                  done: false
+                }) + '\n'
               )
             }
           }, i * 25)
@@ -665,8 +685,11 @@ describe('OllamaAdapter (Official REST API + Loopback Security)', () => {
         setTimeout(() => {
           if (!res.writableEnded) {
             res.end(
-              JSON.stringify({ model: 'llama3.2:latest', message: { role: 'assistant', content: '' }, done: true }) +
-                '\n'
+              JSON.stringify({
+                model: 'llama3.2:latest',
+                message: { role: 'assistant', content: '' },
+                done: true
+              }) + '\n'
             )
           }
         }, 180)

@@ -117,7 +117,9 @@ export function KnowledgeBaseProvider({
   const [knowledgeBases, setKnowledgeBases] = useState<readonly KnowledgeBaseDto[]>([])
   const [activeKnowledgeBaseId, setActiveKnowledgeBaseId] = useState<string | null>(null)
   const [withoutKnowledgeBaseIds, setWithoutKnowledgeBaseIds] = useState<readonly string[]>(() =>
-    readWithoutKbIds(propsStorage ?? (typeof window !== 'undefined' ? window.localStorage : undefined))
+    readWithoutKbIds(
+      propsStorage ?? (typeof window !== 'undefined' ? window.localStorage : undefined)
+    )
   )
   const [loading, setLoading] = useState<boolean>(true)
   const [initialized, setInitialized] = useState<boolean>(false)

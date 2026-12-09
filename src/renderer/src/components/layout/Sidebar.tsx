@@ -136,7 +136,7 @@ export function Sidebar(): ReactElement {
   }, [openRecentMenuId])
 
   const openRecentKb = openRecentMenuId
-    ? activeKbs.find((kb) => kb.id === openRecentMenuId) ?? null
+    ? (activeKbs.find((kb) => kb.id === openRecentMenuId) ?? null)
     : null
 
   const handleToggleRecentMenu = (kbId: string, buttonEl: HTMLButtonElement): void => {
@@ -173,7 +173,13 @@ export function Sidebar(): ReactElement {
   return (
     <>
       {/* Hidden Lucide icon paths & Orbit logo definition */}
-      <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true" focusable="false">
+      <svg
+        width="0"
+        height="0"
+        style={{ position: 'absolute' }}
+        aria-hidden="true"
+        focusable="false"
+      >
         <symbol id="i-panel" viewBox="0 0 24 24">
           <rect width="18" height="18" x="3" y="3" rx="2" />
           <path d="M9 3v18" />
@@ -276,9 +282,7 @@ export function Sidebar(): ReactElement {
 
           <NavLink
             to="/activity"
-            className={({ isActive }) =>
-              `nav-item nav-link ${isActive ? 'active' : ''}`
-            }
+            className={({ isActive }) => `nav-item nav-link ${isActive ? 'active' : ''}`}
             aria-label="Activity"
             aria-current={location.pathname === '/activity' ? 'page' : undefined}
             title={isCollapsed ? 'Activity' : undefined}
@@ -294,9 +298,7 @@ export function Sidebar(): ReactElement {
 
           <NavLink
             to="/settings"
-            className={({ isActive }) =>
-              `nav-item nav-link ${isActive ? 'active' : ''}`
-            }
+            className={({ isActive }) => `nav-item nav-link ${isActive ? 'active' : ''}`}
             aria-label="Settings"
             aria-current={location.pathname === '/settings' ? 'page' : undefined}
             title={isCollapsed ? 'Settings' : undefined}
@@ -313,7 +315,11 @@ export function Sidebar(): ReactElement {
 
         {/* Archive Section: Archived Knowledge Bases listed above Recents */}
         {archivedKbs.length > 0 && (
-          <section className="sidebar-archive" aria-labelledby="archive-label" data-testid="sidebar-archive-section">
+          <section
+            className="sidebar-archive"
+            aria-labelledby="archive-label"
+            data-testid="sidebar-archive-section"
+          >
             <h2 className="section-label" id="archive-label">
               Archive
             </h2>
@@ -387,10 +393,7 @@ export function Sidebar(): ReactElement {
                       <span className="label">{kb.name}</span>
                     </button>
 
-                    <div
-                      className="recent-actions"
-                      ref={isMenuOpen ? recentTriggerRef : undefined}
-                    >
+                    <div className="recent-actions" ref={isMenuOpen ? recentTriggerRef : undefined}>
                       <button
                         type="button"
                         className="recent-menu-btn"
