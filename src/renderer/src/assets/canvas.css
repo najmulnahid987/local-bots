@@ -83,10 +83,10 @@
 /* Additive Phase 15.6 Relationship Edges */
 .kb-canvas-lineage-edge {
   stroke: #7e96eb;
-  stroke-width: 1.5;
+  stroke-width: 2.1;
   stroke-dasharray: 5 4;
   stroke-linecap: round;
-  opacity: 0.62;
+  opacity: 0.88;
   transition:
     stroke 0.18s ease,
     stroke-width 0.18s ease,
@@ -95,12 +95,12 @@
 
 .kb-canvas-lineage-edge.is-highlighted {
   stroke: #4f6df0;
-  stroke-width: 2;
-  opacity: 0.95;
+  stroke-width: 2.6;
+  opacity: 1;
 }
 
 .kb-canvas-lineage-edge.is-dimmed {
-  opacity: 0.22;
+  opacity: 0.28;
 }
 
 .kb-canvas-lineage-arrow-fill {
@@ -114,11 +114,11 @@
 }
 
 .kb-canvas-file-edge {
-  stroke: #94a3b8;
-  stroke-width: 1.3;
-  stroke-dasharray: 2 4;
+  stroke: #64748b;
+  stroke-width: 1.75;
+  stroke-dasharray: 3.5 4.5;
   stroke-linecap: round;
-  opacity: 0.5;
+  opacity: 0.78;
   transition:
     stroke 0.18s ease,
     stroke-width 0.18s ease,
@@ -126,19 +126,20 @@
 }
 
 .kb-canvas-file-edge.is-prioritized {
-  stroke: #5b78ec;
-  stroke-dasharray: 3.2 3;
-  opacity: 0.66;
+  stroke: #4f6df0;
+  stroke-width: 2;
+  stroke-dasharray: 4 3.5;
+  opacity: 0.88;
 }
 
 .kb-canvas-file-edge.is-highlighted {
   stroke: #4f6df0;
-  stroke-width: 1.9;
-  opacity: 0.92;
+  stroke-width: 2.3;
+  opacity: 1;
 }
 
 .kb-canvas-file-edge.is-dimmed {
-  opacity: 0.16;
+  opacity: 0.22;
 }
 
 .kb-canvas-bot-lineage-dot {
@@ -146,6 +147,47 @@
   stroke: #ffffff;
   stroke-width: 1.3;
   pointer-events: none;
+}
+
+/* Bot Hover Branch Pointer Circle */
+.kb-canvas-bot-branch-handle {
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.kb-canvas-bot-node:hover .kb-canvas-bot-branch-handle,
+.kb-canvas-bot-node:focus-visible .kb-canvas-bot-branch-handle {
+  opacity: 1;
+}
+
+.kb-canvas-bot-branch-circle {
+  fill: #ffffff;
+  stroke: #4f6df0;
+  stroke-width: 1.8;
+  filter: drop-shadow(0 2px 5px rgba(79, 109, 240, 0.25));
+  transition:
+    fill 140ms ease,
+    transform 140ms ease;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.kb-canvas-bot-branch-handle:hover .kb-canvas-bot-branch-circle {
+  fill: #4f6df0;
+  transform: scale(1.15);
+}
+
+.kb-canvas-bot-branch-plus {
+  stroke: #4f6df0;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  pointer-events: none;
+  transition: stroke 140ms ease;
+}
+
+.kb-canvas-bot-branch-handle:hover .kb-canvas-bot-branch-plus {
+  stroke: #ffffff;
 }
 
 /* Center Knowledge Base Hub */
@@ -230,6 +272,80 @@
   font-size: 9.5px;
   font-weight: 500;
   pointer-events: none;
+}
+
+/* File Node Right-Edge Connect Handle */
+.kb-canvas-file-connect-handle {
+  cursor: crosshair;
+}
+
+.kb-canvas-file-connect-pill {
+  fill: #78716c;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    width 160ms ease-out,
+    height 160ms ease-out,
+    x 160ms ease-out,
+    y 160ms ease-out,
+    rx 160ms ease-out,
+    fill 160ms ease-out,
+    opacity 160ms ease-out;
+}
+
+.kb-canvas-file-node:hover .kb-canvas-file-connect-pill,
+.kb-canvas-file-node:focus-visible .kb-canvas-file-connect-pill,
+.kb-canvas-file-node.is-connect-source .kb-canvas-file-connect-pill {
+  opacity: 1;
+  x: 17px;
+  y: -15px;
+  width: 9px;
+  height: 26px;
+  rx: 4.5px;
+  fill: #fed7aa;
+}
+
+.kb-canvas-file-connect-handle:hover .kb-canvas-file-connect-pill {
+  fill: #fdba74;
+}
+
+.kb-canvas-connect-preview-line {
+  stroke: #fb923c;
+  stroke-width: 2;
+  stroke-dasharray: 5 4;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.kb-canvas-connect-preview-line.is-snapped {
+  stroke: #4f6df0;
+  stroke-dasharray: none;
+  stroke-width: 2.2;
+}
+
+.kb-canvas-connect-preview-dot {
+  fill: #fb923c;
+  stroke: #ffffff;
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+
+.kb-canvas-connect-preview-dot.is-snapped {
+  fill: #4f6df0;
+}
+
+.kb-canvas-bot-node.is-connect-target .kb-canvas-bot-core {
+  transform: scale(1.22);
+  stroke: #fb923c;
+  stroke-width: 3;
+  filter: drop-shadow(0 6px 18px rgba(251, 146, 60, 0.35));
+}
+
+.kb-canvas-bot-node.is-connect-target .kb-canvas-bot-ring {
+  transform: scale(1.28);
+  stroke: #fed7aa;
+  opacity: 1;
 }
 
 .kb-canvas-point-dot {
@@ -792,6 +908,104 @@
   padding: 12px 14px !important;
 }
 
+.kb-canvas-selected-bot-composer-wrap {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--color-border);
+  background: var(--color-surface, #ffffff);
+}
+
+.kb-canvas-composer-modes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kb-canvas-composer-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-main-bg);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.kb-canvas-composer-mode-btn:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  border-color: #cbd5e1;
+}
+
+.kb-canvas-composer-mode-btn.active {
+  background: #3478f6;
+  border-color: #3478f6;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.kb-canvas-composer-mode-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.kb-canvas-selected-bot-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kb-canvas-selected-bot-input {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-main-bg);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.kb-canvas-selected-bot-input:focus {
+  border-color: #4f6df0;
+  box-shadow: 0 0 0 2px rgba(79, 109, 240, 0.14);
+}
+
+.kb-canvas-selected-bot-send-btn {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 999px;
+  background: #4f6df0;
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color 140ms ease, opacity 140ms ease;
+}
+
+.kb-canvas-selected-bot-send-btn:hover:not(:disabled) {
+  background: #3d5bd4;
+}
+
+.kb-canvas-selected-bot-send-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 /* Phase 15.6 Compact Lineage, Branches, Files Drawer & Selected File Card */
 .kb-canvas-selected-bot-branch-btn {
   border: 1px solid #dbe4f3;
@@ -991,6 +1205,74 @@
   flex-direction: column;
   gap: 10px;
   overflow-y: auto;
+}
+
+/* Minimal Floating File Popup (above clicked File node) */
+.kb-canvas-file-popup {
+  position: absolute;
+  z-index: 7;
+  background: var(--color-surface, #ffffff);
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(28, 43, 66, 0.14);
+  display: flex;
+  flex-direction: column;
+  max-height: 250px;
+  overflow: hidden;
+  animation: kb-qc-enter 0.16s ease both;
+}
+
+.kb-canvas-file-popup-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.kb-canvas-file-popup-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.kb-canvas-file-popup-ext {
+  flex: none;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #eef2ff;
+  color: #4f6df0;
+  letter-spacing: 0.03em;
+}
+
+.kb-canvas-file-popup-name {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-canvas-file-popup-body {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow-y: auto;
+}
+
+.kb-canvas-file-popup-meta {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
 }
 
 .kb-canvas-file-hint {
@@ -1377,7 +1659,17 @@
   }
 
   :root:not([data-theme='light']) .kb-canvas-file-edge {
-    stroke: #64748b;
+    stroke: #94a3b8;
+  }
+
+  :root:not([data-theme='light']) .kb-canvas-file-popup {
+    background: #1f2229;
+    border-color: #2f3440;
+  }
+
+  :root:not([data-theme='light']) .kb-canvas-file-popup-ext {
+    background: rgba(99, 102, 241, 0.22);
+    color: #a5b4fc;
   }
 }
 

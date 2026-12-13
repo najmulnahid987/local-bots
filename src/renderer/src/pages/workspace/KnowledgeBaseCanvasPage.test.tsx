@@ -340,7 +340,7 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
     expect(screen.getByTestId('canvas-constellation-outline').getAttribute('d')).toContain('Z')
   })
 
-  it('hovering a Bot node shows the chat input, moving away hides it, and submitting opens the Bot chat panel', async () => {
+  it('selecting a Bot node opens the chat panel with an inline composer under it, and submitting sends a message', async () => {
     renderCanvas(kbAlpha)
 
     await waitFor(() => {
@@ -349,27 +349,13 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
 
     const botNode = screen.getByTestId('canvas-bot-node-bot-1')
     fireEvent.mouseEnter(botNode)
+    expect(screen.queryByTestId('canvas-quick-chat')).toBeNull()
 
-    await waitFor(() => {
-      expect(screen.getByTestId('canvas-quick-chat')).toBeTruthy()
-    })
-    expect((screen.getByTestId('canvas-quick-chat-input') as HTMLInputElement).placeholder).toBe(
-      'Message Researcher…'
-    )
-
-    fireEvent.mouseLeave(botNode)
-    await waitFor(() => {
-      expect(screen.queryByTestId('canvas-quick-chat')).toBeNull()
-    })
-
-    // Hover again, write message and submit -> opens right-side chat card immediately with full chat
-    fireEvent.mouseEnter(botNode)
-    await waitFor(() => {
-      expect(screen.getByTestId('canvas-quick-chat-input')).toBeTruthy()
-    })
-    const hoverInput = screen.getByTestId('canvas-quick-chat-input') as HTMLInputElement
-    fireEvent.change(hoverInput, { target: { value: 'Hello Researcher' } })
-    fireEvent.submit(hoverInput.closest('form')!)
+    fireEvent.click(botNode)
+    const input = (await screen.findByTestId('canvas-selected-bot-input')) as HTMLInputElement
+    expect(input.placeholder).toBe('Message Researcher…')
+    fireEvent.change(input, { target: { value: 'Hello Researcher' } })
+    fireEvent.submit(screen.getByTestId('canvas-selected-bot-composer'))
 
     await waitFor(() => {
       expect(screen.getByTestId('canvas-selected-bot-card')).toBeTruthy()
@@ -384,7 +370,7 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
     })
   })
 
-  it('clicking a Bot in the diagram or list displays the selected Bot card below Bots in this Knowledge Base', async () => {
+  it('clicking a Bot in the diagram displays the selected Bot card with composer and Overview navigation', async () => {
     renderCanvas(kbAlpha)
 
     await waitFor(() => {
@@ -394,10 +380,10 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
     // Initially no selected Bot card is open
     expect(screen.queryByTestId('canvas-selected-bot-card')).toBeNull()
 
-    // 1. Clicking canvas Bot node shows both quick chat input and the new right-side Bot card
+    // 1. Clicking canvas Bot node shows the right-side Bot card with inline composer
     fireEvent.click(screen.getByTestId('canvas-bot-node-bot-1'))
     expect(mockNavigate).not.toHaveBeenCalled()
-    expect(screen.getByTestId('canvas-quick-chat')).toBeTruthy()
+    expect(screen.queryByTestId('canvas-quick-chat')).toBeNull()
 
     await waitFor(() => {
       expect(screen.getByTestId('canvas-selected-bot-card')).toBeTruthy()
@@ -411,15 +397,11 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
       )
     })
 
-    const input = screen.getByTestId('canvas-quick-chat-input') as HTMLInputElement
+    const input = screen.getByTestId('canvas-selected-bot-input') as HTMLInputElement
     expect(input.placeholder).toBe('Message Researcher…')
-    expect(screen.queryByTestId('canvas-quick-chat-messages')).toBeNull()
 
-    // 2. Escape dismisses floating quick chat, and Open Full Chat icon navigates
-    fireEvent.keyDown(input, { key: 'Escape' })
-    expect(screen.queryByTestId('canvas-quick-chat')).toBeNull()
-    fireEvent.click(screen.getByTestId('canvas-bot-node-bot-1'))
-    fireEvent.click(screen.getByTestId('canvas-quick-chat-open-full'))
+    // 2. Overview button navigates to full conversation workspace
+    fireEvent.click(screen.getByTestId('canvas-selected-bot-overview-btn'))
     expect(mockNavigate).toHaveBeenCalledWith(
       `/knowledge-bases/${kbAlpha.id}/bots/bot-1/conversations`
     )
@@ -706,8 +688,18 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
       })
     })
 
-    // Connect bot-2 to doc-1 -> adds edge while keeping 1 doc node
-    fireEvent.click(screen.getByTestId('canvas-file-connect-bot-btn'))
+    // Connect bot-2 to doc-1 via drag-to-connect -> adds edge while keeping 1 doc node
+    const handle1 = screen.getByTestId('canvas-file-connect-handle-doc-1')
+    const bot2Node = screen.getByTestId('canvas-bot-node-bot-2')
+    const origElFromPoint = document.elementFromPoint
+    document.elementFromPoint = vi.fn(() => bot2Node)
+    try {
+      fireEvent.pointerDown(handle1, { clientX: 100, clientY: 100, pointerId: 4 })
+      fireEvent.pointerMove(svg, { clientX: 250, clientY: 180, pointerId: 4 })
+      fireEvent.pointerUp(svg, { clientX: 250, clientY: 180, pointerId: 4 })
+    } finally {
+      document.elementFromPoint = origElFromPoint
+    }
     await waitFor(() => {
       expect(connectBotFileMock).toHaveBeenCalledWith({
         botId: 'bot-2',
@@ -881,5 +873,115 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
     fireEvent.click(screen.getByTestId('canvas-bot-node-bot-c'))
     expect(screen.getByTestId('canvas-selected-bot-lineage').textContent).toContain('Orbit Parent')
     expect(screen.queryByTestId('canvas-bot-files-toggle')).toBeNull()
+  })
+
+  it('connects a file to a Bot when dragging from the right-edge file connect handle to a Bot node', async () => {
+    listBotsMock.mockResolvedValue([makeBot('bot-1', 'Researcher')])
+    listDocsMock.mockResolvedValue([
+      {
+        id: 'doc-1',
+        knowledgeBaseId: kbAlpha.id,
+        originalFileName: 'architecture.md',
+        fileType: 'md',
+        fileSize: 2048,
+        indexingStatus: 'completed',
+        chunkCount: 4,
+        createdAt: 1700000000000,
+        updatedAt: 1700000000000,
+        errorMessage: null
+      }
+    ])
+
+    renderCanvas(kbAlpha)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('canvas-file-connect-handle-doc-1')).toBeTruthy()
+      expect(screen.getByTestId('canvas-bot-node-bot-1')).toBeTruthy()
+    })
+
+    const handle = screen.getByTestId('canvas-file-connect-handle-doc-1')
+    const botNode = screen.getByTestId('canvas-bot-node-bot-1')
+    const svg = handle.closest('svg')!
+    const fileTransformBefore = screen.getByTestId('canvas-file-node-doc-1').getAttribute('transform')
+
+    const originalElementFromPoint = document.elementFromPoint
+    document.elementFromPoint = vi.fn(() => botNode)
+
+    try {
+      fireEvent.pointerDown(handle, { clientX: 100, clientY: 100, pointerId: 1 })
+      expect(screen.getByTestId('canvas-connect-preview-edge')).toBeTruthy()
+
+      fireEvent.pointerMove(svg, { clientX: 250, clientY: 180, pointerId: 1 })
+      expect(botNode.getAttribute('class')).toContain('is-connect-target')
+
+      fireEvent.pointerUp(svg, { clientX: 250, clientY: 180, pointerId: 1 })
+    } finally {
+      document.elementFromPoint = originalElementFromPoint
+    }
+
+    await waitFor(() => {
+      expect(connectBotFileMock).toHaveBeenCalledWith({
+        botId: 'bot-1',
+        sourceId: 'doc-1',
+        connectionRole: 'standard'
+      })
+      expect(screen.getByTestId('canvas-file-edge-bot-1-doc-1')).toBeTruthy()
+    })
+
+    expect(screen.queryByTestId('canvas-connect-preview-edge')).toBeNull()
+    expect(screen.getByTestId('canvas-file-node-doc-1').getAttribute('transform')).toBe(
+      fileTransformBefore
+    )
+    expect(screen.queryByTestId('canvas-selected-file-card')).toBeNull()
+  })
+
+  it('opens BranchBotModal from Bot hover branch circle, supports model & color selection, and colors parent core, child dot, and lineage line', async () => {
+    const parent = makeBot('bot-1', 'Researcher', kbAlpha.id, { modelId: 'gpt-4o-mini' })
+    let kbBots: BotDto[] = [parent]
+    listBotsMock.mockImplementation(async () => [...kbBots])
+    branchBotMock.mockImplementation(
+      async (req: { parentBotId: string; name: string; modelId?: string }) => {
+        const created = makeBot('bot-branched', req.name, kbAlpha.id, {
+          parentBotId: parent.id,
+          parentBotNameSnapshot: parent.name,
+          modelId: req.modelId ?? parent.modelId,
+          branchedAt: 1700000005000
+        })
+        kbBots = [...kbBots, created]
+        return created
+      }
+    )
+
+    renderCanvas(kbAlpha)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('canvas-bot-branch-handle-bot-1')).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByTestId('canvas-bot-branch-handle-bot-1'))
+    expect(screen.getByTestId('branch-bot-modal')).toBeTruthy()
+
+    const modelSelect = screen.getByTestId('branch-bot-model-select') as HTMLSelectElement
+    expect(modelSelect.value).toContain('gpt-4o-mini')
+
+    fireEvent.click(screen.getByTestId('branch-bot-color-emerald'))
+    fireEvent.change(screen.getByTestId('branch-bot-name-input'), {
+      target: { value: 'Emerald Child' }
+    })
+    fireEvent.click(screen.getByTestId('branch-bot-submit-btn'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('canvas-bot-node-bot-branched')).toBeTruthy()
+    })
+
+    const parentCore = screen
+      .getByTestId('canvas-bot-node-bot-1')
+      .querySelector('.kb-canvas-bot-core') as SVGElement
+    const childDot = screen.getByTestId('canvas-bot-lineage-indicator-bot-branched')
+    const lineageLine = screen.getByTestId('canvas-lineage-edge-bot-1-bot-branched')
+
+    expect(parentCore.style.fill).toBe('rgb(16, 185, 129)')
+    expect(childDot.style.fill).toBe('rgb(16, 185, 129)')
+    expect(lineageLine.style.stroke).toBe('rgb(16, 185, 129)')
   })
 })

@@ -12,10 +12,15 @@ import {
 import { AlertCircle, Loader2, Maximize2, Minus, PanelRight, Plus } from 'lucide-react'
 import type { KnowledgeBaseDto } from '../../../../../shared/knowledge-bases'
 import type { BotDto } from '../../../../../shared/bots'
-import type { BotFileConnectionDto } from '../../../../../shared/bot-files'
+import type {
+  BotFileConnectionDto,
+  ConnectBotFileRequest,
+  DisconnectBotFileRequest,
+  UpdateBotFileConnectionRoleRequest
+} from '../../../../../shared/bot-files'
 import type { KnowledgeSourceDto } from '../../../../../shared/knowledge-documents'
 import { useBotSessionActivity } from '../../../contexts/BotSessionContext'
-import { CanvasBotQuickChat } from './CanvasBotQuickChat'
+import { CanvasSelectedFileCard } from './CanvasSelectedFileCard'
 import {
   type CanvasViewTransform,
   type Point2D,
@@ -43,15 +48,33 @@ export interface CanvasViewportProps {
   readonly quickChatBotId: string | null
   readonly isPanelOpen: boolean
   readonly onTogglePanel: () => void
-  readonly onHoverBot: (bot: BotDto) => void
+  readonly onHoverBot?: (bot: BotDto) => void
   readonly onSelectBot: (bot: BotDto) => void
   readonly onSelectFile?: (doc: KnowledgeSourceDto) => void
-  readonly onSendQuickChatPrompt: (bot: BotDto, text: string) => void
+  readonly onSendQuickChatPrompt?: (bot: BotDto, text: string) => void
   readonly onOpenBotConversation: (bot: BotDto) => void
-  readonly onCloseQuickChat: () => void
+  readonly onCloseQuickChat?: () => void
   readonly onCreateBot: () => void
   readonly onRetry: () => void
+  readonly onBranchBot?: (bot: BotDto) => void
+  readonly botColors?: Readonly<Record<string, string>>
+  readonly onConnectFile?: (request: ConnectBotFileRequest) => Promise<unknown>
+  readonly onDisconnectFile?: (request: DisconnectBotFileRequest) => Promise<unknown>
+  readonly onUpdateConnectionRole?: (
+    request: UpdateBotFileConnectionRoleRequest
+  ) => Promise<unknown>
+  readonly onCloseSelectedFile?: () => void
+  readonly isFileMutating?: boolean
+  readonly fileError?: string | null
+  readonly onClearFileError?: () => void
   readonly withoutKnowledgeBase?: boolean
+}
+
+interface ConnectDragState {
+  readonly sourceId: string
+  readonly startPt: Point2D
+  readonly currentPt: Point2D
+  readonly targetBotId: string | null
 }
 
 interface DragState {
@@ -106,6 +129,8 @@ interface CanvasFileNodeProps {
   readonly point: Point2D
   readonly isSelected?: boolean
   readonly isConnectedHighlight?: boolean
+  readonly isConnectSource?: boolean
+  readonly canConnect?: boolean
   readonly onMouseEnter?: (doc: KnowledgeSourceDto) => void
   readonly onMouseLeave?: () => void
   readonly onClick?: (doc: KnowledgeSourceDto) => void
@@ -117,6 +142,8 @@ function CanvasFileNode({
   point,
   isSelected = false,
   isConnectedHighlight = false,
+  isConnectSource = false,
+  canConnect = false,
   onMouseEnter,
   onMouseLeave,
   onClick,
@@ -126,7 +153,7 @@ function CanvasFileNode({
   const displayName = truncateLabel(doc.originalFileName, 15)
   return (
     <g
-      className={`kb-canvas-file-node ${isSelected ? 'selected' : ''} ${isConnectedHighlight ? 'is-connected' : ''}`}
+      className={`kb-canvas-file-node ${isSelected ? 'selected' : ''} ${isConnectedHighlight ? 'is-connected' : ''} ${isConnectSource ? 'is-connect-source' : ''}`}
       data-doc-id={doc.id}
       data-testid={`canvas-file-node-${doc.id}`}
       transform={`translate(${point.x.toFixed(1)}, ${point.y.toFixed(1)})`}
@@ -139,7 +166,7 @@ function CanvasFileNode({
       onKeyDown={(e) => onKeyDown?.(e, doc)}
     >
       <title>{`${doc.originalFileName} — click to inspect connections, drag to move`}</title>
-      <rect x={-26} y={-26} width={52} height={62} rx={8} fill="transparent" />
+      <rect x={-26} y={-26} width={60} height={62} rx={8} fill="transparent" />
       <path
         className="kb-canvas-file-page"
         d="M -11 -22 L 5 -22 L 15 -12 L 15 16 A 2.5 2.5 0 0 1 12.5 18.5 L -11 18.5 A 2.5 2.5 0 0 1 -13.5 16 L -13.5 -19.5 A 2.5 2.5 0 0 1 -11 -22 Z"
@@ -158,6 +185,19 @@ function CanvasFileNode({
       <text className="kb-canvas-file-title" y={30} textAnchor="middle">
         {displayName}
       </text>
+      {canConnect && (
+        <g
+          className="kb-canvas-file-connect-handle"
+          data-file-connect-handle={doc.id}
+          data-testid={`canvas-file-connect-handle-${doc.id}`}
+          role="button"
+          aria-label={`Drag to connect ${doc.originalFileName} to a Bot`}
+        >
+          <title>{`Drag to a Bot to connect ${doc.originalFileName}`}</title>
+          <rect x={14} y={-18} width={16} height={32} rx={6} fill="transparent" />
+          <rect className="kb-canvas-file-connect-pill" x={19} y={-8} width={5} height={12} rx={2.5} />
+        </g>
+      )}
     </g>
   )
 }
@@ -170,6 +210,9 @@ interface CanvasBotNodeProps {
   readonly labelW: number
   readonly displayName: string
   readonly isSelected: boolean
+  readonly isConnectTarget?: boolean
+  readonly botColor?: string
+  readonly onBranchBot?: (bot: BotDto) => void
   readonly onMouseEnter: (bot: BotDto) => void
   readonly onMouseLeave: () => void
   readonly onClick: (bot: BotDto) => void
@@ -185,6 +228,9 @@ function CanvasBotNode({
   labelW,
   displayName,
   isSelected,
+  isConnectTarget = false,
+  botColor,
+  onBranchBot,
   onMouseEnter,
   onMouseLeave,
   onClick,
@@ -192,9 +238,11 @@ function CanvasBotNode({
   onKeyDown
 }: CanvasBotNodeProps): ReactElement {
   const activity = useBotSessionActivity(bot.id)
+  const coreStyle = !bot.parentBotId && botColor ? { fill: botColor, stroke: botColor } : undefined
+  const childDotStyle = bot.parentBotId && botColor ? { fill: botColor } : undefined
   return (
     <g
-      className={`kb-canvas-bot-node ${isSelected ? 'selected' : ''} ${activity.isWorking ? 'is-working' : ''}`}
+      className={`kb-canvas-bot-node ${isSelected ? 'selected' : ''} ${isConnectTarget ? 'is-connect-target' : ''} ${activity.isWorking ? 'is-working' : ''}`}
       data-bot-id={bot.id}
       data-testid={`canvas-bot-node-${bot.id}`}
       transform={`translate(${point.x.toFixed(1)}, ${point.y.toFixed(1)})`}
@@ -207,8 +255,8 @@ function CanvasBotNode({
       onDoubleClick={() => onDoubleClick(bot)}
       onKeyDown={(e) => onKeyDown(e, bot)}
     >
-      <title>{`${bot.name} — hover or click to chat, double-click for full view, drag to move`}</title>
-      <circle r={22} fill="transparent" />
+      <title>{`${bot.name} — click to chat, double-click for full view, drag to move`}</title>
+      <circle r={24} fill="transparent" />
       <line
         x1={0}
         y1={0}
@@ -220,15 +268,34 @@ function CanvasBotNode({
       {activity.isWorking && <circle className="kb-canvas-bot-working-pulse" r={16} />}
       <circle className="kb-canvas-bot-shadow" r={14} />
       <circle className="kb-canvas-bot-ring" r={10} />
-      <circle className="kb-canvas-bot-core" r={7} />
+      <circle className="kb-canvas-bot-core" r={7} style={coreStyle} />
       {bot.parentBotId && (
         <circle
           cx={9}
           cy={-9}
-          r={3.2}
+          r={3.5}
           className="kb-canvas-bot-lineage-dot"
+          style={childDotStyle}
           data-testid={`canvas-bot-lineage-indicator-${bot.id}`}
         />
+      )}
+      {onBranchBot && bot.status !== 'archived' && (
+        <g
+          className="kb-canvas-bot-branch-handle"
+          data-bot-branch-handle={bot.id}
+          data-testid={`canvas-bot-branch-handle-${bot.id}`}
+          role="button"
+          aria-label={`Branch Bot from ${bot.name}`}
+          onClick={(e) => {
+            e.stopPropagation()
+            onBranchBot(bot)
+          }}
+        >
+          <title>{`Branch Bot from ${bot.name}`}</title>
+          <circle cx={17} cy={10} r={8.5} fill="transparent" />
+          <circle cx={17} cy={10} r={5.5} className="kb-canvas-bot-branch-circle" />
+          <path d="M 14.8 10 L 19.2 10 M 17 7.8 L 17 12.2" className="kb-canvas-bot-branch-plus" />
+        </g>
       )}
       <g transform={`translate(${lx.toFixed(1)}, ${ly.toFixed(1)})`}>
         <rect
@@ -256,28 +323,34 @@ export function CanvasViewport({
   error,
   selectedBotId,
   selectedFileId = null,
-  quickChatBotId,
   isPanelOpen,
   onTogglePanel,
-  onHoverBot,
   onSelectBot,
   onSelectFile,
-  onSendQuickChatPrompt,
   onOpenBotConversation,
-  onCloseQuickChat,
   onCreateBot,
   onRetry,
+  onBranchBot,
+  botColors = {},
+  onConnectFile,
+  onDisconnectFile,
+  onUpdateConnectionRole,
+  onCloseSelectedFile,
+  isFileMutating = false,
+  fileError = null,
+  onClearFileError,
   withoutKnowledgeBase = false
 }: CanvasViewportProps): ReactElement {
   const areaRef = useRef<HTMLDivElement | null>(null)
+  const svgRef = useRef<SVGSVGElement | null>(null)
   const dragRef = useRef<DragState | null>(null)
+  const connectDragRef = useRef<ConnectDragState | null>(null)
+  const [connectDrag, setConnectDrag] = useState<ConnectDragState | null>(null)
   const suppressNextClickRef = useRef<boolean>(false)
   const fittedKbIdRef = useRef<string | null>(null)
   const showTimerRef = useRef<number | null>(null)
   const hideTimerRef = useRef<number | null>(null)
   const isPinnedRef = useRef<boolean>(false)
-  const quickChatInputRef = useRef<HTMLInputElement | null>(null)
-  const [focusTrigger, setFocusTrigger] = useState<number>(0)
   const [hoveredBotId, setHoveredBotId] = useState<string | null>(null)
   const [hoveredFileId, setHoveredFileId] = useState<string | null>(null)
   const prevSeenBotIdsRef = useRef<Set<string>>(new Set())
@@ -296,49 +369,14 @@ export function CanvasViewport({
 
   useEffect(() => clearHoverTimers, [clearHoverTimers])
 
-  const closeQuickChatForced = useCallback((): void => {
-    clearHoverTimers()
-    isPinnedRef.current = false
-    onCloseQuickChat()
-  }, [clearHoverTimers, onCloseQuickChat])
-
-  const scheduleHideQuickChat = useCallback((): void => {
-    if (showTimerRef.current !== null) {
-      window.clearTimeout(showTimerRef.current)
-      showTimerRef.current = null
-    }
-    if (hideTimerRef.current !== null) {
-      window.clearTimeout(hideTimerRef.current)
-    }
-    hideTimerRef.current = window.setTimeout(() => {
-      hideTimerRef.current = null
-      const inputEl = quickChatInputRef.current
-      const isFocused = typeof document !== 'undefined' && document.activeElement === inputEl
-      const hasDraft = Boolean(inputEl?.value.trim())
-      if (isPinnedRef.current || isFocused || hasDraft) return
-      onCloseQuickChat()
-    }, 320)
-  }, [onCloseQuickChat])
-
-  const handleBotMouseEnter = useCallback(
-    (bot: BotDto): void => {
-      if (dragRef.current) return
-      setHoveredBotId(bot.id)
-      clearHoverTimers()
-      const delay = quickChatBotId ? 0 : 120
-      showTimerRef.current = window.setTimeout(() => {
-        showTimerRef.current = null
-        isPinnedRef.current = false
-        onHoverBot(bot)
-      }, delay)
-    },
-    [clearHoverTimers, onHoverBot, quickChatBotId]
-  )
+  const handleBotMouseEnter = useCallback((bot: BotDto): void => {
+    if (dragRef.current) return
+    setHoveredBotId(bot.id)
+  }, [])
 
   const handleBotMouseLeave = useCallback((): void => {
     setHoveredBotId(null)
-    scheduleHideQuickChat()
-  }, [scheduleHideQuickChat])
+  }, [])
 
   const [positions, setPositions] = useState<Record<string, Point2D>>(() =>
     loadCanvasPositions(knowledgeBase.id)
@@ -495,9 +533,73 @@ export function CanvasViewport({
     zoomAt(factor, cx, cy)
   }
 
+  const clientToCanvas = useCallback(
+    (clientX: number, clientY: number): Point2D => {
+      const rect = svgRef.current?.getBoundingClientRect()
+      const left = rect?.left ?? 0
+      const top = rect?.top ?? 0
+      return {
+        x: (clientX - left - view.x) / view.k,
+        y: (clientY - top - view.y) / view.k
+      }
+    },
+    [view.x, view.y, view.k]
+  )
+
+  const findTargetBotAt = useCallback(
+    (clientX: number, clientY: number, canvasPt: Point2D): string | null => {
+      if (typeof document !== 'undefined' && typeof document.elementFromPoint === 'function') {
+        const el = document.elementFromPoint(clientX, clientY)
+        const botEl = el?.closest?.('[data-bot-id]')
+        const hitBotId = botEl?.getAttribute('data-bot-id')
+        if (hitBotId && botCoordById.has(hitBotId)) {
+          return hitBotId
+        }
+      }
+      let bestId: string | null = null
+      let bestDist = 34
+      for (const [id, pt] of botCoordById.entries()) {
+        const d = Math.hypot(canvasPt.x - pt.x, canvasPt.y - pt.y)
+        if (d <= bestDist) {
+          bestDist = d
+          bestId = id
+        }
+      }
+      return bestId
+    },
+    [botCoordById]
+  )
+
   const handleCanvasPointerDown = (e: ReactPointerEvent<SVGSVGElement>): void => {
     suppressNextClickRef.current = false
     const target = e.target as Element | null
+    if (target?.closest?.('[data-bot-branch-handle]')) {
+      return
+    }
+    const handleEl = target?.closest?.('[data-file-connect-handle]')
+    const connectSourceId = handleEl?.getAttribute('data-file-connect-handle') ?? null
+
+    if (connectSourceId && !withoutKnowledgeBase && onConnectFile) {
+      e.stopPropagation()
+      clearHoverTimers()
+      const docPt = docCoordById.get(connectSourceId) ?? { x: hub.x, y: hub.y }
+      const startPt: Point2D = { x: docPt.x + 21, y: docPt.y - 2 }
+      const initialConnect: ConnectDragState = {
+        sourceId: connectSourceId,
+        startPt,
+        currentPt: startPt,
+        targetBotId: null
+      }
+      connectDragRef.current = initialConnect
+      setConnectDrag(initialConnect)
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId)
+      } catch {
+        // Ignore in synthetic JSDOM pointer events
+      }
+      return
+    }
+
     const botEl = target?.closest?.('[data-bot-id]')
     const botId = botEl?.getAttribute('data-bot-id') ?? null
     const docEl = target?.closest?.('[data-doc-id]')
@@ -530,8 +632,8 @@ export function CanvasViewport({
         moved: false
       }
     } else {
-      if (quickChatBotId) {
-        closeQuickChatForced()
+      if (selectedFileId) {
+        onCloseSelectedFile?.()
       }
       dragRef.current = {
         nodeKey: null,
@@ -547,6 +649,21 @@ export function CanvasViewport({
   }
 
   const handleCanvasPointerMove = (e: ReactPointerEvent<SVGSVGElement>): void => {
+    const activeConnect = connectDragRef.current
+    if (activeConnect) {
+      const canvasPt = clientToCanvas(e.clientX, e.clientY)
+      const targetBotId = findTargetBotAt(e.clientX, e.clientY, canvasPt)
+      const snappedPt = targetBotId ? (botCoordById.get(targetBotId) ?? canvasPt) : canvasPt
+      const nextConnect: ConnectDragState = {
+        ...activeConnect,
+        currentPt: snappedPt,
+        targetBotId
+      }
+      connectDragRef.current = nextConnect
+      setConnectDrag(nextConnect)
+      return
+    }
+
     const drag = dragRef.current
     if (!drag) return
 
@@ -582,6 +699,36 @@ export function CanvasViewport({
   }
 
   const handleCanvasPointerUp = (e: ReactPointerEvent<SVGSVGElement>): void => {
+    const activeConnect = connectDragRef.current
+    if (activeConnect) {
+      connectDragRef.current = null
+      setConnectDrag(null)
+      suppressNextClickRef.current = true
+      const canvasPt = clientToCanvas(e.clientX, e.clientY)
+      const finalTargetBotId =
+        activeConnect.targetBotId ?? findTargetBotAt(e.clientX, e.clientY, canvasPt)
+      if (finalTargetBotId && onConnectFile) {
+        const alreadyConnected = connections.some(
+          (c) => c.botId === finalTargetBotId && c.sourceId === activeConnect.sourceId
+        )
+        if (!alreadyConnected) {
+          void onConnectFile({
+            botId: finalTargetBotId,
+            sourceId: activeConnect.sourceId,
+            connectionRole: 'standard'
+          })
+        }
+      }
+      try {
+        if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId)
+        }
+      } catch {
+        // Ignore in synthetic environments
+      }
+      return
+    }
+
     const drag = dragRef.current
     if (!drag) return
 
@@ -616,7 +763,6 @@ export function CanvasViewport({
     }
     clearHoverTimers()
     isPinnedRef.current = true
-    setFocusTrigger((n) => n + 1)
     onSelectBot(bot)
   }
 
@@ -665,6 +811,7 @@ export function CanvasViewport({
       readonly id: string
       readonly parentId: string
       readonly childId: string
+      readonly color?: string
       readonly seg: { x1: number; y1: number; x2: number; y2: number }
     }> = []
 
@@ -677,12 +824,21 @@ export function CanvasViewport({
         id: `${bot.parentBotId}::${bot.id}`,
         parentId: bot.parentBotId,
         childId: bot.id,
+        color: botColors[bot.parentBotId],
         seg: shortenSegment(parentPt, childPt, 14, 17)
       })
     }
 
     return edges
-  }, [bots, botCoordById])
+  }, [bots, botCoordById, botColors])
+
+  const lineageArrowColors = useMemo(() => {
+    const unique = new Set<string>()
+    for (const edge of lineageEdges) {
+      if (edge.color) unique.add(edge.color)
+    }
+    return [...unique]
+  }, [lineageEdges])
 
   const fileConnectionEdges = useMemo(() => {
     if (withoutKnowledgeBase || connections.length === 0) return []
@@ -724,9 +880,15 @@ export function CanvasViewport({
     return ids
   }, [focusBotId, fileConnectionEdges])
 
-  const quickChatIdx = quickChatBotId ? bots.findIndex((b) => b.id === quickChatBotId) : -1
-  const quickChatBot = quickChatIdx >= 0 ? bots[quickChatIdx] : null
-  const quickChatNodePt = quickChatIdx >= 0 ? nodeCoords[quickChatIdx] : null
+  const selectedFile =
+    !withoutKnowledgeBase && selectedFileId
+      ? (documents.find((d) => d.id === selectedFileId) ?? null)
+      : null
+  const selectedFilePt = selectedFile ? (docCoordById.get(selectedFile.id) ?? null) : null
+  const selectedFileConnections = useMemo(
+    () => (selectedFile ? connections.filter((c) => c.sourceId === selectedFile.id) : []),
+    [connections, selectedFile]
+  )
 
   return (
     <>
@@ -740,6 +902,7 @@ export function CanvasViewport({
         }}
       >
         <svg
+          ref={svgRef}
           className="kb-canvas-svg"
           role="img"
           aria-label={`Interactive constellation for ${knowledgeBase.name}`}
@@ -772,6 +935,20 @@ export function CanvasViewport({
             >
               <path d="M 0 1 L 7 4 L 0 7 z" className="kb-canvas-lineage-arrow-fill-active" />
             </marker>
+            {lineageArrowColors.map((hex) => (
+              <marker
+                key={hex}
+                id={`kb-canvas-lineage-arrow-${hex.slice(1)}`}
+                viewBox="0 0 8 8"
+                markerWidth="6"
+                markerHeight="6"
+                refX="6"
+                refY="4"
+                orient="auto"
+              >
+                <path d="M 0 1 L 7 4 L 0 7 z" style={{ fill: hex }} />
+              </marker>
+            ))}
           </defs>
           <g
             transform={`translate(${view.x.toFixed(1)}, ${view.y.toFixed(1)}) scale(${view.k.toFixed(3)})`}
@@ -854,11 +1031,15 @@ export function CanvasViewport({
                           x2={edge.seg.x2}
                           y2={edge.seg.y2}
                           markerEnd={
-                            highlighted
-                              ? 'url(#kb-canvas-lineage-arrow-active)'
-                              : 'url(#kb-canvas-lineage-arrow)'
+                            edge.color
+                              ? `url(#kb-canvas-lineage-arrow-${edge.color.slice(1)})`
+                              : highlighted
+                                ? 'url(#kb-canvas-lineage-arrow-active)'
+                                : 'url(#kb-canvas-lineage-arrow)'
                           }
                           className={`kb-canvas-lineage-edge ${highlighted ? 'is-highlighted' : ''} ${dimmed ? 'is-dimmed' : ''}`}
+                          style={edge.color ? { stroke: edge.color } : undefined}
+                          data-connection-role={edge.color ?? undefined}
                           data-testid={`canvas-lineage-edge-${edge.parentId}-${edge.childId}`}
                         />
                       )
@@ -878,6 +1059,8 @@ export function CanvasViewport({
                     point={docCoords[idx]}
                     isSelected={doc.id === selectedFileId}
                     isConnectedHighlight={connectedDocIdsForFocusBot.has(doc.id)}
+                    isConnectSource={connectDrag?.sourceId === doc.id}
+                    canConnect={Boolean(!withoutKnowledgeBase && onConnectFile)}
                     onMouseEnter={(d) => setHoveredFileId(d.id)}
                     onMouseLeave={() => setHoveredFileId(null)}
                     onClick={handleFileClick}
@@ -941,6 +1124,9 @@ export function CanvasViewport({
                   labelW={labelW}
                   displayName={displayName}
                   isSelected={isSelected}
+                  isConnectTarget={connectDrag?.targetBotId === bot.id}
+                  botColor={botColors[bot.id]}
+                  onBranchBot={onBranchBot}
                   onMouseEnter={handleBotMouseEnter}
                   onMouseLeave={handleBotMouseLeave}
                   onClick={handleBotClick}
@@ -949,27 +1135,46 @@ export function CanvasViewport({
                 />
               )
             })}
+
+            {/* Live Drag-to-Connect Preview Edge */}
+            {connectDrag && (
+              <g data-testid="canvas-connect-preview-edge" style={{ pointerEvents: 'none' }}>
+                <line
+                  x1={connectDrag.startPt.x}
+                  y1={connectDrag.startPt.y}
+                  x2={connectDrag.currentPt.x}
+                  y2={connectDrag.currentPt.y}
+                  className={`kb-canvas-connect-preview-line ${connectDrag.targetBotId ? 'is-snapped' : ''}`}
+                />
+                <circle
+                  cx={connectDrag.currentPt.x}
+                  cy={connectDrag.currentPt.y}
+                  r={4.5}
+                  className={`kb-canvas-connect-preview-dot ${connectDrag.targetBotId ? 'is-snapped' : ''}`}
+                />
+              </g>
+            )}
           </g>
         </svg>
 
-        {/* Inline Floating Quick Chat attached to hovered/clicked Bot node */}
-        {!isLoading && !error && quickChatBot && quickChatNodePt && (
-          <CanvasBotQuickChat
-            bot={quickChatBot}
-            anchorX={view.x + quickChatNodePt.x * view.k}
-            anchorY={view.y + quickChatNodePt.y * view.k}
+        {/* Minimal Floating File Popup attached above clicked File node */}
+        {!isLoading && !error && selectedFile && selectedFilePt && (
+          <CanvasSelectedFileCard
+            doc={selectedFile}
+            bots={bots}
+            connections={selectedFileConnections}
+            isMutating={isFileMutating}
+            error={fileError}
+            onClearError={onClearFileError}
+            onClose={() => onCloseSelectedFile?.()}
+            onSelectBot={onSelectBot}
+            onConnectFile={onConnectFile}
+            onDisconnectFile={onDisconnectFile}
+            onUpdateConnectionRole={onUpdateConnectionRole}
+            anchorX={view.x + selectedFilePt.x * view.k}
+            anchorY={view.y + selectedFilePt.y * view.k}
             viewportWidth={viewportSize.w}
             viewportHeight={viewportSize.h}
-            focusTrigger={focusTrigger}
-            inputRef={quickChatInputRef}
-            onMouseEnter={clearHoverTimers}
-            onMouseLeave={scheduleHideQuickChat}
-            onClose={closeQuickChatForced}
-            onSendPrompt={(targetBot, text) => {
-              closeQuickChatForced()
-              onSendQuickChatPrompt(targetBot, text)
-            }}
-            onOpenFullConversation={onOpenBotConversation}
           />
         )}
       </div>

@@ -11,6 +11,10 @@ import { useKnowledgeDocuments } from '../../hooks/useKnowledgeDocuments'
 import { CanvasViewport } from '../../components/kb/canvas/CanvasViewport'
 import { CanvasDetailsPanel } from '../../components/kb/canvas/CanvasDetailsPanel'
 import type { CanvasQuickPromptRequest } from '../../components/kb/canvas/CanvasSelectedBotCard'
+import {
+  loadCanvasBotColors,
+  saveCanvasBotColors
+} from '../../components/kb/canvas/canvas-geometry'
 import { CreateBotModal } from '../../components/bots/CreateBotModal'
 import { BranchBotModal } from '../../components/bots/BranchBotModal'
 import { DocumentDuplicateModal } from '../../components/documents/DocumentDuplicateModal'
@@ -68,6 +72,9 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null)
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null)
   const [branchParentBot, setBranchParentBot] = useState<BotDto | null>(null)
+  const [botColors, setBotColors] = useState<Record<string, string>>(() =>
+    loadCanvasBotColors(knowledgeBase.id)
+  )
   const [quickChatBotId, setQuickChatBotId] = useState<string | null>(null)
   const [pendingQuickPrompt, setPendingQuickPrompt] = useState<CanvasQuickPromptRequest | null>(
     null
@@ -78,6 +85,7 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
     setSelectedBotId(null)
     setSelectedFileId(null)
     setBranchParentBot(null)
+    setBotColors(loadCanvasBotColors(knowledgeBase.id))
     setQuickChatBotId(null)
     setPendingQuickPrompt(null)
   }
@@ -186,6 +194,15 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
         onCloseQuickChat={() => setQuickChatBotId(null)}
         onCreateBot={() => setIsCreateOpen(true)}
         onRetry={() => void refreshBots()}
+        onBranchBot={(bot) => setBranchParentBot(bot)}
+        botColors={botColors}
+        onConnectFile={connectFile}
+        onDisconnectFile={disconnectFile}
+        onUpdateConnectionRole={updateConnectionRole}
+        onCloseSelectedFile={() => setSelectedFileId(null)}
+        isFileMutating={fileConnectionsMutating}
+        fileError={fileConnectionsError}
+        onClearFileError={clearFileConnectionError}
         withoutKnowledgeBase={withoutKnowledgeBase}
       />
 
@@ -283,9 +300,7 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
         withoutKnowledgeBase={withoutKnowledgeBase}
         isFileMutating={fileConnectionsMutating}
         fileError={fileConnectionsError}
-        onClearFileError={clearFileConnectionError}
         selectedBotId={effectiveSelectedBotId}
-        selectedFileId={effectiveSelectedFileId}
         pendingPrompt={pendingQuickPrompt}
         onPendingPromptHandled={(promptId) => {
           setPendingQuickPrompt((prev) => (prev?.id === promptId ? null : prev))
@@ -293,7 +308,6 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
         isOpen={isPanelOpen}
         onSelectBot={handleSelectListBot}
         onCloseSelectedBot={() => setSelectedBotId(null)}
-        onCloseSelectedFile={() => setSelectedFileId(null)}
         onBranchBot={(parent) => setBranchParentBot(parent)}
         onOpenBotOverview={handleOpenBotConversation}
         onCreateBot={() => setIsCreateOpen(true)}
@@ -324,10 +338,20 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
       <BranchBotModal
         isOpen={Boolean(branchParentBot)}
         parentBot={branchParentBot}
+        defaultColor={branchParentBot ? botColors[branchParentBot.id] : undefined}
         withoutKnowledgeBase={withoutKnowledgeBase}
         branchBotFn={branchBot}
         onClose={() => setBranchParentBot(null)}
-        onSuccess={(createdChild) => {
+        onSuccess={(createdChild, selectedColor) => {
+          if (branchParentBot && selectedColor) {
+            const nextColors = {
+              ...botColors,
+              [branchParentBot.id]: selectedColor,
+              [createdChild.id]: selectedColor
+            }
+            setBotColors(nextColors)
+            saveCanvasBotColors(knowledgeBase.id, nextColors)
+          }
           setSelectedFileId(null)
           setSelectedBotId(createdChild.id)
           setIsPanelOpen(true)

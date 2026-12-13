@@ -1,5 +1,5 @@
 import { ReactElement, useMemo, useState } from 'react'
-import { FileText, Link2, Star, Trash2, X } from 'lucide-react'
+import { Star, Trash2, X } from 'lucide-react'
 import type { BotDto, BotFileConnectionRole } from '../../../../../shared/bots'
 import type {
   BotFileConnectionDto,
@@ -23,11 +23,17 @@ export interface CanvasSelectedFileCardProps {
   readonly onUpdateConnectionRole?: (
     request: UpdateBotFileConnectionRoleRequest
   ) => Promise<unknown>
+  readonly anchorX?: number
+  readonly anchorY?: number
+  readonly viewportWidth?: number
+  readonly viewportHeight?: number
 }
 
+const POPUP_WIDTH = 264
+const FILE_NODE_TOP_OFFSET = 30
+
 /**
- * Compact File details card rendered inside the existing CanvasDetailsPanel
- * when a File node is selected on the Canvas.
+ * Minimal floating popup card anchored above a clicked File node on the Canvas.
  */
 export function CanvasSelectedFileCard({
   doc,
@@ -38,51 +44,42 @@ export function CanvasSelectedFileCard({
   onClearError,
   onClose,
   onSelectBot,
-  onConnectFile,
   onDisconnectFile,
-  onUpdateConnectionRole
+  onUpdateConnectionRole,
+  anchorX,
+  anchorY,
+  viewportWidth = 900,
+  viewportHeight = 560
 }: CanvasSelectedFileCardProps): ReactElement {
-  const [selectedBotToConnect, setSelectedBotToConnect] = useState<string>('')
-  const [selectedRole, setSelectedRole] = useState<BotFileConnectionRole>('standard')
   const [localError, setLocalError] = useState<string | null>(null)
   const [prevDocId, setPrevDocId] = useState<string>(doc.id)
   if (doc.id !== prevDocId) {
     setPrevDocId(doc.id)
-    setSelectedBotToConnect('')
-    setSelectedRole('standard')
     setLocalError(null)
   }
 
   const botById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots])
-  const connectedIds = useMemo(() => new Set(connections.map((c) => c.botId)), [connections])
-  const unconnectedBots = useMemo(
-    () => bots.filter((b) => b.status === 'active' && !connectedIds.has(b.id)),
-    [bots, connectedIds]
-  )
-
-  const effectiveTargetBotId =
-    selectedBotToConnect && unconnectedBots.some((b) => b.id === selectedBotToConnect)
-      ? selectedBotToConnect
-      : (unconnectedBots[0]?.id ?? '')
 
   const visibleError = localError ?? error
   const extLabel = (doc.fileType || 'file').toUpperCase()
 
-  const handleConnect = async (): Promise<void> => {
-    if (!onConnectFile || !effectiveTargetBotId) return
-    setLocalError(null)
-    onClearError?.()
-    try {
-      await onConnectFile({
-        botId: effectiveTargetBotId,
-        sourceId: doc.id,
-        connectionRole: selectedRole
-      })
-      setSelectedBotToConnect('')
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Failed to connect Bot to file.')
-    }
-  }
+  const popupStyle = useMemo(() => {
+    if (anchorX === undefined || anchorY === undefined) return undefined
+    const safeW = Math.min(POPUP_WIDTH, Math.max(210, viewportWidth - 24))
+    const left = Math.max(12, Math.min(anchorX - safeW / 2, viewportWidth - safeW - 12))
+    const openBelow = anchorY < 170
+    return openBelow
+      ? {
+          left: `${left.toFixed(1)}px`,
+          top: `${Math.max(12, Math.min(anchorY + 34, viewportHeight - 160)).toFixed(1)}px`,
+          width: `${safeW}px`
+        }
+      : {
+          left: `${left.toFixed(1)}px`,
+          bottom: `${Math.max(12, viewportHeight - (anchorY - FILE_NODE_TOP_OFFSET)).toFixed(1)}px`,
+          width: `${safeW}px`
+        }
+  }, [anchorX, anchorY, viewportWidth, viewportHeight])
 
   const handleDisconnect = async (botId: string): Promise<void> => {
     if (!onDisconnectFile) return
@@ -115,67 +112,59 @@ export function CanvasSelectedFileCard({
 
   return (
     <section
-      className="kb-canvas-panel kb-canvas-selected-bot-card"
+      className="kb-canvas-panel kb-canvas-file-popup"
+      style={popupStyle}
+      role="dialog"
       aria-label={`${doc.originalFileName} details and connected Bots`}
       data-testid="canvas-selected-file-card"
+      onPointerDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
     >
-      <header className="kb-canvas-selected-bot-head">
-        <div className="kb-canvas-selected-bot-title-row">
-          <div className="kb-canvas-selected-bot-title-group">
-            <button
-              type="button"
-              className="kb-canvas-selected-bot-close-btn"
-              onClick={onClose}
-              aria-label={`Close ${doc.originalFileName} details`}
-              title="Close"
-              data-testid="canvas-selected-file-close-btn"
-            >
-              <X size={15} aria-hidden="true" />
-            </button>
-            <h3 className="kb-canvas-selected-bot-name" data-testid="canvas-selected-file-name">
-              {doc.originalFileName}
-            </h3>
-          </div>
-          <span className="kb-canvas-selected-bot-pill" data-testid="canvas-selected-file-status">
-            {doc.indexingStatus}
-          </span>
-        </div>
-
-        <div className="kb-canvas-selected-bot-model-row">
-          <FileText size={13} className="kb-canvas-selected-bot-model-icon" aria-hidden="true" />
-          <span
-            className="kb-canvas-selected-bot-model-pill"
-            data-testid="canvas-selected-file-type"
-          >
+      <header className="kb-canvas-file-popup-head">
+        <div className="kb-canvas-file-popup-title-group">
+          <span className="kb-canvas-file-popup-ext" data-testid="canvas-selected-file-type">
             {extLabel}
           </span>
-          <span className="kb-canvas-meta-chip" data-testid="canvas-selected-file-conn-count">
-            Connected Bots ({connections.length})
-          </span>
+          <h3
+            className="kb-canvas-file-popup-name"
+            title={doc.originalFileName}
+            data-testid="canvas-selected-file-name"
+          >
+            {doc.originalFileName}
+          </h3>
         </div>
+        <button
+          type="button"
+          className="kb-canvas-selected-bot-close-btn"
+          onClick={onClose}
+          aria-label={`Close ${doc.originalFileName} details`}
+          title="Close"
+          data-testid="canvas-selected-file-close-btn"
+        >
+          <X size={13} aria-hidden="true" />
+        </button>
       </header>
 
-      <div className="kb-canvas-file-card-body">
+      <div className="kb-canvas-file-popup-body">
         {visibleError && (
           <div
             className="section-alert section-alert-error"
             role="alert"
-            style={{ fontSize: '12px', padding: '8px 10px' }}
+            style={{ fontSize: '11px', padding: '5px 8px' }}
             data-testid="canvas-selected-file-error"
           >
             {visibleError}
           </div>
         )}
 
-        <p className="kb-canvas-file-hint">
-          Connecting links this document without duplicating its contents. Disconnecting removes
-          only the Bot link.
-        </p>
+        <div className="kb-canvas-file-popup-meta" data-testid="canvas-selected-file-conn-count">
+          Connected Bots ({connections.length})
+        </div>
 
         <div className="kb-canvas-conn-list" data-testid="canvas-file-connected-bots-list">
           {connections.length === 0 ? (
             <div className="kb-canvas-empty-note" data-testid="canvas-file-no-connections">
-              No Bots are explicitly linked to this file yet.
+              Drag from the right dot to a Bot to connect.
             </div>
           ) : (
             connections.map((conn) => {
@@ -211,7 +200,7 @@ export function CanvasSelectedFileCard({
                         }
                         data-testid={`canvas-file-role-btn-${conn.botId}`}
                       >
-                        <Star size={11} aria-hidden="true" />
+                        <Star size={10} aria-hidden="true" />
                         <span>{isPrioritized ? 'Prioritized' : 'Standard'}</span>
                       </button>
                     )}
@@ -225,7 +214,7 @@ export function CanvasSelectedFileCard({
                         title={`Disconnect ${botName}`}
                         data-testid={`canvas-file-disconnect-bot-${conn.botId}`}
                       >
-                        <Trash2 size={12} aria-hidden="true" />
+                        <Trash2 size={11} aria-hidden="true" />
                       </button>
                     )}
                   </div>
@@ -234,50 +223,6 @@ export function CanvasSelectedFileCard({
             })
           )}
         </div>
-
-        {onConnectFile && (
-          <div className="kb-canvas-connect-row" data-testid="canvas-file-connect-controls">
-            <select
-              className="kb-canvas-compact-select"
-              aria-label="Select Bot to connect"
-              value={effectiveTargetBotId}
-              onChange={(e) => setSelectedBotToConnect(e.target.value)}
-              disabled={isMutating || unconnectedBots.length === 0}
-              data-testid="canvas-file-connect-bot-select"
-            >
-              {unconnectedBots.length === 0 ? (
-                <option value="">All active Bots connected</option>
-              ) : (
-                unconnectedBots.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))
-              )}
-            </select>
-            <select
-              className="kb-canvas-compact-select kb-canvas-role-select"
-              aria-label="Connection role"
-              value={selectedRole}
-              onChange={(e) => setSelectedRole(e.target.value as BotFileConnectionRole)}
-              disabled={isMutating || unconnectedBots.length === 0}
-              data-testid="canvas-file-connect-role-select"
-            >
-              <option value="standard">Standard</option>
-              <option value="prioritized">Prioritized</option>
-            </select>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => void handleConnect()}
-              disabled={isMutating || !effectiveTargetBotId}
-              data-testid="canvas-file-connect-bot-btn"
-            >
-              <Link2 size={12} className="inline-icon" aria-hidden="true" />
-              <span>Connect</span>
-            </button>
-          </div>
-        )}
       </div>
     </section>
   )

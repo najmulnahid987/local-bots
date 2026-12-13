@@ -1,12 +1,16 @@
-import { ReactElement, useEffect, useMemo, useRef, useState } from 'react'
+import { ReactElement, useEffect, useMemo, useRef, useState, FormEvent } from 'react'
 import {
   AlertTriangle,
+  Bot,
   ChevronDown,
   ChevronRight,
   Cpu,
   FileText,
   GitBranch,
-  Link2,
+  MessageSquare,
+  Send,
+  Sparkles,
+  Square,
   Star,
   Trash2,
   X
@@ -19,10 +23,11 @@ import type {
   SetBotFileAccessModeRequest,
   UpdateBotFileConnectionRoleRequest
 } from '../../../../../shared/bot-files'
-import type { MessageDto } from '../../../../../shared/conversations'
+import type { ExecutionMode, MessageDto } from '../../../../../shared/conversations'
 import type { KnowledgeSourceDto } from '../../../../../shared/knowledge-documents'
 import { useBotConversation } from '../../../hooks/useBotConversation'
 import { useConversationTurn } from '../../../hooks/useConversationTurn'
+import { useAgentTask } from '../../../hooks/useAgentTask'
 import { ConversationMessageList } from '../../chat/ConversationMessageList'
 
 export interface CanvasQuickPromptRequest {
@@ -67,7 +72,6 @@ export function CanvasSelectedBotCard({
   onSelectBot,
   onBranchBot,
   onOpenOverview,
-  onConnectFile,
   onDisconnectFile,
   onUpdateConnectionRole,
   onSetFileAccessMode
@@ -88,21 +92,21 @@ export function CanvasSelectedBotCard({
   })
 
   const [optimisticUserMsg, setOptimisticUserMsg] = useState<MessageDto | null>(null)
+  const [draft, setDraft] = useState<string>('')
+  const [mode, setMode] = useState<ExecutionMode>('chat')
   const [isFilesExpanded, setIsFilesExpanded] = useState<boolean>(false)
   const [isBranchesExpanded, setIsBranchesExpanded] = useState<boolean>(false)
   const [pendingSelectedModeConfirm, setPendingSelectedModeConfirm] = useState<boolean>(false)
-  const [selectedDocToConnect, setSelectedDocToConnect] = useState<string>('')
-  const [connectRole, setConnectRole] = useState<BotFileConnectionRole>('standard')
   const [localActionError, setLocalActionError] = useState<string | null>(null)
   const [prevBotId, setPrevBotId] = useState<string>(bot.id)
   if (bot.id !== prevBotId) {
     setPrevBotId(bot.id)
     setOptimisticUserMsg(null)
+    setDraft('')
+    setMode('chat')
     setIsFilesExpanded(false)
     setIsBranchesExpanded(false)
     setPendingSelectedModeConfirm(false)
-    setSelectedDocToConnect('')
-    setConnectRole('standard')
     setLocalActionError(null)
   }
 
@@ -113,7 +117,8 @@ export function CanvasSelectedBotCard({
     streamingText,
     pendingUserMessage,
     error: turnError,
-    sendMessage
+    sendMessage,
+    cancelGeneration
   } = useConversationTurn({
     conversationId: conversation?.id ?? null,
     botId: bot.id,
@@ -137,6 +142,30 @@ export function CanvasSelectedBotCard({
       }
     }
   })
+
+  const agentTask = useAgentTask({
+    conversationId: conversation?.id ?? null,
+    botId: bot.id,
+    onTaskAccepted: () => {
+      void refresh()
+    },
+    onTaskCompleted: () => {
+      void refresh()
+    },
+    onTaskCancelled: () => {
+      void refresh()
+    },
+    onTaskFailed: () => {
+      void refresh()
+    }
+  })
+
+  const isTaskActive =
+    agentTask.status === 'running' ||
+    agentTask.status === 'queued' ||
+    agentTask.status === 'waiting_approval'
+  const isBusy = isGenerating || isTaskActive
+  const hasTools = (bot.enabledTools?.length ?? 0) > 0
 
   useEffect(() => {
     if (!pendingPrompt || pendingPrompt.botId !== bot.id) return
@@ -199,24 +228,38 @@ export function CanvasSelectedBotCard({
   }, [messages, optimisticUserMsg, pendingUserMessage, conversation?.id])
 
   const isArchived = bot.status === 'archived'
-  const visibleError = turnError?.message ?? conversationError
+  const visibleError = turnError?.message ?? agentTask.error ?? conversationError
   const parentBot = bot.parentBotId ? (allBots.find((b) => b.id === bot.parentBotId) ?? null) : null
   const parentLabel = parentBot?.name ?? bot.parentBotNameSnapshot ?? null
   const currentAccessMode: BotFileAccessMode = bot.fileAccessMode ?? 'all_kb_documents'
 
   const docById = useMemo(() => new Map(documents.map((d) => [d.id, d])), [documents])
-  const connectedSourceIds = useMemo(
-    () => new Set(botConnections.map((c) => c.sourceId)),
-    [botConnections]
-  )
-  const unconnectedDocs = useMemo(
-    () => documents.filter((d) => !connectedSourceIds.has(d.id)),
-    [documents, connectedSourceIds]
-  )
-  const effectiveSourceId =
-    selectedDocToConnect && unconnectedDocs.some((d) => d.id === selectedDocToConnect)
-      ? selectedDocToConnect
-      : (unconnectedDocs[0]?.id ?? '')
+
+  const handleSendDraft = (e: FormEvent): void => {
+    e.preventDefault()
+    const trimmed = draft.trim()
+    if (!trimmed || isArchived || isBusy || !conversation?.id) return
+    if (mode === 'agent' && !hasTools) return
+    setDraft('')
+    if (mode === 'agent') {
+      void agentTask.dispatchTask(trimmed, false).catch(() => {
+        // Error surfaced in agentTask.error
+      })
+      return
+    }
+    setOptimisticUserMsg({
+      id: `pending-${Date.now()}`,
+      conversationId: conversation.id,
+      role: 'user',
+      content: trimmed,
+      contentFormat: 'markdown',
+      metadata: {},
+      createdAt: Date.now()
+    })
+    void sendMessage(trimmed).catch(() => {
+      // Error surfaced in turnError
+    })
+  }
 
   const handleRequestAccessModeChange = async (nextMode: BotFileAccessMode): Promise<void> => {
     if (!onSetFileAccessMode || nextMode === currentAccessMode) return
@@ -241,21 +284,6 @@ export function CanvasSelectedBotCard({
       setPendingSelectedModeConfirm(false)
     } catch (err) {
       setLocalActionError(err instanceof Error ? err.message : 'Failed to update access mode.')
-    }
-  }
-
-  const handleConnectDoc = async (): Promise<void> => {
-    if (!onConnectFile || !effectiveSourceId) return
-    setLocalActionError(null)
-    try {
-      await onConnectFile({
-        botId: bot.id,
-        sourceId: effectiveSourceId,
-        connectionRole: connectRole
-      })
-      setSelectedDocToConnect('')
-    } catch (err) {
-      setLocalActionError(err instanceof Error ? err.message : 'Failed to connect file.')
     }
   }
 
@@ -336,7 +364,7 @@ export function CanvasSelectedBotCard({
               title="Open full Bot conversation workspace"
               data-testid="canvas-selected-bot-overview-btn"
             >
-              overview
+              Overview
             </button>
           </div>
         </div>
@@ -589,50 +617,6 @@ export function CanvasSelectedBotCard({
                 })
               )}
             </div>
-
-            {onConnectFile && (
-              <div className="kb-canvas-connect-row">
-                <select
-                  className="kb-canvas-compact-select"
-                  aria-label="Select file to connect"
-                  value={effectiveSourceId}
-                  onChange={(e) => setSelectedDocToConnect(e.target.value)}
-                  disabled={isFileMutating || unconnectedDocs.length === 0}
-                  data-testid="canvas-bot-connect-file-select"
-                >
-                  {unconnectedDocs.length === 0 ? (
-                    <option value="">All KB files connected</option>
-                  ) : (
-                    unconnectedDocs.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.originalFileName}
-                      </option>
-                    ))
-                  )}
-                </select>
-                <select
-                  className="kb-canvas-compact-select kb-canvas-role-select"
-                  aria-label="Connection role"
-                  value={connectRole}
-                  onChange={(e) => setConnectRole(e.target.value as BotFileConnectionRole)}
-                  disabled={isFileMutating || unconnectedDocs.length === 0}
-                  data-testid="canvas-bot-connect-role-select"
-                >
-                  <option value="standard">Standard</option>
-                  <option value="prioritized">Prioritized</option>
-                </select>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => void handleConnectDoc()}
-                  disabled={isFileMutating || !effectiveSourceId}
-                  data-testid="canvas-bot-connect-file-btn"
-                >
-                  <Link2 size={12} className="inline-icon" aria-hidden="true" />
-                  <span>Connect</span>
-                </button>
-              </div>
-            )}
           </div>
         )}
       </header>
@@ -658,6 +642,101 @@ export function CanvasSelectedBotCard({
           conversationId={conversation?.id ?? null}
           isArchived={isArchived}
         />
+      </div>
+
+      <div className="kb-canvas-selected-bot-composer-wrap">
+        <div
+          className="kb-canvas-composer-modes"
+          role="group"
+          aria-label="Execution mode"
+          data-testid="canvas-composer-mode-selector"
+        >
+          <button
+            type="button"
+            className={`kb-canvas-composer-mode-btn ${mode === 'chat' ? 'active' : ''}`}
+            onClick={() => setMode('chat')}
+            disabled={isBusy || isArchived}
+            aria-pressed={mode === 'chat'}
+            data-testid="canvas-composer-mode-chat-btn"
+          >
+            <MessageSquare size={11} aria-hidden="true" />
+            <span>Chat</span>
+          </button>
+          <button
+            type="button"
+            className={`kb-canvas-composer-mode-btn ${mode === 'agent' ? 'active' : ''}`}
+            onClick={() => setMode('agent')}
+            disabled={isBusy || isArchived}
+            aria-pressed={mode === 'agent'}
+            data-testid="canvas-composer-mode-agent-btn"
+          >
+            <Bot size={11} aria-hidden="true" />
+            <span>Agent Task</span>
+          </button>
+        </div>
+
+        <form
+          className="kb-canvas-selected-bot-composer"
+          onSubmit={handleSendDraft}
+          data-testid="canvas-selected-bot-composer"
+        >
+          <input
+            type="text"
+            className="kb-canvas-selected-bot-input"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder={
+              isArchived
+                ? 'Bot is archived'
+                : mode === 'agent'
+                  ? hasTools
+                    ? `Assign an agent task to ${bot.name}…`
+                    : 'Enable tools in Bot settings for Agent Task'
+                  : `Message ${bot.name}…`
+            }
+            disabled={isArchived || isBusy || !conversation?.id || (mode === 'agent' && !hasTools)}
+            aria-label={mode === 'agent' ? `Assign agent task to ${bot.name}` : `Message ${bot.name}`}
+            data-testid="canvas-selected-bot-input"
+          />
+          {isBusy ? (
+            <button
+              type="button"
+              className="kb-canvas-selected-bot-send-btn is-stop"
+              onClick={() => {
+                if (isTaskActive) {
+                  void agentTask.cancelTask()
+                } else {
+                  void cancelGeneration()
+                }
+              }}
+              aria-label="Stop"
+              title="Stop"
+              data-testid="canvas-selected-bot-stop-btn"
+            >
+              <Square size={12} fill="currentColor" aria-hidden="true" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              className="kb-canvas-selected-bot-send-btn"
+              disabled={
+                !draft.trim() ||
+                isArchived ||
+                !conversation?.id ||
+                (mode === 'agent' && !hasTools)
+              }
+              aria-label={mode === 'agent' ? 'Dispatch agent task' : 'Send message'}
+              title={mode === 'agent' ? 'Dispatch agent task' : 'Send message'}
+              data-testid="canvas-selected-bot-send-btn"
+            >
+              {mode === 'agent' ? (
+                <Sparkles size={14} aria-hidden="true" />
+              ) : (
+                <Send size={14} aria-hidden="true" />
+              )}
+            </button>
+          )}
+        </form>
       </div>
     </section>
   )

@@ -190,6 +190,8 @@ export interface BranchBotRequest {
   readonly parentBotId: string
   readonly name: string
   readonly copyFileConnections?: boolean
+  readonly modelId?: string
+  readonly providerConnectionId?: string | null
 }
 
 /**
@@ -330,7 +332,14 @@ export const branchBotRequestSchema = z
       .trim()
       .min(1, { message: 'Bot name cannot be blank.' })
       .max(100, { message: 'Bot name cannot exceed 100 characters.' }),
-    copyFileConnections: z.boolean().optional()
+    copyFileConnections: z.boolean().optional(),
+    modelId: z
+      .string()
+      .trim()
+      .min(1, { message: 'Model ID cannot be blank.' })
+      .max(200, { message: 'Model ID cannot exceed 200 characters.' })
+      .optional(),
+    providerConnectionId: z.string().uuid().nullable().optional()
   })
   .strict()
 

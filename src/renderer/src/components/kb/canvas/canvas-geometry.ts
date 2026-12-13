@@ -171,3 +171,29 @@ export function saveCanvasPositions(kbId: string, positions: Record<string, Poin
     // Ignore storage quota or private mode issues
   }
 }
+
+export function loadCanvasBotColors(kbId: string): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(`orbit_canvas_bot_colors_${kbId}`)
+    if (!raw) return {}
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return {}
+    const safe: Record<string, string> = {}
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof val === 'string' && /^#[0-9a-fA-F]{6}$/.test(val)) {
+        safe[key] = val
+      }
+    }
+    return safe
+  } catch {
+    return {}
+  }
+}
+
+export function saveCanvasBotColors(kbId: string, colors: Record<string, string>): void {
+  try {
+    localStorage.setItem(`orbit_canvas_bot_colors_${kbId}`, JSON.stringify(colors))
+  } catch {
+    // Ignore storage quota or private mode issues
+  }
+}

@@ -253,11 +253,17 @@ export class BotManagerService {
       )
     }
 
-    // 4. Validate provider and model compatibility for the copied configuration
+    // 4. Validate provider and model compatibility for the copied or overridden configuration
+    const targetConnectionId =
+      data.providerConnectionId !== undefined
+        ? data.providerConnectionId
+        : parentBot.providerConnectionId
+    const targetModelId = data.modelId ?? parentBot.modelId
+
     try {
       assertBotModelCompatibility({
-        providerConnectionId: parentBot.providerConnectionId,
-        modelId: parentBot.modelId,
+        providerConnectionId: targetConnectionId,
+        modelId: targetModelId,
         connectionRepo: this.connectionRepo,
         registry: this.registry
       })
@@ -273,12 +279,12 @@ export class BotManagerService {
     const createInput: CreateBotInput = {
       knowledgeBaseId: activeKbId,
       name: data.name,
-      modelId: parentBot.modelId,
+      modelId: targetModelId,
       description: parentBot.description,
       systemPrompt: parentBot.systemPrompt,
       responsePolicy: parentBot.responsePolicy,
       fileAccessMode: parentBot.fileAccessMode,
-      providerConnectionId: parentBot.providerConnectionId,
+      providerConnectionId: targetConnectionId,
       toolPermissions: [...parentBot.toolPermissions],
       status: 'active',
       parentBotId: parentBot.id,

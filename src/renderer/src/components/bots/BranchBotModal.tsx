@@ -1,14 +1,31 @@
-import { FormEvent, KeyboardEvent, ReactElement, useState } from 'react'
+import { FormEvent, KeyboardEvent, ReactElement, useEffect, useMemo, useState } from 'react'
 import { GitBranch, X } from 'lucide-react'
 import { BotBridgeError, type BotDto, type BranchBotRequest } from '../../../../shared/bots'
+
+export const BRANCH_COLOR_PALETTE: ReadonlyArray<{ readonly label: string; readonly hex: string }> = [
+  { label: 'Blue', hex: '#4f6df0' },
+  { label: 'Emerald', hex: '#10b981' },
+  { label: 'Amber', hex: '#f59e0b' },
+  { label: 'Rose', hex: '#f43f5e' },
+  { label: 'Violet', hex: '#8b5cf6' },
+  { label: 'Cyan', hex: '#06b6d4' },
+  { label: 'Orange', hex: '#f97316' }
+]
+
+interface BranchModelOption {
+  readonly modelId: string
+  readonly label: string
+  readonly providerConnectionId: string | null
+}
 
 export interface BranchBotModalProps {
   readonly isOpen: boolean
   readonly parentBot: BotDto | null
+  readonly defaultColor?: string
   readonly withoutKnowledgeBase?: boolean
   readonly branchBotFn?: (request: BranchBotRequest) => Promise<BotDto>
   readonly onClose: () => void
-  readonly onSuccess?: (createdChild: BotDto) => void
+  readonly onSuccess?: (createdChild: BotDto, selectedColor: string) => void
 }
 
 function sanitizeBranchError(err: unknown): string {
@@ -32,6 +49,7 @@ function sanitizeBranchError(err: unknown): string {
 export function BranchBotModal({
   isOpen,
   parentBot,
+  defaultColor,
   withoutKnowledgeBase = false,
   branchBotFn,
   onClose,
@@ -39,6 +57,9 @@ export function BranchBotModal({
 }: BranchBotModalProps): ReactElement | null {
   const parentId = parentBot?.id ?? ''
   const [name, setName] = useState<string>('')
+  const [selectedModelKey, setSelectedModelKey] = useState<string>('')
+  const [selectedColor, setSelectedColor] = useState<string>(defaultColor ?? '#4f6df0')
+  const [availableOptions, setAvailableOptions] = useState<readonly BranchModelOption[]>([])
   const [copyFileConnections, setCopyFileConnections] = useState<boolean>(true)
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -48,10 +69,105 @@ export function BranchBotModal({
   if (sessionKey !== prevSessionKey) {
     setPrevSessionKey(sessionKey)
     setName(parentBot ? `${parentBot.name} Branch` : '')
+    setSelectedModelKey(
+      parentBot ? `${parentBot.providerConnectionId ?? ''}::${parentBot.modelId}` : ''
+    )
+    setSelectedColor(defaultColor ?? '#4f6df0')
     setCopyFileConnections(parentBot?.fileAccessMode === 'selected_documents')
     setErrorMessage(null)
     setIsSubmitting(false)
   }
+
+  useEffect(() => {
+    if (!isOpen || !parentBot) return
+    let active = true
+
+    const loadModels = async (): Promise<void> => {
+      const options: BranchModelOption[] = []
+      const seen = new Set<string>()
+      const pushOption = (opt: BranchModelOption): void => {
+        const key = `${opt.providerConnectionId ?? ''}::${opt.modelId}`
+        if (seen.has(key)) return
+        seen.add(key)
+        options.push(opt)
+      }
+
+      pushOption({
+        modelId: parentBot.modelId,
+        label: `${parentBot.modelId} (Parent default)`,
+        providerConnectionId: parentBot.providerConnectionId
+      })
+
+      try {
+        const providersApi = window.api?.providers
+        if (providersApi) {
+          const [catalog, connections] = await Promise.all([
+            providersApi.getCatalog?.() ?? Promise.resolve(null),
+            providersApi.listConnections?.() ?? Promise.resolve([])
+          ])
+
+          for (const conn of connections) {
+            if (conn.providerId === 'ollama' || conn.authMode === 'none') {
+              const ollamaModels = await window.api?.ollamaModels?.listInstalledModels?.()
+              if (ollamaModels && (ollamaModels.status === 'ready' || ollamaModels.status === 'empty')) {
+                for (const m of ollamaModels.models) {
+                  pushOption({
+                    modelId: m.model.id,
+                    label: `${m.model.displayName || m.model.id} (${conn.label})`,
+                    providerConnectionId: conn.id
+                  })
+                }
+              }
+              continue
+            }
+
+            if (conn.availableModels && conn.availableModels.length > 0) {
+              for (const mId of conn.availableModels) {
+                pushOption({
+                  modelId: mId,
+                  label: `${mId} (${conn.label})`,
+                  providerConnectionId: conn.id
+                })
+              }
+            } else if (catalog?.models) {
+              for (const m of catalog.models) {
+                if (m.providerId === conn.providerId && m.availability !== 'deprecated') {
+                  pushOption({
+                    modelId: m.id,
+                    label: `${m.displayName || m.id} (${conn.label})`,
+                    providerConnectionId: conn.id
+                  })
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Fallback cleanly to parent default model
+      }
+
+      if (active) {
+        setAvailableOptions(options)
+      }
+    }
+
+    void loadModels()
+    return () => {
+      active = false
+    }
+  }, [isOpen, parentBot])
+
+  const modelOptions = useMemo(() => {
+    if (!parentBot) return []
+    if (availableOptions.length > 0) return availableOptions
+    return [
+      {
+        modelId: parentBot.modelId,
+        label: `${parentBot.modelId} (Parent default)`,
+        providerConnectionId: parentBot.providerConnectionId
+      }
+    ]
+  }, [availableOptions, parentBot])
 
   if (!isOpen || !parentBot) return null
 
@@ -81,13 +197,22 @@ export function BranchBotModal({
         throw new BotBridgeError('Bot branching API is unavailable.', 'API_UNAVAILABLE')
       }
 
+      const chosenOpt = modelOptions.find(
+        (o) => `${o.providerConnectionId ?? ''}::${o.modelId}` === selectedModelKey
+      )
+      const modelChanged = chosenOpt && chosenOpt.modelId !== parentBot.modelId
+      const connChanged =
+        chosenOpt && chosenOpt.providerConnectionId !== parentBot.providerConnectionId
+
       const request: BranchBotRequest = {
         parentBotId: parentBot.id,
         name: trimmed,
-        ...(showCopyFilesOption ? { copyFileConnections } : {})
+        ...(showCopyFilesOption ? { copyFileConnections } : {}),
+        ...(modelChanged ? { modelId: chosenOpt.modelId } : {}),
+        ...(connChanged ? { providerConnectionId: chosenOpt.providerConnectionId } : {})
       }
       const created = await executeBranch(request)
-      onSuccess?.(created)
+      onSuccess?.(created, selectedColor)
       onClose()
     } catch (err) {
       setErrorMessage(sanitizeBranchError(err))
@@ -166,6 +291,66 @@ export function BranchBotModal({
                 placeholder="Enter child Bot name"
                 data-testid="branch-bot-name-input"
               />
+            </div>
+
+            <div className="form-group">
+              <label htmlFor="branch-bot-model-select" className="form-label">
+                Model
+              </label>
+              <select
+                id="branch-bot-model-select"
+                className="form-select"
+                value={selectedModelKey}
+                onChange={(e) => setSelectedModelKey(e.target.value)}
+                disabled={isSubmitting}
+                data-testid="branch-bot-model-select"
+              >
+                {modelOptions.map((opt) => {
+                  const key = `${opt.providerConnectionId ?? ''}::${opt.modelId}`
+                  return (
+                    <option key={key} value={key}>
+                      {opt.label}
+                    </option>
+                  )
+                })}
+              </select>
+            </div>
+
+            <div className="form-group">
+              <span className="form-label">Branch Color</span>
+              <div
+                style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}
+                role="radiogroup"
+                aria-label="Branch color"
+                data-testid="branch-bot-color-picker"
+              >
+                {BRANCH_COLOR_PALETTE.map((swatch) => {
+                  const isActive = selectedColor.toLowerCase() === swatch.hex.toLowerCase()
+                  return (
+                    <button
+                      key={swatch.hex}
+                      type="button"
+                      role="radio"
+                      aria-checked={isActive}
+                      aria-label={swatch.label}
+                      title={swatch.label}
+                      disabled={isSubmitting}
+                      onClick={() => setSelectedColor(swatch.hex)}
+                      data-testid={`branch-bot-color-${swatch.label.toLowerCase()}`}
+                      style={{
+                        width: '24px',
+                        height: '24px',
+                        borderRadius: '999px',
+                        backgroundColor: swatch.hex,
+                        border: isActive ? '2.5px solid #1e293b' : '2px solid transparent',
+                        boxShadow: isActive ? '0 0 0 2px #ffffff inset' : 'none',
+                        cursor: 'pointer',
+                        padding: 0
+                      }}
+                    />
+                  )
+                })}
+              </div>
             </div>
 
             {showCopyFilesOption && (
