@@ -7,10 +7,19 @@ import {
   type MessageToolCallDto,
   MAX_MESSAGE_CONTENT_LENGTH
 } from '../../shared/conversations'
-import { type ToolEventDto, CANONICAL_BOT_TOOLS, isBotToolEnabled } from '../../shared/agents'
+import { type ToolEventDto } from '../../shared/agents'
 import type { BotRepository } from '../database/repositories/bot-repository'
 import type { ConversationRepository } from '../database/repositories/conversation-repository'
+import { ConversationBranchRepository } from '../database/repositories/conversation-branch-repository'
 import type { MessageRepository } from '../database/repositories/message-repository'
+import { ConversationTimelineResolver } from './conversation-timeline-resolver'
+import {
+  BotExecutionContextError,
+  BotExecutionContextResolver
+} from './bot-execution-context-resolver'
+import type { BotMemoryService } from './bot-memory-service'
+import type { BotFileAccessService } from './bot-file-access-service'
+import { toTurnLockKey } from './conversation-turn-service'
 import type { KnowledgeBaseRepository } from '../database/repositories/knowledge-base-repository'
 import type { ProviderConnectionRepository } from '../database/repositories/provider-connection-repository'
 import type { CredentialVault } from '../security/credential-vault'
@@ -75,6 +84,7 @@ export class AgentTaskError extends Error {
 export interface AgentTaskRequest {
   readonly botId: string
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly taskContent: string
   readonly executionMode?: 'agent'
 }
@@ -83,6 +93,7 @@ export const agentTaskRequestSchema = z
   .object({
     botId: idSchema,
     conversationId: idSchema,
+    branchId: idSchema.nullable().optional(),
     taskContent: z
       .string()
       .trim()
@@ -133,6 +144,7 @@ export interface AgentTaskOutcome {
   readonly success: boolean
   readonly agentRunId: string
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly runStatus: 'completed' | 'failed' | 'cancelled'
   readonly userMessage?: MessageDto
   readonly assistantMessage?: MessageDto
@@ -149,6 +161,8 @@ interface ActiveTask {
   readonly agentRunId: string
   readonly botId: string
   readonly conversationId: string
+  readonly branchId: string | null
+  readonly scopeLockKey: string
   readonly abortController: AbortController
   readonly startedAt: number
 }
@@ -160,6 +174,8 @@ interface ActiveTask {
 export interface AgentTaskServiceDependencies {
   readonly botRepository: BotRepository
   readonly conversationRepository: ConversationRepository
+  readonly conversationBranchRepository?: ConversationBranchRepository
+  readonly timelineResolver?: ConversationTimelineResolver
   readonly messageRepository: MessageRepository
   readonly knowledgeBaseRepository: KnowledgeBaseRepository
   readonly providerConnectionRepository: ProviderConnectionRepository
@@ -170,6 +186,9 @@ export interface AgentTaskServiceDependencies {
   readonly workspaceFolderService: WorkspaceFolderService
   readonly activeWorkspaceContext?: ActiveWorkspaceContext
   readonly turnService?: ConversationTurnService
+  readonly botMemoryService?: BotMemoryService
+  readonly fileAccessService?: BotFileAccessService
+  readonly contextResolver?: BotExecutionContextResolver
   readonly registry?: ProviderRegistry
 }
 
@@ -266,22 +285,21 @@ export function trimHistoryToBudget(
  * - Clean cancellation and resource cleanup
  */
 export class AgentTaskService {
-  private readonly botRepo: BotRepository
-  private readonly convRepo: ConversationRepository
+  private readonly branchRepo?: ConversationBranchRepository
+  private readonly timelineResolver?: ConversationTimelineResolver
   private readonly messageRepo: MessageRepository
-  private readonly kbRepo: KnowledgeBaseRepository
   private readonly providerConnRepo: ProviderConnectionRepository
   private readonly credentialVault: CredentialVault
   private readonly runtime: BoundedAgentRuntime
   private readonly toolRegistry: ToolRegistry
   private readonly approvalController: ApprovalController
   private readonly workspaceFolderService: WorkspaceFolderService
-  private readonly activeWorkspaceContext?: ActiveWorkspaceContext
   private readonly turnService?: ConversationTurnService
+  private readonly contextResolver: BotExecutionContextResolver
   private readonly registry: ProviderRegistry
 
   private readonly activeTasks = new Map<string, ActiveTask>() // keyed by agentRunId
-  private readonly activeTasksByConversation = new Map<string, string>() // conversationId -> agentRunId
+  private readonly activeTasksByScope = new Map<string, string>() // conversationId::branchId -> agentRunId
 
   constructor(deps: AgentTaskServiceDependencies) {
     if (
@@ -303,18 +321,37 @@ export class AgentTaskService {
       )
     }
 
-    this.botRepo = deps.botRepository
-    this.convRepo = deps.conversationRepository
     this.messageRepo = deps.messageRepository
-    this.kbRepo = deps.knowledgeBaseRepository
+    const inferredDb = (
+      deps.conversationRepository as unknown as { db?: import('better-sqlite3').Database }
+    )?.db
+    this.branchRepo =
+      deps.conversationBranchRepository ??
+      (inferredDb ? new ConversationBranchRepository(inferredDb) : undefined)
+    this.timelineResolver =
+      deps.timelineResolver ??
+      (inferredDb ? new ConversationTimelineResolver(inferredDb) : undefined)
     this.providerConnRepo = deps.providerConnectionRepository
     this.credentialVault = deps.credentialVault
     this.runtime = deps.boundedAgentRuntime
     this.toolRegistry = deps.toolRegistry
     this.approvalController = deps.approvalController
     this.workspaceFolderService = deps.workspaceFolderService
-    this.activeWorkspaceContext = deps.activeWorkspaceContext
     this.turnService = deps.turnService
+    this.contextResolver =
+      deps.contextResolver ??
+      new BotExecutionContextResolver({
+        db: inferredDb,
+        activeWorkspaceContext: deps.activeWorkspaceContext,
+        kbRepo: deps.knowledgeBaseRepository,
+        botRepo: deps.botRepository,
+        conversationRepo: deps.conversationRepository,
+        branchRepo: this.branchRepo,
+        messageRepo: deps.messageRepository,
+        timelineResolver: this.timelineResolver,
+        botMemoryService: deps.botMemoryService,
+        fileAccessService: deps.fileAccessService
+      })
     this.registry = deps.registry ?? providerRegistry
   }
 
@@ -339,95 +376,37 @@ export class AgentTaskService {
       throw new AgentTaskError('Task dispatch cancelled by caller.', 'TASK_CANCELLED')
     }
 
-    // 3. Authoritative active KB check if session is provided
-    let activeKbId: string | undefined
-    if (this.activeWorkspaceContext && sessionId !== undefined) {
-      try {
-        activeKbId = this.activeWorkspaceContext.getActiveWorkspaceId(sessionId)
-      } catch (err) {
-        throw new AgentTaskError(
-          `No active workspace for session: ${err instanceof Error ? err.message : String(err)}`,
-          'NO_ACTIVE_WORKSPACE'
-        )
+    const targetBranchId = validatedRequest.branchId ?? null
+
+    // 3-6. Authoritative unified context validation (Layers 1, 2, 3, 4, 5, 7)
+    // Validates session -> KB -> Bot -> Conversation -> Branch first without fetching secrets,
+    // and resolves Bot-owned configuration, memory, and effective branch history cleanly.
+    let resolvedContext
+    try {
+      resolvedContext = this.contextResolver.resolve({
+        sessionId,
+        requireActiveWorkspace: false,
+        botId: validatedRequest.botId,
+        conversationId: validatedRequest.conversationId,
+        branchId: targetBranchId,
+        includeHistory: true,
+        includeMemoryContext: true,
+        includeFileAccess: true
+      })
+    } catch (err) {
+      if (err instanceof BotExecutionContextError) {
+        throw mapContextErrorToAgentTaskError(err)
       }
-
-      const activeKb = this.kbRepo.getById(activeKbId)
-      if (!activeKb) {
-        throw new AgentTaskError(`Active Knowledge Base '${activeKbId}' not found.`, 'KB_NOT_FOUND')
-      }
-      if (activeKb.archived_at !== null) {
-        throw new AgentTaskError(
-          `Active Knowledge Base '${activeKb.name}' is archived.`,
-          'KB_ARCHIVED'
-        )
-      }
+      throw err
     }
 
-    // 4. Resolve Bot
-    const bot = this.botRepo.getByIdOnly(validatedRequest.botId)
-    if (!bot) {
-      throw new AgentTaskError(
-        `Bot with ID '${validatedRequest.botId}' not found.`,
-        'BOT_NOT_FOUND'
-      )
-    }
-    if (bot.status === 'archived') {
-      throw new AgentTaskError(`Bot '${bot.name}' is archived.`, 'BOT_ARCHIVED')
-    }
-    if (activeKbId && bot.knowledgeBaseId !== activeKbId) {
-      throw new AgentTaskError(
-        `Bot '${bot.id}' does not belong to the active Knowledge Base '${activeKbId}'.`,
-        'BOT_KB_MISMATCH'
-      )
-    }
+    const bot = resolvedContext.bot
+    const conversation = resolvedContext.conversation
 
-    // 5. Verify parent Knowledge Base
-    const parentKb = this.kbRepo.getById(bot.knowledgeBaseId)
-    if (!parentKb) {
-      throw new AgentTaskError(
-        `Parent Knowledge Base '${bot.knowledgeBaseId}' not found for Bot '${bot.name}'.`,
-        'KB_NOT_FOUND'
-      )
-    }
-    if (parentKb.archived_at !== null) {
-      throw new AgentTaskError(
-        `Parent Knowledge Base '${parentKb.name}' is archived.`,
-        'KB_ARCHIVED'
-      )
-    }
+    const scopeLockKey = toTurnLockKey(conversation.id, targetBranchId)
 
-    // 6. Resolve Conversation
-    const conversation = this.convRepo.getByIdOnly(validatedRequest.conversationId)
-    if (!conversation) {
-      throw new AgentTaskError(
-        `Conversation '${validatedRequest.conversationId}' not found.`,
-        'CONVERSATION_NOT_FOUND'
-      )
-    }
-    if (conversation.archivedAt !== null) {
-      throw new AgentTaskError(
-        `Conversation '${conversation.title}' is archived and cannot receive tasks.`,
-        'CONVERSATION_ARCHIVED'
-      )
-    }
-    if (conversation.botId !== bot.id) {
-      throw new AgentTaskError(
-        `Conversation '${conversation.id}' belongs to Bot '${conversation.botId}', not requested Bot '${bot.id}'.`,
-        'CONVERSATION_MISMATCH'
-      )
-    }
-    if (conversation.knowledgeBaseId !== bot.knowledgeBaseId) {
-      throw new AgentTaskError(
-        `Conversation '${conversation.id}' belongs to Knowledge Base '${conversation.knowledgeBaseId}', not Bot parent KB '${bot.knowledgeBaseId}'.`,
-        'CONVERSATION_MISMATCH'
-      )
-    }
-
-    // 7. Verify Bot Tool Permissions
-    const enabledCanonical = CANONICAL_BOT_TOOLS.filter((t) =>
-      isBotToolEnabled(bot.toolPermissions, t)
-    )
-    if (enabledCanonical.length === 0) {
+    // 7. Verify Bot Tool Permissions (Layer 7)
+    if (resolvedContext.enabledCanonicalTools.length === 0) {
       throw new AgentTaskError(
         `Bot '${bot.name}' has no enabled Phase 8 tools. Cannot dispatch an agent task.`,
         'NO_ENABLED_TOOLS'
@@ -466,10 +445,10 @@ export class AgentTaskService {
       )
     }
 
-    // 9. Concurrency Lock Acquisition (synchronous before any async operation)
+    // 9. Concurrency Lock Acquisition (synchronous before any async operation, branch-scoped)
     if (this.turnService) {
       try {
-        this.turnService.acquireAgentTaskLock(conversation.id)
+        this.turnService.acquireAgentTaskLock(conversation.id, targetBranchId)
       } catch (err) {
         throw new AgentTaskError(
           `Conversation '${conversation.id}' is busy with active generation or deletion: ${err instanceof Error ? err.message : String(err)}`,
@@ -477,13 +456,13 @@ export class AgentTaskService {
         )
       }
     } else {
-      if (this.activeTasksByConversation.has(conversation.id)) {
+      if (this.activeTasksByScope.has(scopeLockKey)) {
         throw new AgentTaskError(
           `An agent task is already in progress for conversation '${conversation.id}'.`,
           'CONCURRENT_TASK_ACTIVE'
         )
       }
-      this.activeTasksByConversation.set(conversation.id, 'pending')
+      this.activeTasksByScope.set(scopeLockKey, 'pending')
     }
 
     const agentRunId = options?.agentRunId ?? randomUUID()
@@ -501,10 +480,12 @@ export class AgentTaskService {
       agentRunId,
       botId: bot.id,
       conversationId: conversation.id,
+      branchId: targetBranchId,
+      scopeLockKey,
       abortController: taskAbortController,
       startedAt: Date.now()
     })
-    this.activeTasksByConversation.set(conversation.id, agentRunId)
+    this.activeTasksByScope.set(scopeLockKey, agentRunId)
 
     let userMessage: MessageDto | undefined
 
@@ -525,12 +506,8 @@ export class AgentTaskService {
         }
       }
 
-      // 11. Prepare Conversation History
-      const existingHistory = this.messageRepo.listByConversation(
-        conversation.id,
-        bot.id,
-        bot.knowledgeBaseId
-      )
+      // 11. Prepare Conversation History from resolved Layer 5 context
+      const existingHistory = resolvedContext.history
       const formattedHistory = formatConversationHistory(existingHistory)
       const contextBudgetTokens = 32_000 // history limit budget
       const initialHistory = trimHistoryToBudget(formattedHistory, contextBudgetTokens)
@@ -541,6 +518,7 @@ export class AgentTaskService {
           conversationId: conversation.id,
           botId: bot.id,
           knowledgeBaseId: bot.knowledgeBaseId,
+          branchId: targetBranchId,
           role: 'user',
           content: validatedRequest.taskContent,
           contentFormat: 'markdown',
@@ -595,11 +573,13 @@ export class AgentTaskService {
           id: agentRunId,
           botId: bot.id,
           conversationId: conversation.id,
+          branchId: targetBranchId,
           task: validatedRequest.taskContent,
           selectedModel: targetModelId,
           signal: taskAbortController.signal,
           maxIterations: options?.maxIterations,
-          initialHistory
+          initialHistory,
+          memoryContext: resolvedContext.memoryContext
         },
         effectiveRuntimeOptions
       )
@@ -637,6 +617,7 @@ export class AgentTaskService {
             conversationId: conversation.id,
             botId: bot.id,
             knowledgeBaseId: bot.knowledgeBaseId,
+            branchId: targetBranchId,
             role: 'assistant',
             content: finalContent,
             contentFormat: 'markdown',
@@ -664,6 +645,7 @@ export class AgentTaskService {
           success: true,
           agentRunId: runResult.agentRunId,
           conversationId: conversation.id,
+          branchId: targetBranchId,
           runStatus: 'completed',
           userMessage,
           assistantMessage,
@@ -678,6 +660,7 @@ export class AgentTaskService {
           success: false,
           agentRunId: runResult.agentRunId,
           conversationId: conversation.id,
+          branchId: targetBranchId,
           runStatus: 'failed',
           userMessage,
           errorCode: 'TASK_EXECUTION_FAILED',
@@ -693,13 +676,45 @@ export class AgentTaskService {
         options.signal.removeEventListener('abort', onCallerAbort)
       }
       this.activeTasks.delete(agentRunId)
-      this.activeTasksByConversation.delete(conversation.id)
+      this.activeTasksByScope.delete(scopeLockKey)
 
       if (this.turnService) {
-        this.turnService.releaseAgentTaskLock(conversation.id)
+        this.turnService.releaseAgentTaskLock(conversation.id, targetBranchId)
       }
 
       this.workspaceFolderService.revoke(agentRunId)
+    }
+  }
+
+  /**
+   * Synchronously validates that an optional target branch belongs to the authoritative
+   * Bot, canonical conversation, and active Knowledge Base before stream/workspace prompts.
+   */
+  public assertTargetBranchScope(
+    sessionId: SessionId | undefined,
+    botId: string,
+    conversationId: string,
+    branchId: string | null
+  ): void {
+    if (branchId === null) {
+      return
+    }
+    try {
+      this.contextResolver.resolve({
+        sessionId,
+        requireActiveWorkspace: false,
+        botId,
+        conversationId,
+        branchId,
+        includeHistory: false,
+        includeMemoryContext: false,
+        includeFileAccess: false
+      })
+    } catch (err) {
+      if (err instanceof BotExecutionContextError) {
+        throw mapContextErrorToAgentTaskError(err)
+      }
+      throw err
     }
   }
 
@@ -727,21 +742,43 @@ export class AgentTaskService {
   }
 
   /**
-   * Cancels an active agent task by its conversationId.
+   * Cancels an active agent task by its conversationId (and optional branchId).
    */
-  public cancelTaskByConversation(conversationId: string, reason?: string): boolean {
-    const runId = this.activeTasksByConversation.get(conversationId)
-    if (!runId) {
-      return false
+  public cancelTaskByConversation(
+    conversationId: string,
+    reason?: string,
+    branchId?: string | null
+  ): boolean {
+    if (branchId !== undefined) {
+      const runId = this.activeTasksByScope.get(toTurnLockKey(conversationId, branchId))
+      return runId ? this.cancelTask(runId, reason) : false
     }
-    return this.cancelTask(runId, reason)
+    const prefix = `${conversationId}::`
+    let cancelled = false
+    for (const [key, runId] of this.activeTasksByScope.entries()) {
+      if (key.startsWith(prefix)) {
+        if (this.cancelTask(runId, reason)) {
+          cancelled = true
+        }
+      }
+    }
+    return cancelled
   }
 
   /**
-   * Checks whether a conversation currently has an active agent task running.
+   * Checks whether a conversation (or specific branch) currently has an active agent task running.
    */
-  public isTaskActive(conversationId: string): boolean {
-    return this.activeTasksByConversation.has(conversationId)
+  public isTaskActive(conversationId: string, branchId?: string | null): boolean {
+    if (branchId !== undefined) {
+      return this.activeTasksByScope.has(toTurnLockKey(conversationId, branchId))
+    }
+    const prefix = `${conversationId}::`
+    for (const key of this.activeTasksByScope.keys()) {
+      if (key.startsWith(prefix)) {
+        return true
+      }
+    }
+    return false
   }
 
   /**
@@ -752,10 +789,21 @@ export class AgentTaskService {
   }
 
   /**
-   * Returns the active agentRunId for a conversation, if any.
+   * Returns the active agentRunId for a conversation (or specific branch), if any.
    */
-  public getActiveRunId(conversationId: string): string | undefined {
-    return this.activeTasksByConversation.get(conversationId)
+  public getActiveRunId(conversationId: string, branchId?: string | null): string | undefined {
+    if (branchId !== undefined) {
+      return this.activeTasksByScope.get(toTurnLockKey(conversationId, branchId))
+    }
+    const mainRun = this.activeTasksByScope.get(toTurnLockKey(conversationId, null))
+    if (mainRun) return mainRun
+    const prefix = `${conversationId}::`
+    for (const [key, runId] of this.activeTasksByScope.entries()) {
+      if (key.startsWith(prefix)) {
+        return runId
+      }
+    }
+    return undefined
   }
 
   // ==========================================================================
@@ -841,5 +889,32 @@ export class AgentTaskService {
     }
 
     return response
+  }
+}
+
+function mapContextErrorToAgentTaskError(err: BotExecutionContextError): AgentTaskError {
+  switch (err.code) {
+    case 'NO_ACTIVE_WORKSPACE':
+      return new AgentTaskError(err.message, 'NO_ACTIVE_WORKSPACE')
+    case 'KB_NOT_FOUND':
+      return new AgentTaskError(err.message, 'KB_NOT_FOUND')
+    case 'KB_ARCHIVED':
+      return new AgentTaskError(err.message, 'KB_ARCHIVED')
+    case 'BOT_NOT_FOUND':
+      return new AgentTaskError(err.message, 'BOT_NOT_FOUND')
+    case 'BOT_ARCHIVED':
+      return new AgentTaskError(err.message, 'BOT_ARCHIVED')
+    case 'BOT_KB_MISMATCH':
+      return new AgentTaskError(err.message, 'BOT_KB_MISMATCH')
+    case 'CONVERSATION_NOT_FOUND':
+      return new AgentTaskError(err.message, 'CONVERSATION_NOT_FOUND')
+    case 'CONVERSATION_ARCHIVED':
+      return new AgentTaskError(err.message, 'CONVERSATION_ARCHIVED')
+    case 'CONVERSATION_MISMATCH':
+    case 'BRANCH_NOT_FOUND':
+    case 'BRANCH_INVALID':
+      return new AgentTaskError(err.message, 'CONVERSATION_MISMATCH')
+    default:
+      return new AgentTaskError(err.message, 'INVALID_INPUT')
   }
 }

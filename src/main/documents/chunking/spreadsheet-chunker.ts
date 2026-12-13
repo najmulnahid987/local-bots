@@ -8,7 +8,14 @@ import type {
   StructuredSourceSpan,
   UniversalChunkingOptions
 } from './types'
-import { estimateTokenCount } from './chunking-utils'
+import {
+  buildPrimarySourceSpan,
+  buildRepeatedOverlapSourceSpan,
+  chunkTextSlice,
+  estimateTokenCount,
+  partitionBlockTextOffsets,
+  resolveEffectiveTokenBudget
+} from './chunking-utils'
 import {
   type DocumentSettingsProvider,
   DOCUMENT_SETTING_BOUNDS,
@@ -97,37 +104,64 @@ function sliceWideRow(
   const rowLabel = parts[0]
   const cells = parts.slice(1)
 
+  const headerSample = `[Spreadsheet Context]\nWorksheet: ${sheetName}\nRow: ${row.rowNumber} (Part 99)`
+  const { effectiveTargetTokens: bodyBudget } = resolveEffectiveTokenBudget(
+    chunkTargetTokens,
+    headerSample,
+    16
+  )
+
   if (cells.length <= 1) {
-    return [row.rawText]
-  }
-
-  const slices: string[] = []
-  let currentCells: string[] = []
-  let currentTokens = estimateTokenCount(rowLabel)
-  let partNumber = 1
-
-  for (const cell of cells) {
-    const cellTokens = estimateTokenCount(cell) + 1
-    if (currentCells.length > 0 && currentTokens + cellTokens > chunkTargetTokens) {
-      slices.push(
-        `[Spreadsheet Context]\nWorksheet: ${sheetName}\nRow: ${row.rowNumber} (Part ${partNumber})\n\n${rowLabel} | ${currentCells.join(' | ')}`
-      )
-      partNumber++
-      currentCells = [cell]
-      currentTokens = estimateTokenCount(rowLabel) + cellTokens
-    } else {
-      currentCells.push(cell)
-      currentTokens += cellTokens
-    }
-  }
-
-  if (currentCells.length > 0) {
-    slices.push(
-      `[Spreadsheet Context]\nWorksheet: ${sheetName}\nRow: ${row.rowNumber} (Part ${partNumber})\n\n${rowLabel} | ${currentCells.join(' | ')}`
+    const rawSlices = chunkTextSlice(row.rawText, bodyBudget, 0)
+    return rawSlices.map(
+      (slice, idx) =>
+        `[Spreadsheet Context]\nWorksheet: ${sheetName}\nRow: ${row.rowNumber} (Part ${idx + 1})\n\n${slice.content}`
     )
   }
 
-  return slices
+  const slices: string[] = []
+  let currentCells: string[] = [rowLabel]
+  let slicePart = 1
+
+  const flushSlice = (): void => {
+    const header = `[Spreadsheet Context]\nWorksheet: ${sheetName}\nRow: ${row.rowNumber} (Part ${slicePart++})`
+    slices.push(`${header}\n\n${currentCells.join(' | ')}`)
+    currentCells = [rowLabel]
+  }
+
+  for (const cell of cells) {
+    const testLine = [...currentCells, cell].join(' | ')
+    const currentHeader = `[Spreadsheet Context]\nWorksheet: ${sheetName}\nRow: ${row.rowNumber} (Part ${slicePart})`
+    const fullTest = `${currentHeader}\n\n${testLine}`
+
+    if (estimateTokenCount(fullTest) > chunkTargetTokens && currentCells.length > 1) {
+      flushSlice()
+    }
+
+    const afterFlushLine = [...currentCells, cell].join(' | ')
+    const nextHeader = `[Spreadsheet Context]\nWorksheet: ${sheetName}\nRow: ${row.rowNumber} (Part ${slicePart})`
+    if (estimateTokenCount(`${nextHeader}\n\n${afterFlushLine}`) > chunkTargetTokens) {
+      if (currentCells.length > 1) {
+        flushSlice()
+      }
+      const cellBudget = Math.max(8, bodyBudget - estimateTokenCount(`${rowLabel} | `))
+      const cellPieces = chunkTextSlice(cell, cellBudget, 0)
+      for (const piece of cellPieces) {
+        const pieceHeader = `[Spreadsheet Context]\nWorksheet: ${sheetName}\nRow: ${row.rowNumber} (Part ${slicePart++})`
+        slices.push(`${pieceHeader}\n\n${rowLabel} | ${piece.content}`)
+      }
+      continue
+    }
+
+    currentCells.push(cell)
+  }
+
+  if (currentCells.length > 1) {
+    const header = `[Spreadsheet Context]\nWorksheet: ${sheetName}\nRow: ${row.rowNumber} (Part ${slicePart})`
+    slices.push(`${header}\n\n${currentCells.join(' | ')}`)
+  }
+
+  return slices.length > 0 ? slices : [row.rawText]
 }
 
 /**
@@ -171,7 +205,8 @@ export class SpreadsheetChunker {
     doc: UniversalDocument,
     options?: UniversalChunkingOptions
   ): ChunkingResult {
-    const chunkerVersion = '1.0.0'
+    const settings = this.settingsProvider.getSettings()
+    const chunkerVersion = settings.chunkerVersion
 
     if (!Array.isArray(doc.blocks)) {
       throw DocumentErrors.chunkingInvalidInput('Expected valid UniversalDocument with blocks.')
@@ -183,8 +218,8 @@ export class SpreadsheetChunker {
       )
     }
 
-    const settings = this.settingsProvider.getSettings()
     const chunkTargetTokens = options?.chunkTargetTokens ?? settings.chunkTargetTokens
+    const chunkOverlapTokens = options?.chunkOverlapTokens ?? settings.chunkOverlapTokens
 
     if (
       chunkTargetTokens < DOCUMENT_SETTING_BOUNDS.CHUNK_TARGET_TOKENS.min ||
@@ -192,6 +227,21 @@ export class SpreadsheetChunker {
     ) {
       throw DocumentErrors.configurationError(
         `chunkTargetTokens (${chunkTargetTokens}) must be between ${DOCUMENT_SETTING_BOUNDS.CHUNK_TARGET_TOKENS.min} and ${DOCUMENT_SETTING_BOUNDS.CHUNK_TARGET_TOKENS.max}.`
+      )
+    }
+
+    if (
+      chunkOverlapTokens < DOCUMENT_SETTING_BOUNDS.CHUNK_OVERLAP_TOKENS.min ||
+      chunkOverlapTokens > DOCUMENT_SETTING_BOUNDS.CHUNK_OVERLAP_TOKENS.max
+    ) {
+      throw DocumentErrors.configurationError(
+        `chunkOverlapTokens (${chunkOverlapTokens}) must be between ${DOCUMENT_SETTING_BOUNDS.CHUNK_OVERLAP_TOKENS.min} and ${DOCUMENT_SETTING_BOUNDS.CHUNK_OVERLAP_TOKENS.max}.`
+      )
+    }
+
+    if (chunkOverlapTokens >= chunkTargetTokens) {
+      throw DocumentErrors.configurationError(
+        `chunkOverlapTokens (${chunkOverlapTokens}) must be strictly less than chunkTargetTokens (${chunkTargetTokens}).`
       )
     }
 
@@ -332,6 +382,19 @@ export class SpreadsheetChunker {
               ? `[Table Header: ${headerRow.rawText.replace(/^Row\s+\d+\s*\|\s*/i, '')}]`
               : ''
 
+          interface PendingTableSegment {
+            readonly content: string
+            readonly rows: ParsedSpreadsheetRow[]
+            readonly startRow: number
+            readonly endRow: number
+            readonly hasOverlap: boolean
+            readonly overlapTokens?: number
+            readonly isWideRowPart?: boolean
+            readonly isOversized?: boolean
+            readonly repeatedHeader?: boolean
+          }
+
+          const pendingSegments: PendingTableSegment[] = []
           let rowIdx = 0
           while (rowIdx < parsedRows.length) {
             const startRowIdx = rowIdx
@@ -340,34 +403,34 @@ export class SpreadsheetChunker {
             while (rowIdx < parsedRows.length) {
               const candidateRow = parsedRows[rowIdx]
 
-              if (candidateRow.tokenCount > chunkTargetTokens) {
+              const firstRowContext = [
+                `[Spreadsheet Context]`,
+                `Worksheet: ${sheetName}`,
+                `Rows: ${candidateRow.rowNumber}–${candidateRow.rowNumber}`
+              ]
+              const singleRowPrefix =
+                startRowIdx > 0 && tableHeaderPrefix ? `${tableHeaderPrefix}\n` : ''
+              const singleRowCandidate = `${firstRowContext.join('\n')}\n\n${singleRowPrefix}${candidateRow.rawText}`
+
+              if (
+                candidateRow.tokenCount > chunkTargetTokens ||
+                (chunkRows.length === 0 &&
+                  estimateTokenCount(singleRowCandidate) > chunkTargetTokens)
+              ) {
                 if (chunkRows.length > 0) {
                   break
                 }
 
                 const wideSlices = sliceWideRow(candidateRow, sheetName, chunkTargetTokens)
                 for (const sliceContent of wideSlices) {
-                  chunks.push({
-                    chunkIndex: currentIndex++,
+                  pendingSegments.push({
                     content: sliceContent,
-                    tokenCount: estimateTokenCount(sliceContent),
-                    pageNumber: null,
-                    metadata: {
-                      format: 'xlsx',
-                      sourceBlockIds: [t.id],
-                      primaryOrderIndexes: [t.orderIndex],
-                      contentRole: 'table',
-                      hasTable: true,
-                      sheetName,
-                      sheetIndex,
-                      startRow: candidateRow.rowNumber,
-                      endRow: candidateRow.rowNumber,
-                      isWideRowPart: true,
-                      isOversized: true,
-                      chunkingStrategy: 'format-aware-universal-v1',
-                      sourceLocation: t.location
-                    },
-                    chunkerVersion
+                    rows: [candidateRow],
+                    startRow: candidateRow.rowNumber,
+                    endRow: candidateRow.rowNumber,
+                    hasOverlap: false,
+                    isWideRowPart: true,
+                    isOversized: true
                   })
                 }
                 rowIdx++
@@ -424,80 +487,117 @@ export class SpreadsheetChunker {
               }
 
               const finalContent = `${contextLines.join('\n')}\n\n${chunkBodyLines.join('\n')}`
-              const finalTokens = estimateTokenCount(finalContent)
               const hasOverlap = Boolean(isSubsequentChunk && tableHeaderPrefix)
               const overlapTokens = hasOverlap ? estimateTokenCount(tableHeaderPrefix) : undefined
 
-              const sourceSpans: StructuredSourceSpan[] = chunkRows.map((r) => ({
-                blockId: t.id,
-                startOffset: 0,
-                endOffset: r.rawText.length,
-                offsetConvention: 'utf16_code_units' as const,
-                isPrimary: true,
-                sheetName,
-                rowIndex: r.rowNumber
-              }))
+              pendingSegments.push({
+                content: finalContent,
+                rows: chunkRows,
+                startRow: startRowNum,
+                endRow: endRowNum,
+                hasOverlap,
+                overlapTokens,
+                repeatedHeader: hasOverlap || undefined
+              })
+            }
+          }
 
-              if (hasOverlap && headerRow) {
-                sourceSpans.unshift({
-                  blockId: t.id,
-                  startOffset: 0,
-                  endOffset: headerRow.rawText.length,
-                  offsetConvention: 'utf16_code_units' as const,
-                  isPrimary: false,
-                  isRepeatedOverlap: true,
+          const tableTextLength = t.text.length
+          const segmentPartitions = partitionBlockTextOffsets(
+            tableTextLength,
+            pendingSegments.map((seg) => Math.max(1, seg.content.length))
+          )
+
+          for (let segIdx = 0; segIdx < pendingSegments.length; segIdx++) {
+            const seg = pendingSegments[segIdx]
+            const segRange = segmentPartitions[segIdx]
+            const spanLength = Math.max(0, segRange.endOffset - segRange.startOffset)
+            const rowPartitions = partitionBlockTextOffsets(
+              spanLength,
+              seg.rows.map((r) => Math.max(1, r.rawText.length))
+            )
+
+            const sourceSpans: StructuredSourceSpan[] = seg.rows.map((r, rIdx) => {
+              const subRange = rowPartitions[rIdx]
+              return buildPrimarySourceSpan(
+                t.id,
+                tableTextLength,
+                segRange.startOffset + subRange.startOffset,
+                segRange.startOffset + subRange.endOffset,
+                {
+                  sheetName,
+                  rowIndex: r.rowNumber
+                }
+              )
+            })
+
+            if (seg.hasOverlap && headerRow) {
+              sourceSpans.unshift(
+                buildRepeatedOverlapSourceSpan(t.id, tableTextLength, headerRow.rawText.length, {
                   sheetName,
                   rowIndex: headerRow.rowNumber
                 })
-              }
-
-              chunks.push({
-                chunkIndex: currentIndex++,
-                content: finalContent,
-                tokenCount: finalTokens,
-                pageNumber: null,
-                metadata: {
-                  format: 'xlsx',
-                  sourceBlockIds: [t.id],
-                  primaryOrderIndexes: [t.orderIndex],
-                  sourceSpans,
-                  hasOverlap: hasOverlap || undefined,
-                  overlapTokens,
-                  contentRole: 'table',
-                  hasTable: true,
-                  sheetName,
-                  sheetIndex,
-                  startRow: startRowNum,
-                  endRow: endRowNum,
-                  ...(isSubsequentChunk && tableHeaderPrefix
-                    ? { repeatedHeader: true, isContextual: true }
-                    : {}),
-                  chunkingStrategy: 'format-aware-universal-v1',
-                  sourceLocation: t.location
-                },
-                chunkerVersion
-              })
+              )
             }
+
+            chunks.push({
+              chunkIndex: currentIndex++,
+              content: seg.content,
+              tokenCount: estimateTokenCount(seg.content),
+              pageNumber: null,
+              metadata: {
+                format: 'xlsx',
+                sourceBlockIds: [t.id],
+                primaryOrderIndexes: [t.orderIndex],
+                sourceSpans,
+                hasOverlap: seg.hasOverlap || undefined,
+                overlapTokens: seg.overlapTokens,
+                contentRole: 'table',
+                hasTable: true,
+                sheetName,
+                sheetIndex,
+                startRow: seg.startRow,
+                endRow: seg.endRow,
+                ...(seg.isWideRowPart ? { isWideRowPart: true } : {}),
+                ...(seg.isOversized ? { isOversized: true } : {}),
+                ...(seg.repeatedHeader ? { repeatedHeader: true, isContextual: true } : {}),
+                chunkingStrategy: 'format-aware-universal-v1',
+                sourceLocation: t.location
+              },
+              chunkerVersion
+            })
           }
         },
         paragraph: (p) => {
           if (p.text.trim().length > 0) {
-            chunks.push({
-              chunkIndex: currentIndex++,
-              content: p.text,
-              tokenCount: estimateTokenCount(p.text),
-              pageNumber: null,
-              metadata: {
-                format: 'xlsx',
-                sourceBlockIds: [p.id],
-                primaryOrderIndexes: [p.orderIndex],
-                contentRole: 'body',
-                sheetName: currentSheetName,
-                chunkingStrategy: 'format-aware-universal-v1',
-                sourceLocation: p.location
-              },
-              chunkerVersion
-            })
+            const slices =
+              estimateTokenCount(p.text) <= chunkTargetTokens
+                ? [{ content: p.text, startIndex: 0, endIndex: p.text.length }]
+                : chunkTextSlice(p.text, chunkTargetTokens, chunkOverlapTokens)
+            for (const slice of slices) {
+              chunks.push({
+                chunkIndex: currentIndex++,
+                content: slice.content,
+                tokenCount: estimateTokenCount(slice.content),
+                pageNumber: null,
+                metadata: {
+                  format: 'xlsx',
+                  sourceBlockIds: [p.id],
+                  primaryOrderIndexes: [p.orderIndex],
+                  sourceSpans: [
+                    buildPrimarySourceSpan(p.id, p.text.length, slice.startIndex, slice.endIndex, {
+                      sheetName: currentSheetName
+                    })
+                  ],
+                  contentRole: 'body',
+                  sheetName: currentSheetName,
+                  chunkingStrategy: 'format-aware-universal-v1',
+                  sourceLocation: p.location,
+                  isOversized: slices.length > 1 || undefined
+                },
+                chunkerVersion
+              })
+            }
           } else {
             nonSearchableBlocks.push({
               blockId: p.id,

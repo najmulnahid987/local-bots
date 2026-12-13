@@ -71,6 +71,39 @@ export class HeadingContextTracker {
   }
 
   /**
+   * Returns a context prefix bounded to `maxContextTokens` by preserving the deepest
+   * (most specific) headings when an ultra-deep breadcrumb path would crowd out chunk body.
+   */
+  public getBoundedContextPrefix(maxContextTokens: number): string {
+    const full = this.getContextPrefix()
+    if (!full || maxContextTokens <= 0) {
+      return full
+    }
+    const fullEstimate = Math.ceil(full.length / 4)
+    if (fullEstimate <= maxContextTokens) {
+      return full
+    }
+    const path = this.getHeadingPath()
+    if (path.length <= 1) {
+      const maxTitleChars = Math.max(8, maxContextTokens * 3 - 14)
+      const leaf = path[0] ?? ''
+      const truncated = leaf.length > maxTitleChars ? `${leaf.slice(0, maxTitleChars)}...` : leaf
+      return `[Context: ${truncated}]\n\n`
+    }
+    // Trim oldest ancestors while keeping the root or leaf breadcrumb readable
+    for (let start = 1; start < path.length; start++) {
+      const candidate = `[Context: ... > ${path.slice(start).join(' > ')}]\n\n`
+      if (Math.ceil(candidate.length / 4) <= maxContextTokens) {
+        return candidate
+      }
+    }
+    const leaf = path[path.length - 1]
+    const maxTitleChars = Math.max(8, maxContextTokens * 3 - 18)
+    const truncatedLeaf = leaf.length > maxTitleChars ? `${leaf.slice(0, maxTitleChars)}...` : leaf
+    return `[Context: ... > ${truncatedLeaf}]\n\n`
+  }
+
+  /**
    * Resets the entire heading stack upon encountering structural context boundaries
    * (e.g. sheet boundary or slide boundary).
    */

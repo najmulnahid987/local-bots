@@ -13,6 +13,7 @@ export const MAX_CONCURRENT_AGENT_STREAMS_PER_WINDOW = 5
 export interface AgentStreamSession {
   readonly agentRunId: string
   readonly conversationId: string
+  readonly branchId: string | null
   readonly botId: string
   readonly window: BrowserWindowLike
   readonly senderFrame: WebFrameWithPostMessage
@@ -165,7 +166,8 @@ export class AgentStreamManager {
     agentRunId: string,
     conversationId: string,
     onCancelRequested: ((agentRunId: string) => void) | undefined,
-    botId: string
+    botId: string,
+    branchId: string | null = null
   ): {
     abortSignal: AbortSignal
     emitEvent: (input: AgentStreamEventInput) => void
@@ -182,6 +184,7 @@ export class AgentStreamManager {
     const session: AgentStreamSession = {
       agentRunId,
       conversationId,
+      branchId: branchId ?? null,
       botId,
       window,
       senderFrame,
@@ -263,6 +266,7 @@ export class AgentStreamManager {
       ...input,
       agentRunId: session.agentRunId,
       conversationId: session.conversationId,
+      branchId: session.branchId,
       botId: session.botId,
       executionMode: 'agent',
       stage: nextStage,

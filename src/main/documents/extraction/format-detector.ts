@@ -1,5 +1,6 @@
 import { isDisallowedControlCharacter } from '../document-file-validator'
 import { DocumentErrors } from '../document-errors'
+import { normalizeDocumentFormat } from '../../../shared/knowledge-documents'
 
 /**
  * Result emitted by format detection inspection.
@@ -33,11 +34,11 @@ export function normalizeFormatExtension(formatOrExt: string): string {
   if (!formatOrExt || typeof formatOrExt !== 'string') {
     return ''
   }
-  const cleaned = formatOrExt.trim().toLowerCase().replace(/^\.+/, '')
-  // Normalize common aliases
-  if (cleaned === 'markdown') return 'md'
-  if (cleaned === 'text') return 'txt'
-  return cleaned
+  const canonical = normalizeDocumentFormat(formatOrExt)
+  if (canonical) {
+    return canonical
+  }
+  return formatOrExt.trim().toLowerCase().replace(/^\.+/, '')
 }
 
 /**
@@ -83,7 +84,7 @@ export class FormatDetector {
     if (!hintExt && mimeHint) {
       const lowerMime = mimeHint.toLowerCase().trim()
       if (lowerMime === 'application/pdf') hintExt = 'pdf'
-      else if (lowerMime === 'text/markdown') hintExt = 'md'
+      else if (lowerMime === 'text/markdown' || lowerMime === 'text/x-markdown') hintExt = 'md'
       else if (lowerMime === 'text/plain') hintExt = 'txt'
       else if (
         lowerMime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
@@ -97,6 +98,40 @@ export class FormatDetector {
       )
         hintExt = 'pptx'
       else if (lowerMime === 'text/csv' || lowerMime === 'application/csv') hintExt = 'csv'
+      else if (lowerMime === 'text/tab-separated-values' || lowerMime === 'text/tsv')
+        hintExt = 'tsv'
+      else if (lowerMime === 'text/html' || lowerMime === 'application/xhtml+xml') hintExt = 'html'
+      else if (lowerMime === 'application/json' || lowerMime === 'text/json') hintExt = 'json'
+      else if (
+        lowerMime === 'application/x-ndjson' ||
+        lowerMime === 'application/jsonl' ||
+        lowerMime === 'application/jsonlines'
+      )
+        hintExt = 'jsonl'
+      else if (lowerMime === 'application/xml' || lowerMime === 'text/xml') hintExt = 'xml'
+      else if (
+        lowerMime === 'text/yaml' ||
+        lowerMime === 'application/yaml' ||
+        lowerMime === 'application/x-yaml'
+      )
+        hintExt = 'yaml'
+      else if (lowerMime === 'application/toml' || lowerMime === 'text/toml') hintExt = 'toml'
+      else if (lowerMime === 'text/x-ini' || lowerMime === 'application/x-ini') hintExt = 'ini'
+      else if (
+        lowerMime === 'text/javascript' ||
+        lowerMime === 'application/javascript' ||
+        lowerMime === 'application/x-javascript'
+      )
+        hintExt = 'js'
+      else if (lowerMime === 'text/jsx') hintExt = 'jsx'
+      else if (lowerMime === 'application/typescript' || lowerMime === 'text/typescript')
+        hintExt = 'ts'
+      else if (lowerMime === 'text/tsx') hintExt = 'tsx'
+      else if (lowerMime === 'text/x-python' || lowerMime === 'application/x-python-code')
+        hintExt = 'py'
+      else if (lowerMime === 'application/sql' || lowerMime === 'text/x-sql') hintExt = 'sql'
+      else if (lowerMime === 'text/x-log') hintExt = 'log'
+      else if (lowerMime === 'message/rfc822' || lowerMime === 'application/eml') hintExt = 'eml'
     }
 
     // 2. Check Magic Bytes
@@ -158,14 +193,22 @@ export class FormatDetector {
     }
 
     // 3. Inspect binary vs text characteristics
+    // Valid UTF-16 BOM text streams legitimately contain NUL bytes and are decoded safely by extractors.
+    const hasUtf16Bom =
+      bytes.length >= 2 &&
+      ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))
+
     // Inspect first 4096 bytes for disallowed control characters (NUL, etc.)
     const sampleLength = Math.min(bytes.length, 4096)
+    const allowEscByte = hintExt === 'log'
     let hasDisallowedControl = false
 
-    for (let i = 0; i < sampleLength; i++) {
-      if (isDisallowedControlCharacter(bytes[i])) {
-        hasDisallowedControl = true
-        break
+    if (!hasUtf16Bom) {
+      for (let i = 0; i < sampleLength; i++) {
+        if (isDisallowedControlCharacter(bytes[i], { allowEscByte })) {
+          hasDisallowedControl = true
+          break
+        }
       }
     }
 
@@ -189,31 +232,29 @@ export class FormatDetector {
       // Decode error fallback
     }
 
+    // If an explicit known text format hint was provided, honor it ahead of content heuristics
+    // (e.g. preventing '#' comments inside Python, YAML, INI, SQL, or Log files from being misdetected as Markdown).
+    if (
+      hintExt &&
+      hintExt !== 'pdf' &&
+      hintExt !== 'docx' &&
+      hintExt !== 'xlsx' &&
+      hintExt !== 'pptx' &&
+      hintExt !== 'zip'
+    ) {
+      return {
+        canonicalFormat: hintExt,
+        confidence: 'high',
+        magicBytesMatched: false,
+        isBinary: false
+      }
+    }
+
     // Check HTML markers
     const trimmed = textSample.trimStart().toLowerCase()
     if (trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html')) {
       return {
         canonicalFormat: 'html',
-        confidence: 'high',
-        magicBytesMatched: false,
-        isBinary: false
-      }
-    }
-
-    // If hint is explicitly markdown
-    if (hintExt === 'md') {
-      return {
-        canonicalFormat: 'md',
-        confidence: 'high',
-        magicBytesMatched: false,
-        isBinary: false
-      }
-    }
-
-    // If hint is explicitly csv
-    if (hintExt === 'csv') {
-      return {
-        canonicalFormat: 'csv',
         confidence: 'high',
         magicBytesMatched: false,
         isBinary: false

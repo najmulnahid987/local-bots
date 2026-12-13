@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   botIdSchema,
   createBotRequestSchema,
+  branchBotRequestSchema,
   updateBotRequestSchema,
   listBotsRequestSchema,
   type UpdateBotRequest
@@ -38,6 +39,12 @@ export const botByIdIpcSchema = z.union([
  * Reuses the strict createBotRequestSchema (no knowledgeBaseId, no status, trimmed name/model).
  */
 export const botCreateIpcSchema = createBotRequestSchema
+
+/**
+ * Validates Bot branching payloads.
+ * Reuses the strict branchBotRequestSchema (parentBotId + name only; no knowledgeBaseId or extra fields).
+ */
+export const botBranchIpcSchema = branchBotRequestSchema
 
 /**
  * Validates Bot update payloads.

@@ -16,7 +16,11 @@ import {
   CheckCircle2,
   Play,
   ExternalLink,
-  Settings
+  Settings,
+  GitBranch,
+  Pencil,
+  Trash2,
+  AlertTriangle
 } from 'lucide-react'
 import {
   getBotResponsePolicyMeta,
@@ -27,8 +31,12 @@ import type { OllamaRuntimeStatusDto } from '../../../../shared/ollama-runtime'
 import type {
   CitationDto,
   ResolvedCitationTargetDto,
-  ExecutionMode
+  ExecutionMode,
+  MessageDto,
+  ConversationBranchDto,
+  DeleteBranchPreviewDto
 } from '../../../../shared/conversations'
+import { useBotSessionStore } from '../../contexts/BotSessionContext'
 import { useBotConversation } from '../../hooks/useBotConversation'
 import { useConversationTurn } from '../../hooks/useConversationTurn'
 import { useAgentTask } from '../../hooks/useAgentTask'
@@ -134,17 +142,28 @@ export function BotConversationsWorkspacePage(): ReactElement {
     }
   }, [botId, isValidBotId])
 
-  // Single canonical conversation, segments, and messages for this Bot (1:1 invariant)
+  const sessionStore = useBotSessionStore()
+
+  // Single canonical conversation, segments, branches, and messages for this Bot (1:1 invariant)
   const {
     conversation,
     segments,
+    branches,
+    activeBranchId,
+    activeBranch,
     messages,
     isLoading: conversationLoading,
     isRefreshing: conversationRefreshing,
     isClearing: conversationClearing,
+    isBranchMutating,
     error: conversationError,
     refresh: refreshConversation,
     clearConversation,
+    openBranch,
+    createBranch,
+    renameBranch,
+    getBranchDeletionPreview,
+    deleteBranch,
     appendMessage,
     appendMessages
   } = useBotConversation({
@@ -153,15 +172,18 @@ export function BotConversationsWorkspacePage(): ReactElement {
   })
 
   const canonicalConversationId = conversation?.id ?? null
+  const [showAllBranchRuns, setShowAllBranchRuns] = useState<boolean>(false)
 
-  // Historical Agent Runs for the canonical conversation
+  // Historical Agent Runs for the canonical conversation (branch-scoped when branches exist)
   const agentRuns = useAgentRuns({
     conversationId: canonicalConversationId,
+    branchId: !showAllBranchRuns && branches.length > 0 ? activeBranchId : undefined,
+    includeAllBranches: showAllBranchRuns ? true : undefined,
     botId: bot?.id ?? null,
     enabled: Boolean(canonicalConversationId)
   })
 
-  // Generation / Turn state for the canonical conversation (normal chat)
+  // Generation / Turn state for the active branch or main trunk (normal chat)
   const {
     isGenerating,
     isCancelling,
@@ -176,6 +198,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
     resetTurn
   } = useConversationTurn({
     conversationId: canonicalConversationId,
+    branchId: activeBranchId ?? undefined,
     botId: bot?.id ?? null,
     onFinish: (result) => {
       const toAppend = [result.userMessage, result.assistantMessage].filter(
@@ -196,9 +219,10 @@ export function BotConversationsWorkspacePage(): ReactElement {
     }
   })
 
-  // Agent Task state for explicit task dispatch into the same canonical conversation
+  // Agent Task state for explicit task dispatch into the active branch or main trunk
   const agentTask = useAgentTask({
     conversationId: canonicalConversationId,
+    branchId: activeBranchId ?? undefined,
     botId: bot?.id,
     onTaskAccepted: () => {
       void refreshConversation()
@@ -250,10 +274,33 @@ export function BotConversationsWorkspacePage(): ReactElement {
   const [citationError, setCitationError] = useState<string | null>(null)
   const [cancellationNotice, setCancellationNotice] = useState<string | null>(null)
 
-  // View mode tab state (Chat vs Memories)
+  // View mode tab state (Chat vs Memories) and optional initial branch navigation (?branchId=...)
   const [searchParams, setSearchParams] = useSearchParams()
   const viewParam = searchParams.get('tab') ?? searchParams.get('view')
   const viewMode = viewParam === 'memories' ? 'memories' : 'chat'
+  const branchQueryId = searchParams.get('branchId')
+
+  const appliedQueryBranchRef = useRef<string | null>(null)
+  useEffect(() => {
+    appliedQueryBranchRef.current = null
+  }, [bot?.id])
+
+  useEffect(() => {
+    if (!branchQueryId || !canonicalConversationId || conversationLoading) return
+    if (appliedQueryBranchRef.current === branchQueryId) return
+    if (!branches.some((b) => b.id === branchQueryId)) return
+    appliedQueryBranchRef.current = branchQueryId
+    if (activeBranchId !== branchQueryId) {
+      void openBranch(branchQueryId)
+    }
+  }, [
+    branchQueryId,
+    canonicalConversationId,
+    conversationLoading,
+    branches,
+    activeBranchId,
+    openBranch
+  ])
 
   const handleSetViewMode = useCallback(
     (mode: 'chat' | 'memories') => {
@@ -345,20 +392,31 @@ export function BotConversationsWorkspacePage(): ReactElement {
     const activeRun = agentRuns.runs.find(
       (r) =>
         r.conversationId === canonicalConversationId &&
+        (r.branchId ?? null) === (activeBranchId ?? null) &&
         (r.status === 'running' || r.status === 'queued' || r.status === 'waiting_approval')
     )
     if (activeRun) {
       attachAgentRun(activeRun)
     }
-  }, [canonicalConversationId, bot?.id, activeAgentRunId, attachAgentRun, agentRuns.runs])
+  }, [
+    canonicalConversationId,
+    activeBranchId,
+    bot?.id,
+    activeAgentRunId,
+    attachAgentRun,
+    agentRuns.runs
+  ])
 
   // Reconcile any background chat completion or partial message that finished while
-  // useBotConversation was still loading the switched-to conversation.
+  // useBotConversation was still loading the switched-to conversation/branch.
   useEffect(() => {
     if (!canonicalConversationId || conversationLoading) {
       return
     }
-    if (finishResult?.assistantMessage?.conversationId === canonicalConversationId) {
+    if (
+      finishResult?.assistantMessage?.conversationId === canonicalConversationId &&
+      (finishResult.assistantMessage.branchId ?? null) === (activeBranchId ?? null)
+    ) {
       const targetId = finishResult.assistantMessage.id
       if (!messages.some((m) => m.id === targetId)) {
         const toAppend = [finishResult.userMessage, finishResult.assistantMessage].filter(
@@ -368,7 +426,8 @@ export function BotConversationsWorkspacePage(): ReactElement {
       }
     } else if (
       lastPartialMessage &&
-      lastPartialMessage.conversationId === canonicalConversationId
+      lastPartialMessage.conversationId === canonicalConversationId &&
+      (lastPartialMessage.branchId ?? null) === (activeBranchId ?? null)
     ) {
       if (!messages.some((m) => m.id === lastPartialMessage.id)) {
         appendMessage(lastPartialMessage)
@@ -376,6 +435,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
     }
   }, [
     canonicalConversationId,
+    activeBranchId,
     conversationLoading,
     finishResult,
     lastPartialMessage,
@@ -414,6 +474,142 @@ export function BotConversationsWorkspacePage(): ReactElement {
       (Boolean(agentTaskEvents.pendingApproval) &&
         dismissedApprovalId !== agentTaskEvents.pendingApproval?.requestId))
 
+  // Conversation branch modal states
+  const [forkTargetMessage, setForkTargetMessage] = useState<MessageDto | null>(null)
+  const [branchTitleInput, setBranchTitleInput] = useState<string>('')
+  const [branchActionError, setBranchActionError] = useState<string | null>(null)
+  const [renameTargetBranch, setRenameTargetBranch] = useState<ConversationBranchDto | null>(null)
+  const [renameTitleInput, setRenameTitleInput] = useState<string>('')
+  const [deleteTargetBranch, setDeleteTargetBranch] = useState<ConversationBranchDto | null>(null)
+  const [deleteBranchPreview, setDeleteBranchPreview] = useState<DeleteBranchPreviewDto | null>(
+    null
+  )
+  const [isLoadingDeletePreview, setIsLoadingDeletePreview] = useState<boolean>(false)
+
+  // Order branches as a deterministic depth-indented tree under Main Trunk
+  const orderedBranchItems = useMemo(() => {
+    const byParent = new Map<string | null, ConversationBranchDto[]>()
+    for (const b of branches) {
+      const key = b.parentBranchId ?? null
+      const list = byParent.get(key) ?? []
+      list.push(b)
+      byParent.set(key, list)
+    }
+    for (const list of byParent.values()) {
+      list.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+    }
+
+    const result: Array<{ branch: ConversationBranchDto; depth: number }> = []
+    const visited = new Set<string>()
+    const walk = (parentId: string | null, depth: number): void => {
+      const children = byParent.get(parentId) ?? []
+      for (const child of children) {
+        if (visited.has(child.id)) continue
+        visited.add(child.id)
+        result.push({ branch: child, depth })
+        walk(child.id, depth + 1)
+      }
+    }
+    walk(null, 0)
+    // Include any orphaned entries gracefully
+    for (const b of branches) {
+      if (!visited.has(b.id)) {
+        result.push({ branch: b, depth: 0 })
+      }
+    }
+    return result
+  }, [branches])
+
+  const branchNameById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const b of branches) {
+      map.set(b.id, b.title)
+    }
+    return map
+  }, [branches])
+
+  const handleOpenCreateBranchModal = (message: MessageDto): void => {
+    setForkTargetMessage(message)
+    setBranchTitleInput('')
+    setBranchActionError(null)
+  }
+
+  const handleSubmitCreateBranch = async (): Promise<void> => {
+    if (!forkTargetMessage) return
+    const trimmed = branchTitleInput.trim()
+    if (!trimmed) {
+      setBranchActionError('Branch title cannot be empty.')
+      return
+    }
+    setBranchActionError(null)
+    try {
+      await createBranch({
+        forkMessageId: forkTargetMessage.id,
+        title: trimmed,
+        parentBranchId: activeBranchId
+      })
+      setForkTargetMessage(null)
+      setBranchTitleInput('')
+    } catch (err: unknown) {
+      setBranchActionError(err instanceof Error ? err.message : 'Failed to create branch.')
+    }
+  }
+
+  const handleOpenRenameBranchModal = (branch: ConversationBranchDto): void => {
+    setRenameTargetBranch(branch)
+    setRenameTitleInput(branch.title)
+    setBranchActionError(null)
+  }
+
+  const handleSubmitRenameBranch = async (): Promise<void> => {
+    if (!renameTargetBranch) return
+    const trimmed = renameTitleInput.trim()
+    if (!trimmed) {
+      setBranchActionError('Branch title cannot be empty.')
+      return
+    }
+    setBranchActionError(null)
+    try {
+      await renameBranch({
+        branchId: renameTargetBranch.id,
+        title: trimmed
+      })
+      setRenameTargetBranch(null)
+      setRenameTitleInput('')
+    } catch (err: unknown) {
+      setBranchActionError(err instanceof Error ? err.message : 'Failed to rename branch.')
+    }
+  }
+
+  const handleOpenDeleteBranchModal = async (branch: ConversationBranchDto): Promise<void> => {
+    setDeleteTargetBranch(branch)
+    setDeleteBranchPreview(null)
+    setBranchActionError(null)
+    setIsLoadingDeletePreview(true)
+    try {
+      const preview = await getBranchDeletionPreview(branch.id)
+      setDeleteBranchPreview(preview)
+    } catch (err: unknown) {
+      setBranchActionError(
+        err instanceof Error ? err.message : 'Failed to load branch deletion preview.'
+      )
+    } finally {
+      setIsLoadingDeletePreview(false)
+    }
+  }
+
+  const handleConfirmDeleteBranch = async (): Promise<void> => {
+    if (!deleteTargetBranch) return
+    setBranchActionError(null)
+    try {
+      await deleteBranch(deleteTargetBranch.id)
+      setDeleteTargetBranch(null)
+      setDeleteBranchPreview(null)
+    } catch (err: unknown) {
+      setBranchActionError(err instanceof Error ? err.message : 'Failed to delete branch.')
+    }
+  }
+
   // Clear local modal/notice state when canonical conversation changes (Bot switch)
   // Do NOT reset agentTask or turn state here — background Bots keep running!
   const [prevConvId, setPrevConvId] = useState<string | null>(canonicalConversationId)
@@ -426,6 +622,12 @@ export function BotConversationsWorkspacePage(): ReactElement {
     setIsApprovalModalOpen(false)
     setDismissedApprovalId(null)
     setIsClearDialogOpen(false)
+    setForkTargetMessage(null)
+    setRenameTargetBranch(null)
+    setDeleteTargetBranch(null)
+    setDeleteBranchPreview(null)
+    setBranchActionError(null)
+    setShowAllBranchRuns(false)
   }
 
   const handleSaveResponseAsMemory = useCallback(
@@ -449,10 +651,23 @@ export function BotConversationsWorkspacePage(): ReactElement {
     setCitationTarget(null)
     setCitationError(null)
     setCancellationNotice(null)
-    resetTurn()
-    agentTask.reset()
+    if (canonicalConversationId && sessionStore) {
+      sessionStore.resetConversationTree(canonicalConversationId)
+    } else {
+      resetTurn()
+      agentTask.reset()
+    }
     await agentRuns.refresh()
-  }, [isGenerating, isTaskActive, clearConversation, resetTurn, agentTask, agentRuns])
+  }, [
+    isGenerating,
+    isTaskActive,
+    clearConversation,
+    canonicalConversationId,
+    sessionStore,
+    resetTurn,
+    agentTask,
+    agentRuns
+  ])
 
   const handleStopGeneration = useCallback(async (): Promise<void> => {
     try {
@@ -1029,7 +1244,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
                       isGenerating ||
                       isTaskActive ||
                       conversationClearing ||
-                      (messages.length === 0 && segments.length <= 1)
+                      (messages.length === 0 && segments.length <= 1 && branches.length === 0)
                     }
                     data-testid="clear-conversation-btn"
                     title={
@@ -1047,6 +1262,180 @@ export function BotConversationsWorkspacePage(): ReactElement {
                   </button>
                 </div>
               </div>
+
+              {/* Minimal Conversation Branch Switcher (only prominent once branches exist) */}
+              {branches.length > 0 && (
+                <div
+                  className="conversation-branch-bar"
+                  data-testid="conversation-branch-bar"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '8px',
+                    padding: '7px 20px',
+                    borderBottom: '1px solid var(--color-border, #e2e8f0)',
+                    backgroundColor: '#f8fafc',
+                    fontSize: '12px'
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: '6px'
+                    }}
+                  >
+                    <span
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        color: '#64748b',
+                        fontWeight: 500,
+                        marginRight: '2px'
+                      }}
+                    >
+                      <GitBranch size={13} aria-hidden="true" />
+                      <span>Branch:</span>
+                    </span>
+
+                    <button
+                      type="button"
+                      data-testid="branch-tab-main"
+                      onClick={() => void openBranch(null)}
+                      disabled={conversationRefreshing || isBranchMutating}
+                      style={{
+                        padding: '3px 9px',
+                        borderRadius: '999px',
+                        fontSize: '11.5px',
+                        fontWeight: activeBranchId === null ? 600 : 500,
+                        border:
+                          activeBranchId === null
+                            ? '1px solid var(--color-accent, #2563eb)'
+                            : '1px solid #cbd5e1',
+                        backgroundColor: activeBranchId === null ? '#eff6ff' : '#ffffff',
+                        color: activeBranchId === null ? '#1d4ed8' : '#334155',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      Main Trunk
+                    </button>
+
+                    {orderedBranchItems.map(({ branch, depth }) => {
+                      const isActive = branch.id === activeBranchId
+                      return (
+                        <button
+                          key={branch.id}
+                          type="button"
+                          data-testid={`branch-tab-${branch.id}`}
+                          onClick={() => void openBranch(branch.id)}
+                          disabled={conversationRefreshing || isBranchMutating}
+                          title={
+                            branch.parentBranchId
+                              ? `Branched from ${branchNameById.get(branch.parentBranchId) ?? 'parent branch'}`
+                              : 'Branched from Main Trunk'
+                          }
+                          style={{
+                            padding: '3px 9px',
+                            marginLeft: depth > 0 ? `${Math.min(depth, 3) * 8}px` : undefined,
+                            borderRadius: '999px',
+                            fontSize: '11.5px',
+                            fontWeight: isActive ? 600 : 500,
+                            border: isActive
+                              ? '1px solid var(--color-accent, #2563eb)'
+                              : '1px solid #cbd5e1',
+                            backgroundColor: isActive ? '#eff6ff' : '#ffffff',
+                            color: isActive ? '#1d4ed8' : '#334155',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px'
+                          }}
+                        >
+                          {depth > 0 && (
+                            <span aria-hidden="true" style={{ color: '#94a3b8' }}>
+                              ↳
+                            </span>
+                          )}
+                          <span>{branch.title}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    {activeBranch && (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          data-testid="rename-branch-btn"
+                          onClick={() => handleOpenRenameBranchModal(activeBranch)}
+                          disabled={isBranchMutating}
+                          title={`Rename branch "${activeBranch.title}"`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            fontSize: '11px',
+                            padding: '2px 7px'
+                          }}
+                        >
+                          <Pencil size={11} aria-hidden="true" />
+                          <span>Rename</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs text-danger"
+                          data-testid="delete-branch-btn"
+                          onClick={() => void handleOpenDeleteBranchModal(activeBranch)}
+                          disabled={isBranchMutating}
+                          title={`Delete branch "${activeBranch.title}"`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            fontSize: '11px',
+                            padding: '2px 7px'
+                          }}
+                        >
+                          <Trash2 size={11} aria-hidden="true" />
+                          <span>Delete</span>
+                        </button>
+                      </>
+                    )}
+
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      data-testid="toggle-all-branch-runs-btn"
+                      onClick={() => setShowAllBranchRuns((prev) => !prev)}
+                      title={
+                        showAllBranchRuns
+                          ? 'Showing Agent Runs across all branches'
+                          : 'Showing Agent Runs for the current branch only'
+                      }
+                      style={{
+                        fontSize: '11px',
+                        padding: '2px 7px',
+                        borderRadius: '4px',
+                        border: '1px solid #cbd5e1',
+                        backgroundColor: showAllBranchRuns ? '#eff6ff' : '#ffffff',
+                        color: showAllBranchRuns ? '#1d4ed8' : '#475569',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {showAllBranchRuns
+                        ? `All branch runs (${agentRuns.runs.length})`
+                        : `Branch runs (${agentRuns.runs.length})`}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Cancellation Notice Banner */}
               {cancellationNotice && (
@@ -1273,6 +1662,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
                 onCitationClick={handleCitationClick}
                 activeTaskElement={activeTaskElement}
                 onSaveAsMemory={handleSaveResponseAsMemory}
+                onBranchFromMessage={isArchived ? undefined : handleOpenCreateBranchModal}
               />
 
               {/* Fixed Bottom Message Composer */}
@@ -1320,6 +1710,8 @@ export function BotConversationsWorkspacePage(): ReactElement {
           targetChunkId={citationTarget.chunkId}
           targetPageNumber={citationTarget.pageNumber}
           targetHeadingPath={citationTarget.headingPath}
+          targetLineRange={citationTarget.lineRange}
+          targetLocationLabel={citationTarget.locationLabel}
           citationNumber={citationTarget.citationNumber}
           onClose={() => setCitationTarget(null)}
         />
@@ -1359,6 +1751,327 @@ export function BotConversationsWorkspacePage(): ReactElement {
           setTimeout(() => setMemoryNotification(null), 4000)
         }}
       />
+
+      {/* Create Conversation Branch Modal */}
+      {forkTargetMessage && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          data-testid="create-branch-dialog-backdrop"
+        >
+          <div
+            className="modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-branch-dialog-title"
+            data-testid="create-branch-dialog"
+          >
+            <div className="modal-header">
+              <div className="modal-title-group">
+                <GitBranch size={18} className="modal-title-icon text-accent" aria-hidden="true" />
+                <h2 id="create-branch-dialog-title" className="modal-title">
+                  Branch Conversation
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setForkTargetMessage(null)}
+                disabled={isBranchMutating}
+                aria-label="Close dialog"
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="modal-body">
+              <p style={{ marginBottom: '12px', fontSize: '12.5px', color: '#475569' }}>
+                Forking from {activeBranch ? `branch "${activeBranch.title}"` : 'Main Trunk'} at{' '}
+                <strong>{forkTargetMessage.role === 'user' ? 'User message' : bot.name}</strong>:
+              </p>
+              <div
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: '6px',
+                  backgroundColor: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  fontSize: '12px',
+                  color: '#334155',
+                  marginBottom: '14px',
+                  maxHeight: '84px',
+                  overflow: 'hidden'
+                }}
+              >
+                {forkTargetMessage.content.slice(0, 180)}
+                {forkTargetMessage.content.length > 180 ? '...' : ''}
+              </div>
+              <label
+                htmlFor="branch-title-input"
+                style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}
+              >
+                Branch Title
+              </label>
+              <input
+                id="branch-title-input"
+                type="text"
+                data-testid="create-branch-title-input"
+                className="form-input"
+                value={branchTitleInput}
+                onChange={(e) => setBranchTitleInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void handleSubmitCreateBranch()
+                  }
+                }}
+                placeholder="e.g., Local SQLite Exploration"
+                disabled={isBranchMutating}
+                autoFocus
+                style={{ width: '100%' }}
+              />
+              {branchActionError && (
+                <div
+                  className="section-alert section-alert-error"
+                  role="alert"
+                  style={{ marginTop: '10px', fontSize: '12px' }}
+                >
+                  <span>{branchActionError}</span>
+                </div>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setForkTargetMessage(null)}
+                disabled={isBranchMutating}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                data-testid="confirm-create-branch-btn"
+                onClick={() => void handleSubmitCreateBranch()}
+                disabled={isBranchMutating || branchTitleInput.trim().length === 0}
+              >
+                {isBranchMutating ? 'Creating...' : 'Create Branch'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Rename Conversation Branch Modal */}
+      {renameTargetBranch && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          data-testid="rename-branch-dialog-backdrop"
+        >
+          <div
+            className="modal-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rename-branch-dialog-title"
+            data-testid="rename-branch-dialog"
+          >
+            <div className="modal-header">
+              <div className="modal-title-group">
+                <Pencil size={18} className="modal-title-icon text-accent" aria-hidden="true" />
+                <h2 id="rename-branch-dialog-title" className="modal-title">
+                  Rename Branch
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setRenameTargetBranch(null)}
+                disabled={isBranchMutating}
+                aria-label="Close dialog"
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="modal-body">
+              <label
+                htmlFor="rename-branch-title-input"
+                style={{ display: 'block', fontSize: '12px', fontWeight: 600, marginBottom: '6px' }}
+              >
+                New Branch Title
+              </label>
+              <input
+                id="rename-branch-title-input"
+                type="text"
+                data-testid="rename-branch-title-input"
+                className="form-input"
+                value={renameTitleInput}
+                onChange={(e) => setRenameTitleInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void handleSubmitRenameBranch()
+                  }
+                }}
+                disabled={isBranchMutating}
+                autoFocus
+                style={{ width: '100%' }}
+              />
+              {branchActionError && (
+                <div
+                  className="section-alert section-alert-error"
+                  role="alert"
+                  style={{ marginTop: '10px', fontSize: '12px' }}
+                >
+                  <span>{branchActionError}</span>
+                </div>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setRenameTargetBranch(null)}
+                disabled={isBranchMutating}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                data-testid="confirm-rename-branch-btn"
+                onClick={() => void handleSubmitRenameBranch()}
+                disabled={isBranchMutating || renameTitleInput.trim().length === 0}
+              >
+                {isBranchMutating ? 'Saving...' : 'Save Title'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Conversation Branch Modal (with Cascade Preview) */}
+      {deleteTargetBranch && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          data-testid="delete-branch-dialog-backdrop"
+        >
+          <div
+            className="modal-dialog modal-dialog-danger"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-branch-dialog-title"
+            data-testid="delete-branch-dialog"
+          >
+            <div className="modal-header">
+              <div className="modal-title-group">
+                <Trash2 size={18} className="modal-title-icon text-danger" aria-hidden="true" />
+                <h2 id="delete-branch-dialog-title" className="modal-title">
+                  Delete Branch
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setDeleteTargetBranch(null)}
+                disabled={isBranchMutating}
+                aria-label="Close dialog"
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="modal-body">
+              <p style={{ marginBottom: '12px' }}>
+                Are you sure you want to delete branch{' '}
+                <strong data-testid="delete-branch-target-title">{deleteTargetBranch.title}</strong>
+                ? Main Trunk and ancestor fork messages will remain preserved.
+              </p>
+
+              {isLoadingDeletePreview && (
+                <div style={{ fontSize: '12px', color: '#64748b', marginBottom: '10px' }}>
+                  Checking branch descendants and messages...
+                </div>
+              )}
+
+              {deleteBranchPreview && (
+                <div
+                  className="deletion-preview-card"
+                  data-testid="delete-branch-preview-summary"
+                  style={{
+                    padding: '10px 12px',
+                    backgroundColor: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '6px',
+                    fontSize: '12px',
+                    marginBottom: '10px'
+                  }}
+                >
+                  <ul style={{ margin: 0, paddingLeft: '18px', color: '#475569' }}>
+                    <li>
+                      Branches removed: <strong>{deleteBranchPreview.totalBranchCount}</strong>
+                    </li>
+                    {deleteBranchPreview.descendantBranchCount > 0 && (
+                      <li>
+                        Nested descendant branches removed:{' '}
+                        <strong>{deleteBranchPreview.descendantBranchCount}</strong>
+                      </li>
+                    )}
+                    <li>
+                      Branch-owned messages removed:{' '}
+                      <strong>{deleteBranchPreview.branchMessageCount}</strong>
+                    </li>
+                  </ul>
+                </div>
+              )}
+
+              {deleteBranchPreview?.isBlocked && deleteBranchPreview.blockReason && (
+                <div
+                  className="section-alert section-alert-error"
+                  role="alert"
+                  data-testid="delete-branch-blocked-warning"
+                  style={{ marginBottom: '10px', fontSize: '12px' }}
+                >
+                  <AlertTriangle size={16} className="inline-icon" aria-hidden="true" />
+                  <span>{deleteBranchPreview.blockReason}</span>
+                </div>
+              )}
+
+              {branchActionError && (
+                <div
+                  className="section-alert section-alert-error"
+                  role="alert"
+                  style={{ fontSize: '12px' }}
+                >
+                  <span>{branchActionError}</span>
+                </div>
+              )}
+            </div>
+            <div className="modal-footer">
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setDeleteTargetBranch(null)}
+                disabled={isBranchMutating}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-danger"
+                data-testid="confirm-delete-branch-btn"
+                onClick={() => void handleConfirmDeleteBranch()}
+                disabled={
+                  isBranchMutating ||
+                  isLoadingDeletePreview ||
+                  Boolean(deleteBranchPreview?.isBlocked)
+                }
+              >
+                {isBranchMutating ? 'Deleting...' : 'Delete Branch'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

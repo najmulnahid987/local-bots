@@ -4,10 +4,16 @@ import {
   type CitationFileType,
   citationDtoSchema
 } from '../../shared/conversations'
+import { extractChunkLocationMetadata } from '../../shared/citation-location'
 import { botIdSchema } from '../../shared/bots'
 import { BotRepository } from '../database/repositories/bot-repository'
 import { KnowledgeBaseRepository } from '../database/repositories/knowledge-base-repository'
 import { KnowledgeSourceRepository } from '../database/repositories/knowledge-source-repository'
+import {
+  BotFileAccessService,
+  type BotFileAccessResolution,
+  createBotFileAccessServiceFromSourceRepo
+} from './bot-file-access-service'
 import type { Bot, KnowledgeBase, SearchChunkMatchRow } from '../database/repositories/types'
 import { sanitizeFts5SearchQuery } from '../documents/search/query-sanitizer'
 import { estimateTokenCount } from '../documents/chunking/semantic-chunker'
@@ -79,6 +85,11 @@ export interface BotRagRetrievalOptions {
    * natural-language and partially covered queries). Defaults to false.
    */
   readonly enablePartialFallback?: boolean
+  /**
+   * Optional Main-process pre-resolved Bot-File access scope from BotExecutionContextResolver.
+   * Revalidated against authoritative Bot and Knowledge Base IDs before use.
+   */
+  readonly preResolvedFileAccess?: BotFileAccessResolution
 }
 
 export type BotRagEvidenceOutcome =
@@ -123,6 +134,9 @@ export interface RetrievedChunk {
   readonly pageNumber: number | null
   readonly headingPath: readonly string[] | null
   readonly chunkIndex: number
+  readonly lineRange?: { readonly start: number; readonly end: number } | null
+  readonly locationLabel?: string | null
+  readonly provenance?: Readonly<Record<string, unknown>> | null
   readonly score: number
   readonly content: string
   readonly tokenCount: number
@@ -303,6 +317,7 @@ function countMatchedTermsInTexts(
 
   const chunkWords = new Set<string>()
   const chunkStems = new Set<string>()
+  const joinedLower = texts.join('\n').toLowerCase()
   for (const text of texts) {
     const words = text.toLowerCase().match(/[\p{L}\p{N}_]+/gu)
     if (!words) continue
@@ -317,6 +332,25 @@ function countMatchedTermsInTexts(
     const stem = approximateStem(term)
     if (chunkWords.has(term) || (stem.length >= 3 && chunkStems.has(stem))) {
       matched++
+      continue
+    }
+    // Compound identifiers with punctuation (e.g. foo_bar.baz, telemetry-ingest, 10.240.10.1, $.a.b)
+    if (/[^a-z0-9_]/i.test(term)) {
+      if (joinedLower.includes(term)) {
+        matched++
+        continue
+      }
+      const subTokens = term.match(/[\p{L}\p{N}_]+/gu)
+      if (
+        subTokens &&
+        subTokens.length > 0 &&
+        subTokens.every((sub) => {
+          const subStem = approximateStem(sub)
+          return chunkWords.has(sub) || (subStem.length >= 3 && chunkStems.has(subStem))
+        })
+      ) {
+        matched++
+      }
     }
   }
   return matched
@@ -385,11 +419,70 @@ function sourceMatchesQueryTokens(
   return contentTerms.some((term) => haystackWords.has(term.toLowerCase()))
 }
 
+function deduplicateMatchRows(rows: readonly SearchChunkMatchRow[]): SearchChunkMatchRow[] {
+  const seen = new Set<string>()
+  const unique: SearchChunkMatchRow[] = []
+  for (const row of rows) {
+    if (seen.has(row.chunk_id)) continue
+    seen.add(row.chunk_id)
+    unique.push(row)
+  }
+  return unique
+}
+
+/**
+ * Computes a bounded prioritization ranking score so prioritized connections rank ahead
+ * of comparably relevant documents without allowing weak matches to overwhelm clearly stronger relevance.
+ * Note: FTS5 bm25() returns negative scores (more negative = higher relevance), seed chunks use 0.
+ */
+function computeEffectivePriorityScore(
+  row: SearchChunkMatchRow,
+  prioritizedSourceIds: ReadonlySet<string>
+): number {
+  if (!prioritizedSourceIds.has(row.source_id)) {
+    return row.rank_score
+  }
+  if (row.rank_score === 0) {
+    return -0.25
+  }
+  const relevanceMagnitude = Math.abs(Math.min(0, row.rank_score))
+  const boundedBoost = Math.min(2.5, Math.max(0.5, relevanceMagnitude * 0.35))
+  return -(relevanceMagnitude + boundedBoost)
+}
+
+function applyPrioritizedOrdering(
+  rows: readonly SearchChunkMatchRow[],
+  prioritizedSourceIds: ReadonlySet<string>
+): SearchChunkMatchRow[] {
+  if (prioritizedSourceIds.size === 0 || rows.length <= 1) {
+    return [...rows]
+  }
+  return [...rows].sort((a, b) => {
+    const scoreDiff =
+      computeEffectivePriorityScore(a, prioritizedSourceIds) -
+      computeEffectivePriorityScore(b, prioritizedSourceIds)
+    if (Math.abs(scoreDiff) > 1e-9) {
+      return scoreDiff
+    }
+    const prioDiff =
+      (prioritizedSourceIds.has(a.source_id) ? 0 : 1) -
+      (prioritizedSourceIds.has(b.source_id) ? 0 : 1)
+    if (prioDiff !== 0) {
+      return prioDiff
+    }
+    if (a.chunk_index !== b.chunk_index) {
+      return a.chunk_index - b.chunk_index
+    }
+    return a.chunk_id.localeCompare(b.chunk_id)
+  })
+}
+
 export interface BotRagServiceDependencies {
   readonly db?: Database.Database
   readonly botRepository?: BotRepository
   readonly knowledgeBaseRepository?: KnowledgeBaseRepository
   readonly knowledgeSourceRepository?: KnowledgeSourceRepository
+  readonly fileAccessService?: BotFileAccessService
 }
 
 // ============================================================================
@@ -398,13 +491,14 @@ export interface BotRagServiceDependencies {
 
 /**
  * Secure Main-process service orchestrating Bot-scoped RAG document chunk retrieval.
- * Enforces the Knowledge Base isolation invariant by deriving the authoritative
- * parent Knowledge Base ID directly from the Bot's database record.
+ * Enforces the Knowledge Base isolation invariant and Bot-File authorization policy
+ * by deriving authoritative scope directly from the Bot's database record.
  */
 export class BotRagService {
   private readonly botRepo: BotRepository
   private readonly kbRepo: KnowledgeBaseRepository
   private readonly sourceRepo: KnowledgeSourceRepository
+  private readonly fileAccessService: BotFileAccessService | null
 
   constructor(deps: BotRagServiceDependencies) {
     if (deps.botRepository && deps.knowledgeBaseRepository && deps.knowledgeSourceRepository) {
@@ -420,6 +514,31 @@ export class BotRagService {
         'Database connection or repository dependencies are required for BotRagService.',
         'INVALID_INPUT'
       )
+    }
+
+    if (deps.fileAccessService) {
+      this.fileAccessService = deps.fileAccessService
+    } else if (deps.db) {
+      this.fileAccessService = new BotFileAccessService({
+        db: deps.db,
+        botRepo: this.botRepo,
+        kbRepo: this.kbRepo,
+        sourceRepo: this.sourceRepo
+      })
+    } else {
+      const inferredDb =
+        typeof (this.sourceRepo as { getDatabase?: () => Database.Database }).getDatabase ===
+        'function'
+          ? this.sourceRepo.getDatabase()
+          : undefined
+      this.fileAccessService = inferredDb
+        ? new BotFileAccessService({
+            db: inferredDb,
+            botRepo: this.botRepo,
+            kbRepo: this.kbRepo,
+            sourceRepo: this.sourceRepo
+          })
+        : createBotFileAccessServiceFromSourceRepo(this.sourceRepo)
     }
   }
 
@@ -552,7 +671,26 @@ export class BotRagService {
       }
     }
 
-    // 7.5. Inspect searchable Knowledge Base readiness & full document manifest strictly for authoritative KB
+    // 7.5. Resolve authoritative Bot-File access policy and inspect searchable readiness
+    const preResolved = options.preResolvedFileAccess
+    const validPreResolved =
+      preResolved &&
+      preResolved.bot.id === bot.id &&
+      preResolved.knowledgeBaseId === authoritativeKbId
+        ? preResolved
+        : undefined
+    const fileAccess =
+      validPreResolved ?? this.fileAccessService?.resolveBotFileAccess(bot.id) ?? null
+    const allowedSourceIds = fileAccess ? fileAccess.allowedSourceIds : null
+    const prioritizedSourceIds: ReadonlySet<string> =
+      fileAccess?.prioritizedSourceIds ?? new Set<string>()
+    const prioritizedAllowedIds =
+      prioritizedSourceIds.size > 0
+        ? allowedSourceIds === null
+          ? Array.from(prioritizedSourceIds)
+          : allowedSourceIds.filter((id) => prioritizedSourceIds.has(id))
+        : []
+
     let kbReadySourceCount: number
     let kbChunkCount: number
     let availableDocuments: BotRagDocumentManifestItem[] = []
@@ -562,32 +700,45 @@ export class BotRagService {
       readonly fileType: string
     }> = []
     try {
-      if (typeof this.sourceRepo.getSearchableStats === 'function') {
-        const stats = this.sourceRepo.getSearchableStats(authoritativeKbId)
-        kbReadySourceCount = stats.readySourceCount
-        kbChunkCount = stats.chunkCount
+      if (allowedSourceIds !== null && allowedSourceIds.length === 0) {
+        kbReadySourceCount = 0
+        kbChunkCount = 0
       } else {
-        kbChunkCount = this.sourceRepo.countChunks(authoritativeKbId)
-        kbReadySourceCount = kbChunkCount > 0 ? 1 : 0
-      }
+        if (typeof this.sourceRepo.getSearchableStats === 'function') {
+          const stats = this.sourceRepo.getSearchableStats(authoritativeKbId, allowedSourceIds)
+          kbReadySourceCount = stats.readySourceCount
+          kbChunkCount = stats.chunkCount
+        } else {
+          kbChunkCount = this.sourceRepo.countChunks(authoritativeKbId)
+          kbReadySourceCount = kbChunkCount > 0 ? 1 : 0
+        }
 
-      if (typeof this.sourceRepo.listWithChunkCounts === 'function') {
-        const listedSources = this.sourceRepo.listWithChunkCounts(authoritativeKbId)
-        availableDocuments = listedSources.map((src) => ({
-          fileName: sanitizeManifestFileName(src.original_file_name),
-          fileType: src.file_type,
-          status: src.indexing_status,
-          chunkCount: Number(src.chunk_count ?? 0)
-        }))
-        readySourceMeta = listedSources
-          .filter(
-            (src) => src.indexing_status === 'completed' || String(src.indexing_status) === 'ready'
+        if (typeof this.sourceRepo.listWithChunkCounts === 'function') {
+          const listedSources = this.sourceRepo.listWithChunkCounts(
+            authoritativeKbId,
+            allowedSourceIds
           )
-          .map((src) => ({
-            id: src.id,
-            originalFileName: src.original_file_name,
-            fileType: src.file_type
+          availableDocuments = listedSources.map((src) => ({
+            fileName: sanitizeManifestFileName(src.original_file_name),
+            fileType: src.file_type,
+            status: src.indexing_status,
+            chunkCount: Number(src.chunk_count ?? 0)
           }))
+          readySourceMeta = listedSources
+            .filter(
+              (src) =>
+                src.indexing_status === 'completed' || String(src.indexing_status) === 'ready'
+            )
+            .sort(
+              (a, b) =>
+                (prioritizedSourceIds.has(a.id) ? 0 : 1) - (prioritizedSourceIds.has(b.id) ? 0 : 1)
+            )
+            .map((src) => ({
+              id: src.id,
+              originalFileName: src.original_file_name,
+              fileType: src.file_type
+            }))
+        }
       }
     } catch {
       throw new BotRagServiceError('Failed to check knowledge base readiness.', 'DATABASE_ERROR')
@@ -620,14 +771,29 @@ export class BotRagService {
     // 9. Execute FTS5 search strictly on the authoritative Knowledge Base
     // Fetch a bounded wider candidate pool to avoid retrieval budget starvation when earlier candidates are oversized
     const candidatePoolSize = Math.min(100, Math.max(effectiveTopK * 4, 20))
+    const searchWithPriority = (ftsQuery: string, limit: number): SearchChunkMatchRow[] => {
+      const baseMatches = this.sourceRepo.searchChunks(
+        authoritativeKbId,
+        ftsQuery,
+        limit,
+        allowedSourceIds
+      )
+      if (prioritizedAllowedIds.length === 0) {
+        return baseMatches
+      }
+      const prioritizedMatches = this.sourceRepo.searchChunks(
+        authoritativeKbId,
+        ftsQuery,
+        limit,
+        prioritizedAllowedIds
+      )
+      return deduplicateMatchRows([...baseMatches, ...prioritizedMatches])
+    }
+
     let rawMatches: SearchChunkMatchRow[]
     let matchStrategy: BotRagMatchStrategy = 'exact'
     try {
-      rawMatches = this.sourceRepo.searchChunks(
-        authoritativeKbId,
-        sanitizedQuery,
-        candidatePoolSize
-      )
+      rawMatches = searchWithPriority(sanitizedQuery, candidatePoolSize)
 
       if ((!rawMatches || rawMatches.length === 0) && kbChunkCount === 0) {
         return {
@@ -636,7 +802,10 @@ export class BotRagService {
           citations: [],
           totalTokens: 0,
           ...(availableDocuments.length > 0 ? { availableDocuments } : {}),
-          reason: 'Assigned Knowledge Base has no indexed documents.',
+          reason:
+            allowedSourceIds !== null && allowedSourceIds.length === 0
+              ? 'Assigned Bot has no connected documents in selected_documents mode.'
+              : 'Assigned Knowledge Base has no indexed documents.',
           assessment: {
             outcome: 'no_usable_kb',
             kbReadySourceCount,
@@ -649,15 +818,32 @@ export class BotRagService {
         }
       }
 
+      // Ensure prioritized sources can participate when exact phrase matched only non-prioritized sources
+      if (
+        rawMatches.length > 0 &&
+        prioritizedAllowedIds.length > 0 &&
+        contentTerms.length >= 1 &&
+        !rawMatches.some((row) => prioritizedSourceIds.has(row.source_id))
+      ) {
+        const contentAndQuery = quoteFtsTerms(contentTerms, ' ')
+        if (contentAndQuery !== sanitizedQuery) {
+          const extraPrioritized = this.sourceRepo.searchChunks(
+            authoritativeKbId,
+            contentAndQuery,
+            candidatePoolSize,
+            prioritizedAllowedIds
+          )
+          if (extraPrioritized.length > 0) {
+            rawMatches = deduplicateMatchRows([...rawMatches, ...extraPrioritized])
+          }
+        }
+      }
+
       // Natural-language fallback 1: strip conversational stopwords while preserving AND semantics
       if ((!rawMatches || rawMatches.length === 0) && contentTerms.length >= 1) {
         const contentAndQuery = quoteFtsTerms(contentTerms, ' ')
         if (contentAndQuery !== sanitizedQuery) {
-          rawMatches = this.sourceRepo.searchChunks(
-            authoritativeKbId,
-            contentAndQuery,
-            candidatePoolSize
-          )
+          rawMatches = searchWithPriority(contentAndQuery, candidatePoolSize)
           if (rawMatches && rawMatches.length > 0) {
             matchStrategy = 'content_terms'
           }
@@ -671,11 +857,7 @@ export class BotRagService {
         contentTerms.length >= 2
       ) {
         const relaxedOrQuery = quoteFtsTerms(contentTerms, ' OR ')
-        const relaxedCandidates = this.sourceRepo.searchChunks(
-          authoritativeKbId,
-          relaxedOrQuery,
-          candidatePoolSize
-        )
+        const relaxedCandidates = searchWithPriority(relaxedOrQuery, candidatePoolSize)
         if (relaxedCandidates && relaxedCandidates.length > 0) {
           const scoredCandidates = relaxedCandidates
             .map((row) => ({
@@ -683,10 +865,23 @@ export class BotRagService {
               matchedCount: countMatchedTermsInTexts(contentTerms, [
                 row.content,
                 row.original_file_name
-              ])
+              ]),
+              isPrioritized: prioritizedSourceIds.has(row.source_id)
             }))
             .filter((item) => item.matchedCount > 0)
-            .sort((a, b) => b.matchedCount - a.matchedCount || a.row.rank_score - b.row.rank_score)
+            .sort((a, b) => {
+              const adjustedDiff =
+                b.matchedCount +
+                (b.isPrioritized ? 0.5 : 0) -
+                (a.matchedCount + (a.isPrioritized ? 0.5 : 0))
+              if (Math.abs(adjustedDiff) > 1e-9) {
+                return adjustedDiff
+              }
+              return (
+                computeEffectivePriorityScore(a.row, prioritizedSourceIds) -
+                computeEffectivePriorityScore(b.row, prioritizedSourceIds)
+              )
+            })
 
           if (scoredCandidates.length > 0) {
             rawMatches = scoredCandidates.map((item) => item.row)
@@ -723,12 +918,13 @@ export class BotRagService {
             if (rawMatches.length === 0) {
               matchStrategy = 'content_terms'
             }
-            rawMatches = [...rawMatches, ...seedRows]
+            rawMatches = deduplicateMatchRows([...rawMatches, ...seedRows])
           }
         }
       }
 
-      rawMatches = diversifyMatchesAcrossSources(rawMatches)
+      rawMatches = applyPrioritizedOrdering(deduplicateMatchRows(rawMatches), prioritizedSourceIds)
+      rawMatches = deduplicateMatchRows(diversifyMatchesAcrossSources(rawMatches))
     } catch {
       throw new BotRagServiceError('Failed to execute knowledge base search.', 'DATABASE_ERROR')
     }
@@ -845,6 +1041,13 @@ export class BotRagService {
       const rawName = row.original_file_name.replace(/.*[/\\]/, '').trim()
       const fileName = rawName.length > 0 ? rawName.slice(0, 255) : 'document'
 
+      const locMeta = extractChunkLocationMetadata(
+        row.file_type,
+        parsedMeta,
+        pageNumber,
+        headingPath
+      )
+
       // Construct authentic CitationDto
       const citationCandidate: CitationDto = {
         citationNumber,
@@ -854,7 +1057,9 @@ export class BotRagService {
         fileType: row.file_type,
         pageNumber,
         headingPath,
-        chunkIndex: row.chunk_index
+        chunkIndex: row.chunk_index,
+        ...(locMeta.lineRange ? { lineRange: locMeta.lineRange } : {}),
+        ...(locMeta.locationLabel ? { locationLabel: locMeta.locationLabel } : {})
       }
 
       // Validate against shared CitationDto schema
@@ -869,6 +1074,9 @@ export class BotRagService {
         pageNumber,
         headingPath,
         chunkIndex: row.chunk_index,
+        ...(locMeta.lineRange ? { lineRange: locMeta.lineRange } : {}),
+        ...(locMeta.locationLabel ? { locationLabel: locMeta.locationLabel } : {}),
+        ...(locMeta.structuredProvenance ? { provenance: locMeta.structuredProvenance } : {}),
         score: row.rank_score,
         content: chunkContent,
         tokenCount: chunkTokenCount,

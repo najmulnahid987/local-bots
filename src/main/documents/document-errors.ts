@@ -9,6 +9,8 @@ export type DocumentErrorCode =
   | 'FILE_EMPTY'
   | 'FILE_TOO_LARGE'
   | 'INVALID_UTF8'
+  | 'CONTENT_EXTENSION_MISMATCH'
+  | 'IMPORT_CANCELLED'
   | 'INVALID_PDF_SIGNATURE'
   | 'FILE_CHANGED_DURING_IMPORT'
   | 'DUPLICATE_STORAGE_TARGET'
@@ -121,7 +123,7 @@ export class DocumentChunkingError extends DocumentError {
 export const DocumentErrors = {
   unsupportedFileType(extension: string): DocumentValidationError {
     return new DocumentValidationError(
-      `Unsupported file type '${extension}'. Only .txt, .md, and .pdf documents can be imported.`,
+      `Unsupported file type '${extension}'. Only approved Knowledge Base document formats can be imported.`,
       'UNSUPPORTED_FILE_TYPE'
     )
   },
@@ -164,9 +166,23 @@ export const DocumentErrors = {
 
   invalidUtf8(): DocumentValidationError {
     return new DocumentValidationError(
-      'The file contains invalid UTF-8 byte sequences or unsupported binary content. Plaintext and Markdown files must be valid UTF-8 text.',
+      'The file contains invalid UTF-8/UTF-16 byte sequences or disallowed binary control content. Textual documents must be valid encoded text.',
       'INVALID_UTF8'
     )
+  },
+
+  contentExtensionMismatch(
+    expectedFormat: string,
+    detectedFormat: string
+  ): DocumentValidationError {
+    return new DocumentValidationError(
+      `The file content matches '${detectedFormat}' rather than the declared '.${expectedFormat}' format.`,
+      'CONTENT_EXTENSION_MISMATCH'
+    )
+  },
+
+  importCancelled(): DocumentValidationError {
+    return new DocumentValidationError('Document validation was cancelled.', 'IMPORT_CANCELLED')
   },
 
   invalidPdfSignature(): DocumentValidationError {
@@ -246,8 +262,7 @@ export const DocumentErrors = {
 
   extractionUnsupportedFormat(format: string, customMessage?: string): DocumentExtractionError {
     return new DocumentExtractionError(
-      customMessage ??
-        `Document format '${format}' is not supported for text extraction. Only .txt and .md files are supported in this version.`,
+      customMessage ?? `Document format '${format}' is not supported for text extraction.`,
       'EXTRACTION_UNSUPPORTED_FORMAT'
     )
   },

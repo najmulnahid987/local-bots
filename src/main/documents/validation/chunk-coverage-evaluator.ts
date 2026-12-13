@@ -1,5 +1,6 @@
 import type { UniversalDocument, UniversalDocumentBlock } from '../model/types'
 import type { ChunkingResult, StructuredSourceSpan } from '../chunking/types'
+import { estimateTokenCount } from '../chunking/token-estimator'
 import type { ChunkCoverageResult, MissingChunkInterval, ValidationStatus } from './types'
 
 const MAX_DIAGNOSTIC_INTERVALS = 50
@@ -69,7 +70,7 @@ export class ChunkCoverageEvaluator {
       // Track contextual token overhead
       if (meta?.isContextual || meta?.contextPrefix) {
         const prefix = typeof meta?.contextPrefix === 'string' ? meta.contextPrefix : ''
-        contextualTokens += Math.max(1, Math.ceil(prefix.length / 4))
+        contextualTokens += prefix.length > 0 ? estimateTokenCount(prefix) : 1
       }
 
       // Track repeated overlap token overhead

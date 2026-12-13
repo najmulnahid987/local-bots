@@ -34,20 +34,25 @@ const kbBeta: KnowledgeBaseDto = {
   archivedAt: null
 }
 
-function makeBot(id: string, name: string, kbId = kbAlpha.id): BotDto {
+function makeBot(id: string, name: string, kbId = kbAlpha.id, extra?: Partial<BotDto>): BotDto {
   return {
     id,
     knowledgeBaseId: kbId,
     providerConnectionId: null,
+    parentBotId: null,
+    parentBotNameSnapshot: null,
+    branchedAt: null,
     name,
     description: `${name} helper description`,
     systemPrompt: 'Helpful assistant',
     modelId: 'gpt-4o-mini',
     status: 'active',
     responsePolicy: 'balanced_kb_first',
+    fileAccessMode: 'all_kb_documents',
     enabledTools: ['search_knowledge_base'],
     createdAt: 1700000000000,
-    updatedAt: 1700000000000
+    updatedAt: 1700000000000,
+    ...extra
   }
 }
 
@@ -61,7 +66,11 @@ const mockOverview: KnowledgeBaseOverviewDto = {
 
 function renderCanvas(
   kb: KnowledgeBaseDto = kbAlpha,
-  options?: { readonly isActivated?: boolean; readonly activationError?: string | null }
+  options?: {
+    readonly isActivated?: boolean
+    readonly activationError?: string | null
+    readonly withoutKnowledgeBase?: boolean
+  }
 ): ReturnType<typeof render> {
   function OutletHost(): ReactElement {
     return (
@@ -69,7 +78,8 @@ function renderCanvas(
         context={{
           knowledgeBase: kb,
           isWorkspaceActivated: options?.isActivated ?? true,
-          workspaceActivationError: options?.activationError ?? null
+          workspaceActivationError: options?.activationError ?? null,
+          withoutKnowledgeBase: options?.withoutKnowledgeBase ?? false
         }}
       />
     )
@@ -89,22 +99,75 @@ function renderCanvas(
 describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
   const listBotsMock = vi.fn()
   const createBotMock = vi.fn()
+  const branchBotMock = vi.fn()
   const getOverviewMock = vi.fn()
   const listDocsMock = vi.fn()
   const selectImportMock = vi.fn()
   const getConvForBotMock = vi.fn()
   const sendConvMsgMock = vi.fn()
+  const listBranchesMock = vi.fn()
+  const listBotFilesByKbMock = vi.fn()
+  const connectBotFileMock = vi.fn()
+  const disconnectBotFileMock = vi.fn()
+  const updateBotFileRoleMock = vi.fn()
+  const setBotFileAccessModeMock = vi.fn()
 
   beforeEach(() => {
     vi.clearAllMocks()
     localStorage.clear()
+    document.documentElement.removeAttribute('data-theme')
     Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 1280 })
 
     listBotsMock.mockResolvedValue([makeBot('bot-1', 'Researcher'), makeBot('bot-2', 'Architect')])
     createBotMock.mockResolvedValue(makeBot('bot-3', 'Reviewer'))
+    branchBotMock.mockImplementation(async (req: { parentBotId: string; name: string }) =>
+      makeBot('bot-branched', req.name, kbAlpha.id, {
+        parentBotId: req.parentBotId,
+        parentBotNameSnapshot: 'Researcher',
+        branchedAt: 1700000005000
+      })
+    )
     getOverviewMock.mockResolvedValue(mockOverview)
     listDocsMock.mockResolvedValue([])
     selectImportMock.mockResolvedValue({ status: 'cancelled' })
+    listBranchesMock.mockResolvedValue([])
+    listBotFilesByKbMock.mockResolvedValue([])
+    connectBotFileMock.mockImplementation(
+      async (req: { botId: string; sourceId: string; connectionRole?: string }) => ({
+        id: `conn-${req.botId}-${req.sourceId}`,
+        botId: req.botId,
+        knowledgeBaseId: kbAlpha.id,
+        sourceId: req.sourceId,
+        connectionRole: req.connectionRole ?? 'standard',
+        createdAt: 1700000005000
+      })
+    )
+    disconnectBotFileMock.mockImplementation(async (req: { botId: string; sourceId: string }) => ({
+      success: true,
+      botId: req.botId,
+      sourceId: req.sourceId,
+      disconnected: true
+    }))
+    updateBotFileRoleMock.mockImplementation(
+      async (req: { botId: string; sourceId: string; connectionRole: string }) => ({
+        id: `conn-${req.botId}-${req.sourceId}`,
+        botId: req.botId,
+        knowledgeBaseId: kbAlpha.id,
+        sourceId: req.sourceId,
+        connectionRole: req.connectionRole,
+        createdAt: 1700000005000
+      })
+    )
+    setBotFileAccessModeMock.mockImplementation(
+      async (req: {
+        botId: string
+        fileAccessMode: 'all_kb_documents' | 'selected_documents'
+      }) => ({
+        bot: makeBot(req.botId, 'Researcher', kbAlpha.id, {
+          fileAccessMode: req.fileAccessMode
+        })
+      })
+    )
     getConvForBotMock.mockResolvedValue({
       conversation: {
         id: 'conv-1',
@@ -146,7 +209,16 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
       value: {
         bots: {
           list: listBotsMock,
-          create: createBotMock
+          create: createBotMock,
+          branch: branchBotMock
+        },
+        botFiles: {
+          listByKnowledgeBase: listBotFilesByKbMock,
+          listByBot: vi.fn().mockResolvedValue([]),
+          connect: connectBotFileMock,
+          disconnect: disconnectBotFileMock,
+          updateRole: updateBotFileRoleMock,
+          setAccessMode: setBotFileAccessModeMock
         },
         knowledgeBases: {
           getOverview: getOverviewMock
@@ -158,6 +230,7 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
         conversation: {
           getConversationForBot: getConvForBotMock,
           sendMessage: sendConvMsgMock,
+          listBranches: listBranchesMock,
           onStreamEvent: vi.fn(() => () => {}),
           cancelGeneration: vi.fn().mockResolvedValue(undefined)
         },
@@ -488,5 +561,325 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
       localStorage.getItem(`orbit_canvas_positions_${kbAlpha.id}`) ?? '{}'
     ) as Record<string, { x: number; y: number }>
     expect(saved['doc:doc-1']).toBeTruthy()
+  })
+
+  it('Phase 15.6 (B): renders directional parent-child Bot lineage edges behind nodes, updates on drag, highlights selection, and hides deleted parents', async () => {
+    const parent = makeBot('bot-parent', 'Office Assistant')
+    const child = makeBot('bot-child', 'Policy Draft', kbAlpha.id, {
+      parentBotId: 'bot-parent',
+      parentBotNameSnapshot: 'Office Assistant',
+      branchedAt: 1700000002000
+    })
+    const detachedChild = makeBot('bot-detached', 'Legacy Child', kbAlpha.id, {
+      parentBotId: null,
+      parentBotNameSnapshot: 'Removed Parent',
+      branchedAt: 1700000001000
+    })
+
+    listBotsMock.mockResolvedValue([parent, child, detachedChild])
+    renderCanvas(kbAlpha)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('canvas-lineage-edge-bot-parent-bot-child')).toBeTruthy()
+    })
+
+    // Non-parented & detached bots have no fake lineage edges
+    const lineageEdgesGroup = screen.getByTestId('canvas-lineage-edges')
+    expect(lineageEdgesGroup.querySelectorAll('line').length).toBe(1)
+    expect(screen.getByTestId('canvas-bot-lineage-indicator-bot-child')).toBeTruthy()
+    expect(screen.queryByTestId('canvas-bot-lineage-indicator-bot-detached')).toBeNull()
+
+    // Non-interactive relationship container does not intercept clicks/drags
+    const relLayer = screen.getByTestId('canvas-relationships-layer')
+    expect(relLayer.getAttribute('style')).toContain('pointer-events: none')
+
+    const edgeBefore = screen
+      .getByTestId('canvas-lineage-edge-bot-parent-bot-child')
+      .getAttribute('x2')
+
+    // Drag child Bot -> edge coordinates update dynamically
+    const childNode = screen.getByTestId('canvas-bot-node-bot-child')
+    const svg = childNode.closest('svg') as SVGSVGElement
+    fireEvent.pointerDown(childNode, { clientX: 100, clientY: 100, pointerId: 2 })
+    fireEvent.pointerMove(svg, { clientX: 210, clientY: 160, pointerId: 2 })
+    fireEvent.pointerUp(svg, { clientX: 210, clientY: 160, pointerId: 2 })
+
+    const edgeAfter = screen
+      .getByTestId('canvas-lineage-edge-bot-parent-bot-child')
+      .getAttribute('x2')
+    expect(edgeAfter).not.toBe(edgeBefore)
+
+    // Dragging child Bot does not accidentally select it on the immediate pointerup click
+    fireEvent.click(childNode)
+    expect(screen.queryByTestId('canvas-selected-bot-card')).toBeNull()
+
+    // Subsequent clean click selects child Bot, highlights lineage edge, and shows lineage snapshot label
+    fireEvent.click(childNode)
+    expect(
+      screen
+        .getByTestId('canvas-lineage-edge-bot-parent-bot-child')
+        .classList.contains('is-highlighted')
+    ).toBe(true)
+    expect(screen.getByTestId('canvas-selected-bot-lineage').textContent).toContain(
+      'Office Assistant'
+    )
+  })
+
+  it('Phase 15.6 (C & D): renders Bot-File edges, prevents accidental selection on File drag, selects File via click or Enter, and connects/disconnects/updates roles safely', async () => {
+    const doc1 = {
+      id: 'doc-1',
+      knowledgeBaseId: kbAlpha.id,
+      originalFileName: 'Specs.pdf',
+      fileType: 'pdf',
+      mimeType: 'application/pdf',
+      fileSizeBytes: 2048,
+      fileSize: 2048,
+      status: 'completed',
+      indexingStatus: 'completed',
+      createdAt: 1700000000000
+    }
+    const doc2 = {
+      id: 'doc-2',
+      knowledgeBaseId: kbAlpha.id,
+      originalFileName: 'Unlinked.md',
+      fileType: 'md',
+      mimeType: 'text/markdown',
+      fileSizeBytes: 512,
+      fileSize: 512,
+      status: 'completed',
+      indexingStatus: 'completed',
+      createdAt: 1700000001000
+    }
+
+    listDocsMock.mockResolvedValue([doc1, doc2])
+    listBotFilesByKbMock.mockResolvedValue([
+      {
+        id: 'conn-1',
+        botId: 'bot-1',
+        knowledgeBaseId: kbAlpha.id,
+        sourceId: 'doc-1',
+        connectionRole: 'prioritized',
+        createdAt: 1700000002000
+      }
+    ])
+
+    renderCanvas(kbAlpha)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('canvas-file-edge-bot-1-doc-1')).toBeTruthy()
+    })
+
+    // Only connected Bot-File pair has an edge; unconnected doc2 renders visibly with 0 edges
+    expect(screen.getByTestId('canvas-file-edges').querySelectorAll('line').length).toBe(1)
+    expect(
+      screen.getByTestId('canvas-file-edge-bot-1-doc-1').getAttribute('data-connection-role')
+    ).toBe('prioritized')
+    expect(screen.getByTestId('canvas-file-node-doc-2')).toBeTruthy()
+
+    // Dragging doc1 > 6px followed by click must NOT open File details card
+    const fileNode1 = screen.getByTestId('canvas-file-node-doc-1')
+    const svg = fileNode1.closest('svg') as SVGSVGElement
+    fireEvent.pointerDown(fileNode1, { clientX: 50, clientY: 50, pointerId: 3 })
+    fireEvent.pointerMove(svg, { clientX: 90, clientY: 85, pointerId: 3 })
+    fireEvent.pointerUp(svg, { clientX: 90, clientY: 85, pointerId: 3 })
+    fireEvent.click(fileNode1)
+    expect(screen.queryByTestId('canvas-selected-file-card')).toBeNull()
+
+    // Clicking or pressing Enter on doc1 opens File details and highlights edges
+    fireEvent.click(fileNode1)
+    expect(screen.getByTestId('canvas-selected-file-card')).toBeTruthy()
+    expect(screen.getByTestId('canvas-selected-file-name').textContent).toBe('Specs.pdf')
+    expect(screen.getByTestId('canvas-selected-file-conn-count').textContent).toBe(
+      'Connected Bots (1)'
+    )
+    expect(
+      screen.getByTestId('canvas-file-edge-bot-1-doc-1').classList.contains('is-highlighted')
+    ).toBe(true)
+
+    // Toggle role on bot-1 -> standard
+    fireEvent.click(screen.getByTestId('canvas-file-role-btn-bot-1'))
+    await waitFor(() => {
+      expect(updateBotFileRoleMock).toHaveBeenCalledWith({
+        botId: 'bot-1',
+        sourceId: 'doc-1',
+        connectionRole: 'standard'
+      })
+    })
+
+    // Connect bot-2 to doc-1 -> adds edge while keeping 1 doc node
+    fireEvent.click(screen.getByTestId('canvas-file-connect-bot-btn'))
+    await waitFor(() => {
+      expect(connectBotFileMock).toHaveBeenCalledWith({
+        botId: 'bot-2',
+        sourceId: 'doc-1',
+        connectionRole: 'standard'
+      })
+      expect(screen.getByTestId('canvas-file-edge-bot-2-doc-1')).toBeTruthy()
+    })
+
+    // Disconnect bot-1 -> removes edge without deleting File node
+    fireEvent.click(screen.getByTestId('canvas-file-disconnect-bot-bot-1'))
+    await waitFor(() => {
+      expect(disconnectBotFileMock).toHaveBeenCalledWith({ botId: 'bot-1', sourceId: 'doc-1' })
+      expect(screen.queryByTestId('canvas-file-edge-bot-1-doc-1')).toBeNull()
+      expect(screen.getByTestId('canvas-file-node-doc-1')).toBeTruthy()
+    })
+
+    // API error surfaces safely in File card alert
+    disconnectBotFileMock.mockRejectedValueOnce(new Error('Permission check failed'))
+    fireEvent.click(screen.getByTestId('canvas-file-disconnect-bot-bot-2'))
+    await waitFor(() => {
+      expect(screen.getByTestId('canvas-selected-file-error').textContent).toContain(
+        'Permission check failed'
+      )
+    })
+
+    // Keyboard Enter selection on doc2 switches File details safely
+    fireEvent.keyDown(screen.getByTestId('canvas-file-node-doc-2'), { key: 'Enter' })
+    expect(screen.getByTestId('canvas-selected-file-name').textContent).toBe('Unlinked.md')
+  })
+
+  it('Phase 15.6 (E, F & G): supports Branch Bot workflow, selected_documents warning confirmation, conversation branch navigation, and dark theme', async () => {
+    document.documentElement.setAttribute('data-theme', 'dark')
+    getConvForBotMock.mockResolvedValue({
+      conversation: {
+        id: 'conv-1',
+        knowledgeBaseId: kbAlpha.id,
+        botId: 'bot-1',
+        title: 'Researcher Chat',
+        createdAt: 1700000000000,
+        updatedAt: 1700000000000
+      },
+      segments: [],
+      branches: [
+        {
+          id: 'branch-1',
+          conversationId: 'conv-1',
+          botId: 'bot-1',
+          knowledgeBaseId: kbAlpha.id,
+          parentBranchId: null,
+          forkMessageId: 'old-msg-1',
+          forkMessageCreatedAt: 1699999999000,
+          title: 'Local Architecture',
+          messageCount: 2,
+          createdAt: 1700000002000,
+          updatedAt: 1700000003000
+        }
+      ],
+      messages: [
+        {
+          id: 'old-msg-1',
+          conversationId: 'conv-1',
+          role: 'assistant',
+          content: 'Previous historical message',
+          createdAt: 1699999999000
+        }
+      ]
+    })
+
+    const parentSelectedBot = makeBot('bot-1', 'Researcher', kbAlpha.id, {
+      fileAccessMode: 'all_kb_documents'
+    })
+    let kbBots: BotDto[] = [parentSelectedBot, makeBot('bot-2', 'Architect')]
+    listBotsMock.mockImplementation(async () => [...kbBots])
+    setBotFileAccessModeMock.mockImplementation(
+      async (req: { botId: string; fileAccessMode: 'all_kb_documents' | 'selected_documents' }) => {
+        kbBots = kbBots.map((b) =>
+          b.id === req.botId ? { ...b, fileAccessMode: req.fileAccessMode } : b
+        )
+        return { bot: kbBots.find((b) => b.id === req.botId)! }
+      }
+    )
+    branchBotMock.mockImplementation(
+      async (req: { parentBotId: string; name: string; copyFileConnections?: boolean }) => {
+        const parent = kbBots.find((b) => b.id === req.parentBotId)!
+        const created = makeBot('bot-branched', req.name, kbAlpha.id, {
+          parentBotId: parent.id,
+          parentBotNameSnapshot: parent.name,
+          fileAccessMode: parent.fileAccessMode,
+          branchedAt: 1700000005000
+        })
+        kbBots = [created, ...kbBots]
+        return created
+      }
+    )
+
+    renderCanvas(kbAlpha)
+    await waitFor(() => {
+      expect(screen.getByTestId('canvas-bot-node-bot-1')).toBeTruthy()
+    })
+
+    // Select Researcher -> normal Bot shows no lineage label
+    fireEvent.click(screen.getByTestId('canvas-bot-node-bot-1'))
+    expect(screen.queryByTestId('canvas-selected-bot-lineage')).toBeNull()
+
+    // Branch summary expands and navigates to full conversation workspace on selected branch
+    await waitFor(() => {
+      expect(screen.getByTestId('canvas-selected-bot-branches').textContent).toContain(
+        'Branches (1)'
+      )
+    })
+    fireEvent.click(screen.getByTestId('canvas-selected-bot-branches'))
+    fireEvent.click(screen.getByTestId('canvas-branch-open-branch-1'))
+    expect(mockNavigate).toHaveBeenCalledWith(
+      `/knowledge-bases/${kbAlpha.id}/bots/bot-1/conversations?branchId=branch-1`
+    )
+
+    // File Access Mode warning when switching to selected_documents with 0 connected files
+    fireEvent.click(screen.getByTestId('canvas-bot-files-toggle'))
+    fireEvent.click(screen.getByTestId('canvas-access-mode-selected-btn'))
+    expect(screen.getByTestId('canvas-selected-docs-warning').textContent).toContain(
+      '0 files are currently connected'
+    )
+    expect(setBotFileAccessModeMock).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId('canvas-confirm-selected-mode-btn'))
+    await waitFor(() => {
+      expect(setBotFileAccessModeMock).toHaveBeenCalledWith({
+        botId: 'bot-1',
+        fileAccessMode: 'selected_documents'
+      })
+    })
+
+    // Branch Bot modal calls window.api.bots.branch and selects new child Bot
+    fireEvent.click(screen.getByTestId('canvas-branch-bot-btn'))
+    expect(screen.getByTestId('branch-bot-modal')).toBeTruthy()
+    const nameInput = screen.getByTestId('branch-bot-name-input') as HTMLInputElement
+    fireEvent.change(nameInput, { target: { value: 'Child Specialist' } })
+    fireEvent.click(screen.getByTestId('branch-bot-submit-btn'))
+
+    await waitFor(() => {
+      expect(branchBotMock).toHaveBeenCalledWith({
+        parentBotId: 'bot-1',
+        name: 'Child Specialist',
+        copyFileConnections: true
+      })
+      expect(screen.getByTestId('canvas-bot-node-bot-branched')).toBeTruthy()
+      expect(screen.getByTestId('canvas-lineage-edge-bot-1-bot-branched')).toBeTruthy()
+      expect(screen.getByTestId('canvas-selected-bot-name').textContent).toBe('Child Specialist')
+    })
+  })
+
+  it('Phase 15.6 (H): hides file connection controls in Without-Knowledge-Base mode while preserving Bot lineage', async () => {
+    const parent = makeBot('bot-p', 'Orbit Parent')
+    const child = makeBot('bot-c', 'Orbit Child', kbAlpha.id, {
+      parentBotId: 'bot-p',
+      parentBotNameSnapshot: 'Orbit Parent',
+      branchedAt: 1700000002000
+    })
+    listBotsMock.mockResolvedValue([parent, child])
+
+    renderCanvas(kbAlpha, { withoutKnowledgeBase: true })
+
+    await waitFor(() => {
+      expect(screen.getByTestId('canvas-lineage-edge-bot-p-bot-c')).toBeTruthy()
+    })
+
+    // Should not fetch KB-wide file connections in withoutKnowledgeBase mode
+    expect(listBotFilesByKbMock).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId('canvas-bot-node-bot-c'))
+    expect(screen.getByTestId('canvas-selected-bot-lineage').textContent).toContain('Orbit Parent')
+    expect(screen.queryByTestId('canvas-bot-files-toggle')).toBeNull()
   })
 })

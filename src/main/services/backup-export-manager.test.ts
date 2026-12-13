@@ -14,6 +14,8 @@ import { BotMemoryRepository } from '../database/repositories/bot-memory-reposit
 import { KnowledgeSourceRepository } from '../database/repositories/knowledge-source-repository'
 import { ConversationRepository } from '../database/repositories/conversation-repository'
 import { MessageRepository } from '../database/repositories/message-repository'
+import { ConversationBranchRepository } from '../database/repositories/conversation-branch-repository'
+import { BotFileConnectionRepository } from '../database/repositories/bot-file-connection-repository'
 import { ExtractedDocumentRepository } from '../database/repositories/extracted-document-repository'
 import { DocumentValidationRepository } from '../database/repositories/document-validation-repository'
 import { DocumentStorageManager } from '../documents/document-storage-manager'
@@ -171,8 +173,10 @@ describe('BackupExportManager', () => {
       bots: 1,
       memories: 2,
       sources: 1,
+      botFileConnections: 0,
       conversations: 1,
       segments: 1,
+      conversationBranches: 0,
       messages: 2,
       agentRuns: 0,
       toolEvents: 0,
@@ -657,5 +661,190 @@ describe('BackupExportManager', () => {
     }>
     expect(bundles[0].messages[0].metadata?.claims).toHaveLength(1)
     expect(bundles[0].messages[0].metadata?.claims?.[0].provenance).toBe('kb_supported')
+  })
+
+  it('Phase 15.5 (1.3.0): exports Bot lineage, Bot-File connections without duplicating files, nested branches, branchId messages and agentRuns, and scans new metadata for secrets', async () => {
+    const kb = kbRepo.create({ name: 'Archive 1.3.0 Export KB' })
+    const parentBot = botRepo.create({
+      knowledgeBaseId: kb.id,
+      name: 'Parent Export Bot',
+      modelId: 'gpt-4o',
+      responsePolicy: 'strict_kb_only',
+      fileAccessMode: 'selected_documents'
+    })
+    const branchedAt = 1700000001000
+    const childBot = botRepo.create({
+      knowledgeBaseId: kb.id,
+      name: 'Child Export Bot',
+      modelId: 'gpt-4o',
+      responsePolicy: 'strict_kb_only',
+      fileAccessMode: 'selected_documents',
+      parentBotId: parentBot.id,
+      parentBotNameSnapshot: parentBot.name,
+      branchedAt
+    })
+
+    const sourceId = crypto.randomUUID()
+    const docContent = 'Single underlying source document for shared connections.'
+    const originalPath = storageManager.resolveOriginalPath(kb.id, sourceId, 'txt')
+    fs.mkdirSync(path.dirname(originalPath), { recursive: true })
+    fs.writeFileSync(originalPath, docContent, 'utf8')
+    sourceRepo.create({
+      id: sourceId,
+      knowledge_base_id: kb.id,
+      file_name: `${sourceId}.txt`,
+      original_file_name: 'shared.txt',
+      relative_file_path: `originals/${sourceId}.txt`,
+      file_type: 'txt',
+      mime_type: 'text/plain',
+      file_size: Buffer.byteLength(docContent),
+      content_hash: crypto.createHash('sha256').update(docContent).digest('hex'),
+      indexing_status: 'completed'
+    })
+
+    const connRepo = new BotFileConnectionRepository(testCtx.db)
+    connRepo.connect({
+      botId: parentBot.id,
+      knowledgeBaseId: kb.id,
+      sourceId,
+      connectionRole: 'prioritized'
+    })
+    connRepo.connect({
+      botId: childBot.id,
+      knowledgeBaseId: kb.id,
+      sourceId,
+      connectionRole: 'standard'
+    })
+
+    const parentConv = convRepo.create({
+      botId: parentBot.id,
+      knowledgeBaseId: kb.id,
+      title: 'Parent Canonical'
+    })
+    const branchRepo = new ConversationBranchRepository(testCtx.db)
+    const m1 = msgRepo.create({
+      conversationId: parentConv.id,
+      botId: parentBot.id,
+      knowledgeBaseId: kb.id,
+      role: 'user',
+      content: 'Main question'
+    })
+    const rootBranch = branchRepo.create({
+      conversationId: parentConv.id,
+      botId: parentBot.id,
+      knowledgeBaseId: kb.id,
+      parentBranchId: null,
+      forkMessageId: m1.id,
+      forkMessageCreatedAt: m1.createdAt,
+      title: 'Root Branch'
+    })
+    const b1 = msgRepo.create({
+      conversationId: parentConv.id,
+      botId: parentBot.id,
+      knowledgeBaseId: kb.id,
+      branchId: rootBranch.id,
+      role: 'assistant',
+      content: 'Root branch reply'
+    })
+    const nestedBranch = branchRepo.create({
+      conversationId: parentConv.id,
+      botId: parentBot.id,
+      knowledgeBaseId: kb.id,
+      parentBranchId: rootBranch.id,
+      forkMessageId: b1.id,
+      forkMessageCreatedAt: b1.createdAt,
+      title: 'Nested Branch'
+    })
+
+    const now = Date.now()
+    testCtx.db
+      .prepare(
+        `INSERT INTO agent_runs (
+          id, bot_id, conversation_id, branch_id, knowledge_base_id, status, selected_model,
+          iteration_count, error_summary, started_at, completed_at
+        ) VALUES (?, ?, ?, ?, ?, 'completed', 'gpt-4o', 1, NULL, ?, ?)`
+      )
+      .run(crypto.randomUUID(), parentBot.id, parentConv.id, rootBranch.id, kb.id, now, now + 50)
+    // Detached run with NULL conversation_id must keep NULL branch_id
+    testCtx.db
+      .prepare(
+        `INSERT INTO agent_runs (
+          id, bot_id, conversation_id, branch_id, knowledge_base_id, status, selected_model,
+          iteration_count, error_summary, started_at, completed_at
+        ) VALUES (?, ?, NULL, NULL, ?, 'completed', 'gpt-4o', 1, NULL, ?, ?)`
+      )
+      .run(crypto.randomUUID(), parentBot.id, kb.id, now + 100, now + 150)
+
+    const exportManager = new BackupExportManager({
+      db: testCtx.db,
+      kbRepository: kbRepo,
+      botRepository: botRepo,
+      botMemoryRepository: botMemoryRepo,
+      knowledgeSourceRepository: sourceRepo,
+      conversationRepository: convRepo,
+      messageRepository: msgRepo,
+      storageManager,
+      appVersion: '2.0.0'
+    })
+
+    const outPath = path.join(tmpDir, 'phase15-export.voyaro-kb.zip')
+    const res = await exportManager.exportKnowledgeBase(kb.id, outPath)
+    expect(res.success).toBe(true)
+    expect(res.counts?.botFileConnections).toBe(2)
+    expect(res.counts?.conversationBranches).toBe(2)
+
+    const zipArchive = await unzipper.Open.file(outPath)
+    const entryPaths = zipArchive.files.map((f) => f.path)
+    // Only one physical file per underlying source
+    expect(entryPaths.filter((p) => p.startsWith('documents/'))).toEqual([
+      `documents/${sourceId}.txt`
+    ])
+    expect(entryPaths).toContain('bot-file-connections.json')
+    expect(entryPaths).toContain('conversation-branches.json')
+
+    const botsJson = JSON.parse(
+      (await zipArchive.files.find((f) => f.path === 'bots.json')!.buffer()).toString('utf8')
+    ) as Array<{
+      id: string
+      parentBotId?: string | null
+      parentBotNameSnapshot?: string | null
+      branchedAt?: number | null
+      fileAccessMode?: string
+    }>
+    const exportedChild = botsJson.find((b) => b.id === childBot.id)!
+    expect(exportedChild.parentBotId).toBe(parentBot.id)
+    expect(exportedChild.parentBotNameSnapshot).toBe(parentBot.name)
+    expect(exportedChild.branchedAt).toBe(branchedAt)
+    expect(exportedChild.fileAccessMode).toBe('selected_documents')
+
+    const connsJson = JSON.parse(
+      (
+        await zipArchive.files.find((f) => f.path === 'bot-file-connections.json')!.buffer()
+      ).toString('utf8')
+    ) as { botFileConnections: Array<{ botId: string; sourceId: string; connectionRole: string }> }
+    expect(connsJson.botFileConnections).toHaveLength(2)
+
+    const branchesJson = JSON.parse(
+      (
+        await zipArchive.files.find((f) => f.path === 'conversation-branches.json')!.buffer()
+      ).toString('utf8')
+    ) as { branches: Array<{ id: string; parentBranchId: string | null }> }
+    expect(branchesJson.branches).toHaveLength(2)
+    expect(branchesJson.branches.find((b) => b.id === nestedBranch.id)?.parentBranchId).toBe(
+      rootBranch.id
+    )
+
+    // Secret scanner blocks credentials accidentally placed in a branch title
+    branchRepo.rename(
+      rootBranch.id,
+      parentConv.id,
+      'Branch sk-ant-api03-secret-token-value-1234567890'
+    )
+    const blockedRes = await exportManager.exportKnowledgeBase(
+      kb.id,
+      path.join(tmpDir, 'blocked-secret-branch.voyaro-kb.zip')
+    )
+    expect(blockedRes.success).toBe(false)
+    expect(blockedRes.code).toBe('CREDENTIAL_LEAK_PREVENTED')
   })
 })

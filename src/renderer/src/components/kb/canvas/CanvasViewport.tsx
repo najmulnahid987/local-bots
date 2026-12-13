@@ -12,6 +12,7 @@ import {
 import { AlertCircle, Loader2, Maximize2, Minus, PanelRight, Plus } from 'lucide-react'
 import type { KnowledgeBaseDto } from '../../../../../shared/knowledge-bases'
 import type { BotDto } from '../../../../../shared/bots'
+import type { BotFileConnectionDto } from '../../../../../shared/bot-files'
 import type { KnowledgeSourceDto } from '../../../../../shared/knowledge-documents'
 import { useBotSessionActivity } from '../../../contexts/BotSessionContext'
 import { CanvasBotQuickChat } from './CanvasBotQuickChat'
@@ -34,14 +35,17 @@ export interface CanvasViewportProps {
   readonly knowledgeBase: KnowledgeBaseDto
   readonly bots: readonly BotDto[]
   readonly documents?: readonly KnowledgeSourceDto[]
+  readonly connections?: readonly BotFileConnectionDto[]
   readonly isLoading: boolean
   readonly error: string | null
   readonly selectedBotId: string | null
+  readonly selectedFileId?: string | null
   readonly quickChatBotId: string | null
   readonly isPanelOpen: boolean
   readonly onTogglePanel: () => void
   readonly onHoverBot: (bot: BotDto) => void
   readonly onSelectBot: (bot: BotDto) => void
+  readonly onSelectFile?: (doc: KnowledgeSourceDto) => void
   readonly onSendQuickChatPrompt: (bot: BotDto, text: string) => void
   readonly onOpenBotConversation: (bot: BotDto) => void
   readonly onCloseQuickChat: () => void
@@ -75,25 +79,66 @@ function getFileExtensionLabel(doc: KnowledgeSourceDto): string {
   return 'FILE'
 }
 
+function shortenSegment(
+  p1: Point2D,
+  p2: Point2D,
+  startPad: number,
+  endPad: number
+): { readonly x1: number; readonly y1: number; readonly x2: number; readonly y2: number } {
+  const dx = p2.x - p1.x
+  const dy = p2.y - p1.y
+  const dist = Math.hypot(dx, dy)
+  if (dist <= startPad + endPad + 4) {
+    return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y }
+  }
+  const ux = dx / dist
+  const uy = dy / dist
+  return {
+    x1: p1.x + ux * startPad,
+    y1: p1.y + uy * startPad,
+    x2: p2.x - ux * endPad,
+    y2: p2.y - uy * endPad
+  }
+}
+
 interface CanvasFileNodeProps {
   readonly doc: KnowledgeSourceDto
   readonly point: Point2D
+  readonly isSelected?: boolean
+  readonly isConnectedHighlight?: boolean
+  readonly onMouseEnter?: (doc: KnowledgeSourceDto) => void
+  readonly onMouseLeave?: () => void
+  readonly onClick?: (doc: KnowledgeSourceDto) => void
+  readonly onKeyDown?: (e: ReactKeyboardEvent<SVGGElement>, doc: KnowledgeSourceDto) => void
 }
 
-function CanvasFileNode({ doc, point }: CanvasFileNodeProps): ReactElement {
+function CanvasFileNode({
+  doc,
+  point,
+  isSelected = false,
+  isConnectedHighlight = false,
+  onMouseEnter,
+  onMouseLeave,
+  onClick,
+  onKeyDown
+}: CanvasFileNodeProps): ReactElement {
   const ext = getFileExtensionLabel(doc)
   const displayName = truncateLabel(doc.originalFileName, 15)
   return (
     <g
-      className="kb-canvas-file-node"
+      className={`kb-canvas-file-node ${isSelected ? 'selected' : ''} ${isConnectedHighlight ? 'is-connected' : ''}`}
       data-doc-id={doc.id}
       data-testid={`canvas-file-node-${doc.id}`}
       transform={`translate(${point.x.toFixed(1)}, ${point.y.toFixed(1)})`}
       tabIndex={0}
-      role="img"
+      role="button"
       aria-label={`${doc.originalFileName} (${ext})`}
+      onMouseEnter={() => onMouseEnter?.(doc)}
+      onMouseLeave={onMouseLeave}
+      onClick={() => onClick?.(doc)}
+      onKeyDown={(e) => onKeyDown?.(e, doc)}
     >
-      <title>{`${doc.originalFileName} — drag to move`}</title>
+      <title>{`${doc.originalFileName} — click to inspect connections, drag to move`}</title>
       <rect x={-26} y={-26} width={52} height={62} rx={8} fill="transparent" />
       <path
         className="kb-canvas-file-page"
@@ -176,6 +221,15 @@ function CanvasBotNode({
       <circle className="kb-canvas-bot-shadow" r={14} />
       <circle className="kb-canvas-bot-ring" r={10} />
       <circle className="kb-canvas-bot-core" r={7} />
+      {bot.parentBotId && (
+        <circle
+          cx={9}
+          cy={-9}
+          r={3.2}
+          className="kb-canvas-bot-lineage-dot"
+          data-testid={`canvas-bot-lineage-indicator-${bot.id}`}
+        />
+      )}
       <g transform={`translate(${lx.toFixed(1)}, ${ly.toFixed(1)})`}>
         <rect
           className="kb-canvas-bot-label-bg"
@@ -197,14 +251,17 @@ export function CanvasViewport({
   knowledgeBase,
   bots,
   documents = [],
+  connections = [],
   isLoading,
   error,
   selectedBotId,
+  selectedFileId = null,
   quickChatBotId,
   isPanelOpen,
   onTogglePanel,
   onHoverBot,
   onSelectBot,
+  onSelectFile,
   onSendQuickChatPrompt,
   onOpenBotConversation,
   onCloseQuickChat,
@@ -221,6 +278,10 @@ export function CanvasViewport({
   const isPinnedRef = useRef<boolean>(false)
   const quickChatInputRef = useRef<HTMLInputElement | null>(null)
   const [focusTrigger, setFocusTrigger] = useState<number>(0)
+  const [hoveredBotId, setHoveredBotId] = useState<string | null>(null)
+  const [hoveredFileId, setHoveredFileId] = useState<string | null>(null)
+  const prevSeenBotIdsRef = useRef<Set<string>>(new Set())
+  const prevPlacedKbIdRef = useRef<string>(knowledgeBase.id)
 
   const clearHoverTimers = useCallback((): void => {
     if (showTimerRef.current !== null) {
@@ -262,6 +323,7 @@ export function CanvasViewport({
   const handleBotMouseEnter = useCallback(
     (bot: BotDto): void => {
       if (dragRef.current) return
+      setHoveredBotId(bot.id)
       clearHoverTimers()
       const delay = quickChatBotId ? 0 : 120
       showTimerRef.current = window.setTimeout(() => {
@@ -274,6 +336,7 @@ export function CanvasViewport({
   )
 
   const handleBotMouseLeave = useCallback((): void => {
+    setHoveredBotId(null)
     scheduleHideQuickChat()
   }, [scheduleHideQuickChat])
 
@@ -309,11 +372,66 @@ export function CanvasViewport({
     return () => window.removeEventListener('resize', updateSize)
   }, [])
 
+  // Place newly branched child Bots near their parent without shifting existing Bots
+  useEffect(() => {
+    if (prevPlacedKbIdRef.current !== knowledgeBase.id) {
+      prevPlacedKbIdRef.current = knowledgeBase.id
+      prevSeenBotIdsRef.current = new Set(bots.map((b) => b.id))
+      return
+    }
+
+    const prevSeen = prevSeenBotIdsRef.current
+    if (prevSeen.size === 0) {
+      prevSeenBotIdsRef.current = new Set(bots.map((b) => b.id))
+      return
+    }
+
+    const newlyBranched = bots.filter(
+      (b) => !prevSeen.has(b.id) && b.parentBotId && positions[b.id] === undefined
+    )
+    prevSeenBotIdsRef.current = new Set(bots.map((b) => b.id))
+    if (newlyBranched.length === 0) return
+
+    const existingBots = bots.filter((b) => prevSeen.has(b.id))
+    const existingDefaults = defaultLayout(existingBots.length)
+    const nextPositions: Record<string, Point2D> = { ...positions }
+    existingBots.forEach((b, idx) => {
+      if (!nextPositions[b.id] && existingDefaults[idx]) {
+        nextPositions[b.id] = existingDefaults[idx]
+      }
+    })
+
+    let childOffset = 0
+    for (const child of newlyBranched) {
+      const parentPt = child.parentBotId ? nextPositions[child.parentBotId] : undefined
+      if (parentPt) {
+        nextPositions[child.id] = {
+          x: parentPt.x + 86 + childOffset * 28,
+          y: parentPt.y + 64 + childOffset * 24
+        }
+        childOffset++
+      }
+    }
+
+    setPositions(nextPositions)
+    saveCanvasPositions(knowledgeBase.id, nextPositions)
+  }, [bots, knowledgeBase.id, positions])
+
   // Merge live Bots with persisted/dragged coordinates or default radial layout
   const nodeCoords = useMemo(() => {
     const defaults = defaultLayout(bots.length)
     return bots.map((bot, idx) => positions[bot.id] ?? defaults[idx] ?? { x: 0, y: 0 })
   }, [bots, positions])
+
+  const botCoordById = useMemo(() => {
+    const map = new Map<string, Point2D>()
+    bots.forEach((bot, idx) => {
+      if (nodeCoords[idx]) {
+        map.set(bot.id, nodeCoords[idx])
+      }
+    })
+    return map
+  }, [bots, nodeCoords])
 
   const center = useMemo(() => centroid(nodeCoords), [nodeCoords])
   const hub = useMemo(() => hubOf(nodeCoords), [nodeCoords])
@@ -326,6 +444,16 @@ export function CanvasViewport({
       (doc, idx) => positions[`doc:${doc.id}`] ?? defaults[idx] ?? { x: hub.x, y: hub.y }
     )
   }, [documents, positions, hub])
+
+  const docCoordById = useMemo(() => {
+    const map = new Map<string, Point2D>()
+    documents.forEach((doc, idx) => {
+      if (docCoords[idx]) {
+        map.set(doc.id, docCoords[idx])
+      }
+    })
+    return map
+  }, [documents, docCoords])
 
   const fitToView = useCallback(
     (pts: readonly Point2D[]) => {
@@ -499,6 +627,22 @@ export function CanvasViewport({
     }
   }
 
+  const handleFileClick = (doc: KnowledgeSourceDto): void => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false
+      return
+    }
+    clearHoverTimers()
+    onSelectFile?.(doc)
+  }
+
+  const handleFileKeyDown = (e: ReactKeyboardEvent<SVGGElement>, doc: KnowledgeSourceDto): void => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      onSelectFile?.(doc)
+    }
+  }
+
   const hullPath = useMemo(() => {
     if (hull.length >= 3) {
       return `M${hull.map((p) => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join('L')}Z`
@@ -511,6 +655,74 @@ export function CanvasViewport({
 
   const spokeOriginY = bots.length >= 3 ? hub.y : hub.y + 18
   const gridSpacing = (24 * view.k).toFixed(1)
+
+  const focusBotId = hoveredBotId ?? selectedBotId
+  const focusFileId = hoveredFileId ?? (hoveredBotId ? null : selectedFileId)
+  const hasFocus = Boolean(focusBotId || focusFileId)
+
+  const lineageEdges = useMemo(() => {
+    const edges: Array<{
+      readonly id: string
+      readonly parentId: string
+      readonly childId: string
+      readonly seg: { x1: number; y1: number; x2: number; y2: number }
+    }> = []
+
+    for (const bot of bots) {
+      if (!bot.parentBotId || bot.parentBotId === bot.id) continue
+      const parentPt = botCoordById.get(bot.parentBotId)
+      const childPt = botCoordById.get(bot.id)
+      if (!parentPt || !childPt) continue
+      edges.push({
+        id: `${bot.parentBotId}::${bot.id}`,
+        parentId: bot.parentBotId,
+        childId: bot.id,
+        seg: shortenSegment(parentPt, childPt, 14, 17)
+      })
+    }
+
+    return edges
+  }, [bots, botCoordById])
+
+  const fileConnectionEdges = useMemo(() => {
+    if (withoutKnowledgeBase || connections.length === 0) return []
+    const edges: Array<{
+      readonly id: string
+      readonly botId: string
+      readonly sourceId: string
+      readonly role: 'standard' | 'prioritized'
+      readonly botPt: Point2D
+      readonly docPt: Point2D
+    }> = []
+
+    for (const conn of connections) {
+      if (conn.knowledgeBaseId !== knowledgeBase.id) continue
+      const botPt = botCoordById.get(conn.botId)
+      const docPt = docCoordById.get(conn.sourceId)
+      if (!botPt || !docPt) continue
+      edges.push({
+        id: conn.id,
+        botId: conn.botId,
+        sourceId: conn.sourceId,
+        role: conn.connectionRole,
+        botPt,
+        docPt
+      })
+    }
+
+    return edges
+  }, [withoutKnowledgeBase, connections, knowledgeBase.id, botCoordById, docCoordById])
+
+  const connectedDocIdsForFocusBot = useMemo(() => {
+    const ids = new Set<string>()
+    if (!focusBotId) return ids
+    for (const edge of fileConnectionEdges) {
+      if (edge.botId === focusBotId) {
+        ids.add(edge.sourceId)
+      }
+    }
+    return ids
+  }, [focusBotId, fileConnectionEdges])
 
   const quickChatIdx = quickChatBotId ? bots.findIndex((b) => b.id === quickChatBotId) : -1
   const quickChatBot = quickChatIdx >= 0 ? bots[quickChatIdx] : null
@@ -537,6 +749,30 @@ export function CanvasViewport({
           onPointerUp={handleCanvasPointerUp}
           onPointerCancel={handleCanvasPointerUp}
         >
+          <defs>
+            <marker
+              id="kb-canvas-lineage-arrow"
+              viewBox="0 0 8 8"
+              markerWidth="6"
+              markerHeight="6"
+              refX="6"
+              refY="4"
+              orient="auto"
+            >
+              <path d="M 0 1 L 7 4 L 0 7 z" className="kb-canvas-lineage-arrow-fill" />
+            </marker>
+            <marker
+              id="kb-canvas-lineage-arrow-active"
+              viewBox="0 0 8 8"
+              markerWidth="6"
+              markerHeight="6"
+              refX="6"
+              refY="4"
+              orient="auto"
+            >
+              <path d="M 0 1 L 7 4 L 0 7 z" className="kb-canvas-lineage-arrow-fill-active" />
+            </marker>
+          </defs>
           <g
             transform={`translate(${view.x.toFixed(1)}, ${view.y.toFixed(1)}) scale(${view.k.toFixed(3)})`}
           >
@@ -577,11 +813,76 @@ export function CanvasViewport({
                 )
               })}
 
+            {/* Additive Relationship Edges Layer (non-interactive; rendered behind nodes) */}
+            {(lineageEdges.length > 0 || fileConnectionEdges.length > 0) && (
+              <g data-testid="canvas-relationships-layer" style={{ pointerEvents: 'none' }}>
+                {fileConnectionEdges.length > 0 && (
+                  <g data-testid="canvas-file-edges">
+                    {fileConnectionEdges.map((edge) => {
+                      const highlighted =
+                        (focusBotId !== null && edge.botId === focusBotId) ||
+                        (focusFileId !== null && edge.sourceId === focusFileId)
+                      const dimmed = hasFocus && !highlighted
+                      return (
+                        <line
+                          key={edge.id}
+                          x1={edge.botPt.x}
+                          y1={edge.botPt.y}
+                          x2={edge.docPt.x}
+                          y2={edge.docPt.y}
+                          className={`kb-canvas-file-edge ${edge.role === 'prioritized' ? 'is-prioritized' : ''} ${highlighted ? 'is-highlighted' : ''} ${dimmed ? 'is-dimmed' : ''}`}
+                          data-connection-role={edge.role}
+                          data-testid={`canvas-file-edge-${edge.botId}-${edge.sourceId}`}
+                        />
+                      )
+                    })}
+                  </g>
+                )}
+
+                {lineageEdges.length > 0 && (
+                  <g data-testid="canvas-lineage-edges">
+                    {lineageEdges.map((edge) => {
+                      const highlighted =
+                        focusBotId !== null &&
+                        (edge.parentId === focusBotId || edge.childId === focusBotId)
+                      const dimmed = hasFocus && !highlighted
+                      return (
+                        <line
+                          key={edge.id}
+                          x1={edge.seg.x1}
+                          y1={edge.seg.y1}
+                          x2={edge.seg.x2}
+                          y2={edge.seg.y2}
+                          markerEnd={
+                            highlighted
+                              ? 'url(#kb-canvas-lineage-arrow-active)'
+                              : 'url(#kb-canvas-lineage-arrow)'
+                          }
+                          className={`kb-canvas-lineage-edge ${highlighted ? 'is-highlighted' : ''} ${dimmed ? 'is-dimmed' : ''}`}
+                          data-testid={`canvas-lineage-edge-${edge.parentId}-${edge.childId}`}
+                        />
+                      )
+                    })}
+                  </g>
+                )}
+              </g>
+            )}
+
             {/* Knowledge Base Files or Orbit Center */}
             {!withoutKnowledgeBase && documents.length > 0 ? (
               <g data-testid="canvas-files-layer">
                 {documents.map((doc, idx) => (
-                  <CanvasFileNode key={doc.id} doc={doc} point={docCoords[idx]} />
+                  <CanvasFileNode
+                    key={doc.id}
+                    doc={doc}
+                    point={docCoords[idx]}
+                    isSelected={doc.id === selectedFileId}
+                    isConnectedHighlight={connectedDocIdsForFocusBot.has(doc.id)}
+                    onMouseEnter={(d) => setHoveredFileId(d.id)}
+                    onMouseLeave={() => setHoveredFileId(null)}
+                    onClick={handleFileClick}
+                    onKeyDown={handleFileKeyDown}
+                  />
                 ))}
               </g>
             ) : withoutKnowledgeBase ? (

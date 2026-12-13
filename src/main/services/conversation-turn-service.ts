@@ -1,10 +1,12 @@
 import { z } from 'zod'
 import type Database from 'better-sqlite3'
 import {
+  branchIdSchema,
   sendMessageRequestSchema,
   type SendMessageRequest,
   type MessageDto
 } from '../../shared/conversations'
+import { ConversationTimelineResolver } from './conversation-timeline-resolver'
 import { idSchema } from '../database/repositories/types'
 import { ConversationRepository } from '../database/repositories/conversation-repository'
 import { MessageRepository } from '../database/repositories/message-repository'
@@ -141,12 +143,14 @@ export interface TurnExecutionOptions {
 
 export interface RetryTurnRequest {
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly messageId?: string
 }
 
 export const retryTurnRequestSchema = z
   .object({
     conversationId: idSchema,
+    branchId: branchIdSchema.nullable().optional(),
     messageId: idSchema.optional()
   })
   .strict()
@@ -163,8 +167,13 @@ export interface ConversationTurnServiceDependencies {
   readonly messageRepo?: MessageRepository
   readonly activeWorkspaceContext?: ActiveWorkspaceContext
   readonly botMemoryService?: BotMemoryService
+  readonly timelineResolver?: ConversationTimelineResolver
   readonly claimVerifier?: ClaimVerifier
   readonly db?: Database.Database
+}
+
+export function toTurnLockKey(conversationId: string, branchId?: string | null): string {
+  return branchId ? `${conversationId}::${branchId}` : `${conversationId}::main`
 }
 
 // ============================================================================
@@ -183,20 +192,26 @@ export class ConversationTurnService {
   private readonly persistenceService: ConversationPersistenceService
   private readonly conversationRepo: ConversationRepository
   private readonly messageRepo: MessageRepository
+  private readonly timelineResolver?: ConversationTimelineResolver
   private readonly activeWorkspaceContext?: ActiveWorkspaceContext
   private readonly claimVerifier?: ClaimVerifier
 
   /**
-   * Tracks in-memory conversation IDs currently performing active generation.
-   * Prevents simultaneous generation turns on the same conversation thread.
+   * Tracks in-memory active turn locks keyed by `conversationId::branchId` (or `::main`).
+   * Allows independent generation across different branches while preventing simultaneous
+   * generation within the same branch or Main Trunk.
    */
   private readonly activeTurns = new Set<string>()
 
   /**
-   * Tracks in-memory conversation IDs currently undergoing deletion.
-   * Prevents race conditions between active generation and deletion.
+   * Tracks in-memory conversation IDs currently undergoing full clear or deletion.
    */
   private readonly deletingConversations = new Set<string>()
+
+  /**
+   * Tracks branch lock keys (`conversationId::branchId`) currently undergoing branch deletion.
+   */
+  private readonly deletingBranches = new Set<string>()
 
   constructor(deps: ConversationTurnServiceDependencies) {
     if (!deps || typeof deps !== 'object') {
@@ -266,13 +281,27 @@ export class ConversationTurnService {
     }
     this.executionService = deps.executionService
     this.claimVerifier = deps.claimVerifier
+    const inferredDb = deps.db ?? (this.messageRepo as unknown as { db?: Database.Database })?.db
+    this.timelineResolver =
+      deps.timelineResolver ??
+      (inferredDb ? new ConversationTimelineResolver(inferredDb) : undefined)
   }
 
   /**
-   * Returns whether a conversation currently has an active turn in progress.
+   * Returns whether a conversation (or specific branch when branchId is provided)
+   * currently has an active turn or agent task in progress.
    */
-  public isGenerating(conversationId: string): boolean {
-    return this.activeTurns.has(conversationId)
+  public isGenerating(conversationId: string, branchId?: string | null): boolean {
+    if (branchId !== undefined) {
+      return this.activeTurns.has(toTurnLockKey(conversationId, branchId))
+    }
+    const prefix = `${conversationId}::`
+    for (const key of this.activeTurns) {
+      if (key.startsWith(prefix)) {
+        return true
+      }
+    }
+    return false
   }
 
   /**
@@ -283,11 +312,27 @@ export class ConversationTurnService {
   }
 
   /**
-   * Acquires an in-memory deletion lock on a conversation.
-   * Throws CONCURRENT_TURN_ACTIVE if generation is in progress or if deletion is already underway.
+   * Returns whether any branch inside the supplied subtree list is actively generating or deleting.
+   */
+  public isBranchSubtreeBusy(conversationId: string, branchIds: readonly string[]): boolean {
+    if (this.deletingConversations.has(conversationId)) {
+      return true
+    }
+    for (const bid of branchIds) {
+      const key = toTurnLockKey(conversationId, bid)
+      if (this.activeTurns.has(key) || this.deletingBranches.has(key)) {
+        return true
+      }
+    }
+    return false
+  }
+
+  /**
+   * Acquires an in-memory deletion lock on an entire canonical conversation.
+   * Rejects if generation is active on Main Trunk or ANY branch.
    */
   public acquireDeletionLock(conversationId: string): void {
-    if (this.activeTurns.has(conversationId)) {
+    if (this.isGenerating(conversationId)) {
       throw new ConversationTurnError(
         'Cannot delete conversation while generation is in progress. Please stop generation first.',
         'CONCURRENT_TURN_ACTIVE'
@@ -310,30 +355,69 @@ export class ConversationTurnService {
   }
 
   /**
-   * Acquires an in-memory lock for an agent task on a conversation.
-   * Throws CONCURRENT_TURN_ACTIVE if chat generation, an agent task, or deletion is in progress.
+   * Acquires deletion locks across a branch and all of its descendants atomically.
    */
-  public acquireAgentTaskLock(conversationId: string): void {
-    if (this.activeTurns.has(conversationId)) {
+  public acquireBranchDeletionLock(conversationId: string, branchIds: readonly string[]): void {
+    if (this.deletingConversations.has(conversationId)) {
+      throw new ConversationTurnError(
+        'Conversation deletion is already in progress.',
+        'CONCURRENT_TURN_ACTIVE'
+      )
+    }
+    for (const bid of branchIds) {
+      const key = toTurnLockKey(conversationId, bid)
+      if (this.activeTurns.has(key)) {
+        throw new ConversationTurnError(
+          'Cannot delete branch while generation is in progress. Please stop generation first.',
+          'CONCURRENT_TURN_ACTIVE'
+        )
+      }
+      if (this.deletingBranches.has(key)) {
+        throw new ConversationTurnError(
+          'Branch deletion is already in progress.',
+          'CONCURRENT_TURN_ACTIVE'
+        )
+      }
+    }
+    for (const bid of branchIds) {
+      this.deletingBranches.add(toTurnLockKey(conversationId, bid))
+    }
+  }
+
+  /**
+   * Releases branch deletion locks acquired via acquireBranchDeletionLock.
+   */
+  public releaseBranchDeletionLock(conversationId: string, branchIds: readonly string[]): void {
+    for (const bid of branchIds) {
+      this.deletingBranches.delete(toTurnLockKey(conversationId, bid))
+    }
+  }
+
+  /**
+   * Acquires an in-memory lock for an agent task scoped to a conversation or branch.
+   */
+  public acquireAgentTaskLock(conversationId: string, branchId?: string | null): void {
+    const lockKey = toTurnLockKey(conversationId, branchId ?? null)
+    if (this.activeTurns.has(lockKey)) {
       throw new ConversationTurnError(
         `A generation is already in progress for conversation '${conversationId}'.`,
         'CONCURRENT_TURN_ACTIVE'
       )
     }
-    if (this.deletingConversations.has(conversationId)) {
+    if (this.deletingConversations.has(conversationId) || this.deletingBranches.has(lockKey)) {
       throw new ConversationTurnError(
         `Conversation '${conversationId}' is currently undergoing deletion.`,
         'CONCURRENT_TURN_ACTIVE'
       )
     }
-    this.activeTurns.add(conversationId)
+    this.activeTurns.add(lockKey)
   }
 
   /**
-   * Releases an in-memory lock for an agent task on a conversation.
+   * Releases an in-memory lock for an agent task.
    */
-  public releaseAgentTaskLock(conversationId: string): void {
-    this.activeTurns.delete(conversationId)
+  public releaseAgentTaskLock(conversationId: string, branchId?: string | null): void {
+    this.activeTurns.delete(toTurnLockKey(conversationId, branchId ?? null))
   }
 
   /**
@@ -375,29 +459,33 @@ export class ConversationTurnService {
       throw new ConversationTurnError('Chat mode does not permit agent execution.', 'INVALID_INPUT')
     }
 
-    // 3. Acquire concurrent turn lock
+    const targetBranchId = validatedRequest.branchId ?? null
+    const lockKey = toTurnLockKey(validatedRequest.conversationId, targetBranchId)
+
+    // 3. Acquire branch-scoped concurrent turn lock
     if (
-      this.activeTurns.has(validatedRequest.conversationId) ||
-      this.deletingConversations.has(validatedRequest.conversationId)
+      this.activeTurns.has(lockKey) ||
+      this.deletingConversations.has(validatedRequest.conversationId) ||
+      this.deletingBranches.has(lockKey)
     ) {
       throw new ConversationTurnError(
         `A generation is already in progress for conversation '${validatedRequest.conversationId}'.`,
         'CONCURRENT_TURN_ACTIVE'
       )
     }
-    this.activeTurns.add(validatedRequest.conversationId)
+    this.activeTurns.add(lockKey)
 
     // 4. Resolve authoritative conversation record
     const conversation = this.conversationRepo.getByIdOnly(validatedRequest.conversationId)
     if (!conversation) {
-      this.activeTurns.delete(validatedRequest.conversationId)
+      this.activeTurns.delete(lockKey)
       throw new ConversationTurnError(
         `Conversation with ID '${validatedRequest.conversationId}' was not found.`,
         'CONVERSATION_NOT_FOUND'
       )
     }
     if (conversation.archivedAt !== null) {
-      this.activeTurns.delete(validatedRequest.conversationId)
+      this.activeTurns.delete(lockKey)
       throw new ConversationTurnError(
         `Conversation '${conversation.title}' is archived and cannot receive new messages.`,
         'CONVERSATION_ARCHIVED'
@@ -459,43 +547,59 @@ export class ConversationTurnService {
     }
     const validatedRequest = parsedRequest.data
 
-    // 3. Acquire concurrent turn lock
+    const targetBranchId = validatedRequest.branchId ?? null
+    const lockKey = toTurnLockKey(validatedRequest.conversationId, targetBranchId)
+
+    // 3. Acquire branch-scoped concurrent turn lock
     if (
-      this.activeTurns.has(validatedRequest.conversationId) ||
-      this.deletingConversations.has(validatedRequest.conversationId)
+      this.activeTurns.has(lockKey) ||
+      this.deletingConversations.has(validatedRequest.conversationId) ||
+      this.deletingBranches.has(lockKey)
     ) {
       throw new ConversationTurnError(
         `A generation is already in progress for conversation '${validatedRequest.conversationId}'.`,
         'CONCURRENT_TURN_ACTIVE'
       )
     }
-    this.activeTurns.add(validatedRequest.conversationId)
+    this.activeTurns.add(lockKey)
 
     // 4. Resolve authoritative conversation record
     const conversation = this.conversationRepo.getByIdOnly(validatedRequest.conversationId)
     if (!conversation) {
-      this.activeTurns.delete(validatedRequest.conversationId)
+      this.activeTurns.delete(lockKey)
       throw new ConversationTurnError(
         `Conversation with ID '${validatedRequest.conversationId}' was not found.`,
         'CONVERSATION_NOT_FOUND'
       )
     }
     if (conversation.archivedAt !== null) {
-      this.activeTurns.delete(validatedRequest.conversationId)
+      this.activeTurns.delete(lockKey)
       throw new ConversationTurnError(
         `Conversation '${conversation.title}' is archived and cannot receive new messages.`,
         'CONVERSATION_ARCHIVED'
       )
     }
 
-    // 5. Verify message history eligibility
-    const history = this.messageRepo.listByConversation(
-      conversation.id,
-      conversation.botId,
-      conversation.knowledgeBaseId
-    )
+    // 5. Verify message history eligibility on target branch effective timeline
+    let history: MessageDto[]
+    try {
+      history = this.timelineResolver
+        ? this.timelineResolver.resolveEffectiveTimeline(conversation.id, targetBranchId)
+        : this.messageRepo.listByConversation(
+            conversation.id,
+            conversation.botId,
+            conversation.knowledgeBaseId,
+            { branchId: targetBranchId }
+          )
+    } catch (err) {
+      this.activeTurns.delete(lockKey)
+      throw new ConversationTurnError(
+        `Failed to load conversation branch history: ${err instanceof Error ? err.message : String(err)}`,
+        'INVALID_INPUT'
+      )
+    }
     if (history.length === 0) {
-      this.activeTurns.delete(validatedRequest.conversationId)
+      this.activeTurns.delete(lockKey)
       throw new ConversationTurnError(
         'No messages found in conversation to retry.',
         'NO_RETRYABLE_MESSAGE'
@@ -523,7 +627,7 @@ export class ConversationTurnService {
     }
 
     if (!targetUserMessage) {
-      this.activeTurns.delete(validatedRequest.conversationId)
+      this.activeTurns.delete(lockKey)
       throw new ConversationTurnError(
         `The latest message in the conversation has role '${latestMessage.role}' and cannot be retried. An assistant response may already exist.`,
         'NO_RETRYABLE_MESSAGE'
@@ -531,15 +635,18 @@ export class ConversationTurnService {
     }
 
     if (validatedRequest.messageId && targetUserMessage.id !== validatedRequest.messageId) {
-      this.activeTurns.delete(validatedRequest.conversationId)
+      this.activeTurns.delete(lockKey)
       throw new ConversationTurnError(
         `Message '${validatedRequest.messageId}' is not the latest message in this conversation.`,
         'NO_RETRYABLE_MESSAGE'
       )
     }
 
-    // Clean up partial assistant message so retrying does not create duplicate assistant responses
-    if (partialAssistantMessageToDelete) {
+    // Clean up partial assistant message (only when owned by this branch/trunk)
+    if (
+      partialAssistantMessageToDelete &&
+      (partialAssistantMessageToDelete.branchId ?? null) === targetBranchId
+    ) {
       this.messageRepo.delete(partialAssistantMessageToDelete.id)
     }
 
@@ -564,6 +671,7 @@ export class ConversationTurnService {
     const generator = this.executeRetryTurn(
       sessionId,
       conversation,
+      targetBranchId,
       targetUserMessage,
       options,
       internalController,
@@ -604,6 +712,7 @@ export class ConversationTurnService {
       preparedTurn = this.conversationService.prepareTurn(sessionId, {
         botId: conversation.botId,
         conversationId: conversation.id,
+        branchId: request.branchId ?? null,
         question: request.content,
         topK: options?.topK,
         maxContextTokens: options?.maxContextTokens,
@@ -815,13 +924,14 @@ export class ConversationTurnService {
       if (!completedSuccessfully) {
         internalController.abort()
       }
-      this.activeTurns.delete(request.conversationId)
+      this.activeTurns.delete(toTurnLockKey(request.conversationId, request.branchId ?? null))
     }
   }
 
   private async *executeRetryTurn(
     sessionId: SessionId,
     conversation: { id: string; botId: string; knowledgeBaseId: string; title: string },
+    branchId: string | null,
     userMessage: MessageDto,
     options: TurnExecutionOptions | undefined,
     internalController: AbortController,
@@ -843,6 +953,7 @@ export class ConversationTurnService {
       preparedTurn = this.conversationService.prepareTurn(sessionId, {
         botId: conversation.botId,
         conversationId: conversation.id,
+        branchId,
         question: userMessage.content,
         topK: options?.topK,
         maxContextTokens: options?.maxContextTokens,

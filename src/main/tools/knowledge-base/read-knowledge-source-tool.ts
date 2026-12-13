@@ -2,6 +2,10 @@ import { z } from 'zod'
 import type { AgentTool, ToolExecutionContext, ToolExecutionOutput } from '../agent-tool'
 import { ToolExecutionError } from '../agent-tool'
 import type { KnowledgeSourceRepository } from '../../database/repositories/knowledge-source-repository'
+import {
+  BotFileAccessService,
+  createBotFileAccessServiceFromSourceRepo
+} from '../../services/bot-file-access-service'
 
 // ============================================================================
 // Constants & Limits
@@ -76,12 +80,15 @@ export class ReadKnowledgeSourceTool implements AgentTool<
   public readonly requiredPermission = 'read_knowledge_source' as const
 
   private readonly sourceRepo: KnowledgeSourceRepository
+  private readonly fileAccessService: BotFileAccessService | null
 
-  constructor(sourceRepo: KnowledgeSourceRepository) {
+  constructor(sourceRepo: KnowledgeSourceRepository, fileAccessService?: BotFileAccessService) {
     if (!sourceRepo) {
       throw new Error('KnowledgeSourceRepository is required for ReadKnowledgeSourceTool.')
     }
     this.sourceRepo = sourceRepo
+    this.fileAccessService =
+      fileAccessService ?? createBotFileAccessServiceFromSourceRepo(sourceRepo)
   }
 
   public async execute(
@@ -97,7 +104,33 @@ export class ReadKnowledgeSourceTool implements AgentTool<
       )
     }
 
-    // 2. Query source scoped strictly to authoritative parent Knowledge Base
+    // 2. Enforce Bot-level file access authorization and authoritative Knowledge Base boundary
+    if (this.fileAccessService) {
+      const auth = this.fileAccessService.assertSourceAuthorizedForBot(context.botId, args.sourceId)
+      if (!auth.authorized) {
+        if (auth.reason === 'CROSS_KB_DENIED') {
+          throw new ToolExecutionError(
+            `Access denied: Knowledge source '${args.sourceId}' does not belong to the bot's parent Knowledge Base.`,
+            'PERMISSION_DENIED',
+            this.name
+          )
+        }
+        if (auth.reason === 'NOT_CONNECTED') {
+          throw new ToolExecutionError(
+            `Access denied: Knowledge source '${args.sourceId}' is not connected or authorized for this bot.`,
+            'PERMISSION_DENIED',
+            this.name
+          )
+        }
+        throw new ToolExecutionError(
+          `Knowledge source '${args.sourceId}' was not found in the bot's parent Knowledge Base.`,
+          'EXECUTION_FAILED',
+          this.name
+        )
+      }
+    }
+
+    // 3. Query source scoped strictly to authoritative parent Knowledge Base
     const source = this.sourceRepo.getById(args.sourceId, context.knowledgeBaseId)
     if (!source) {
       // Check if source exists in another Knowledge Base to provide clear security feedback

@@ -89,6 +89,25 @@ export class ExtractionCompletenessEvaluator {
           )
         }
       }
+    } else if (inventory.independentContentVerification !== undefined) {
+      const verification = inventory.independentContentVerification
+      if (verification.verified && verification.expectedElements === verification.matchedElements) {
+        textStatus = 'normalized_match'
+        textualFidelity = 'complete'
+      } else {
+        textStatus = 'partial'
+        textualFidelity =
+          verification.matchedElements === 0 && verification.expectedElements > 0
+            ? 'failed'
+            : 'partial'
+        const samples =
+          verification.missingSamples && verification.missingSamples.length > 0
+            ? ` Missing: ${verification.missingSamples.slice(0, 5).join(', ')}`
+            : ''
+        warnings.push(
+          `Independent source verification matched ${verification.matchedElements}/${verification.expectedElements} expected elements.${samples}`
+        )
+      }
     } else if (inventory.expectedSearchableCharacters !== undefined) {
       if (extractedChars === expectedChars) {
         // Rule: Equal character count alone CANNOT prove equality when source text is not available!

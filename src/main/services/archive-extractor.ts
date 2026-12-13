@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import zlib from 'node:zlib'
+import { SUPPORTED_DOCUMENT_EXTENSIONS } from '../../shared/knowledge-documents'
 import { calculateCrc32 } from './zip-archive'
 
 /**
@@ -34,14 +35,21 @@ const EXPECTED_METADATA_ENTRIES = new Set([
 ])
 
 /**
- * Optional metadata filenames at archive root (introduced in schema 1.2.0).
+ * Optional metadata filenames at archive root (introduced across schemas 1.2.0 and 1.3.0).
  */
-const OPTIONAL_METADATA_ENTRIES = new Set(['agent-runs.json', 'tool-events.json'])
+const OPTIONAL_METADATA_ENTRIES = new Set([
+  'agent-runs.json',
+  'tool-events.json',
+  'bot-file-connections.json',
+  'conversation-branches.json'
+])
 
 /**
- * Allowed document file extensions.
+ * Allowed document file extensions inside Knowledge Base export archives (all 27 accepted spellings).
  */
-const ALLOWED_DOCUMENT_EXTENSIONS = new Set(['txt', 'md', 'pdf', 'docx', 'xlsx', 'pptx', 'csv'])
+const ALLOWED_DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set<string>(
+  SUPPORTED_DOCUMENT_EXTENSIONS
+)
 
 /**
  * UUIDv4 validation regex.
@@ -86,6 +94,8 @@ export interface ExtractedArchiveBundle {
   readonly conversationsRaw: string
   readonly agentRunsRaw?: string
   readonly toolEventsRaw?: string
+  readonly botFileConnectionsRaw?: string
+  readonly conversationBranchesRaw?: string
   readonly stagedDocuments: Map<string, StagedDocumentFile>
   readonly stagedExtractedDocuments: Map<string, string>
   readonly stagedPreservationReports: Map<string, string>
@@ -386,6 +396,8 @@ export class ArchiveExtractor {
           conversationsRaw: rawMetadataMap.get('conversations.json')!,
           agentRunsRaw: rawMetadataMap.get('agent-runs.json'),
           toolEventsRaw: rawMetadataMap.get('tool-events.json'),
+          botFileConnectionsRaw: rawMetadataMap.get('bot-file-connections.json'),
+          conversationBranchesRaw: rawMetadataMap.get('conversation-branches.json'),
           stagedDocuments,
           stagedExtractedDocuments,
           stagedPreservationReports,

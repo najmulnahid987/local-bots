@@ -167,6 +167,10 @@ describe('Renderer: BotConversationsWorkspacePage Unified Single Conversation (P
   let mockConversationsByBot: Map<string, ConversationDto>
   let mockSegmentsByConv: Map<string, ConversationSegmentDto[]>
   let mockMessagesByConv: Map<string, MessageDto[]>
+  let mockBranchesByConv: Map<
+    string,
+    import('../../../../shared/conversations').ConversationBranchDto[]
+  >
   let mockAgentRunsByConv: Map<string, number>
 
   beforeEach(() => {
@@ -234,6 +238,7 @@ describe('Renderer: BotConversationsWorkspacePage Unified Single Conversation (P
       [canonicalConv2.id, [secondBotMessage]],
       [canonicalArchivedConv.id, [archivedBotMessage]]
     ])
+    mockBranchesByConv = new Map()
     mockAgentRunsByConv = new Map([[canonicalConv1.id, 1]])
 
     window.api = {
@@ -291,7 +296,10 @@ describe('Renderer: BotConversationsWorkspacePage Unified Single Conversation (P
             return {
               conversation: conv,
               segments: mockSegmentsByConv.get(conv.id) ?? [],
-              messages: mockMessagesByConv.get(conv.id) ?? []
+              branches: mockBranchesByConv.get(conv.id) ?? [],
+              messages: (mockMessagesByConv.get(conv.id) ?? []).filter(
+                (m) => (m.branchId ?? null) === null
+              )
             }
           }
         ),
@@ -363,36 +371,41 @@ describe('Renderer: BotConversationsWorkspacePage Unified Single Conversation (P
           const convId = typeof req === 'string' ? req : (req?.conversationId ?? '')
           return mockMessagesByConv.get(convId) ?? []
         }),
-        sendMessage: vi.fn(async (req: { conversationId: string; content: string }) => {
-          const userMsg: MessageDto = {
-            id: `msg-user-${Date.now()}`,
-            conversationId: req.conversationId,
-            role: 'user',
-            content: req.content,
-            contentFormat: 'markdown',
-            metadata: {},
-            tokenUsage: null,
-            createdAt: Date.now()
+        sendMessage: vi.fn(
+          async (req: { conversationId: string; branchId?: string | null; content: string }) => {
+            const branchId = req.branchId ?? null
+            const userMsg: MessageDto = {
+              id: `msg-user-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+              conversationId: req.conversationId,
+              branchId,
+              role: 'user',
+              content: req.content,
+              contentFormat: 'markdown',
+              metadata: {},
+              tokenUsage: null,
+              createdAt: Date.now()
+            }
+            const assistMsg: MessageDto = {
+              id: `msg-assist-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+              conversationId: req.conversationId,
+              branchId,
+              role: 'assistant',
+              content: 'Here is the summary of expenses.',
+              contentFormat: 'markdown',
+              metadata: {},
+              tokenUsage: { promptTokens: 20, completionTokens: 10, totalTokens: 30 },
+              createdAt: Date.now() + 1
+            }
+            const existing = mockMessagesByConv.get(req.conversationId) ?? []
+            mockMessagesByConv.set(req.conversationId, [...existing, userMsg, assistMsg])
+            return {
+              userMessage: userMsg,
+              assistantMessage: assistMsg,
+              finishReason: 'stop' as const,
+              durationMs: 250
+            }
           }
-          const assistMsg: MessageDto = {
-            id: `msg-assist-${Date.now()}`,
-            conversationId: req.conversationId,
-            role: 'assistant',
-            content: 'Here is the summary of expenses.',
-            contentFormat: 'markdown',
-            metadata: {},
-            tokenUsage: { promptTokens: 20, completionTokens: 10, totalTokens: 30 },
-            createdAt: Date.now() + 1
-          }
-          const existing = mockMessagesByConv.get(req.conversationId) ?? []
-          mockMessagesByConv.set(req.conversationId, [...existing, userMsg, assistMsg])
-          return {
-            userMessage: userMsg,
-            assistantMessage: assistMsg,
-            finishReason: 'stop' as const,
-            durationMs: 250
-          }
-        }),
+        ),
         retryLastUserMessage: vi.fn(),
         cancelGeneration: vi.fn(),
         resolveCitation: vi.fn(async () => ({
@@ -405,7 +418,136 @@ describe('Renderer: BotConversationsWorkspacePage Unified Single Conversation (P
           pageNumber: 2,
           headingPath: ['Financials', 'Executive Summary'],
           chunkIndex: 0
-        }))
+        })),
+        listBranches: vi.fn(async (req: { conversationId: string } | string) => {
+          const convId = typeof req === 'string' ? req : req.conversationId
+          return mockBranchesByConv.get(convId) ?? []
+        }),
+        createBranch: vi.fn(
+          async (req: {
+            conversationId: string
+            parentBranchId?: string | null
+            forkMessageId: string
+            title: string
+          }) => {
+            const branches = mockBranchesByConv.get(req.conversationId) ?? []
+            const now = Date.now() + branches.length
+            const created: import('../../../../shared/conversations').ConversationBranchDto = {
+              id: `branch-${branches.length + 1}`,
+              conversationId: req.conversationId,
+              botId: activeBotId,
+              knowledgeBaseId: activeKbId,
+              parentBranchId: req.parentBranchId ?? null,
+              forkMessageId: req.forkMessageId,
+              forkMessageCreatedAt: sampleMessage.createdAt,
+              title: req.title.trim(),
+              messageCount: 0,
+              createdAt: now,
+              updatedAt: now
+            }
+            mockBranchesByConv.set(req.conversationId, [...branches, created])
+            return created
+          }
+        ),
+        openBranch: vi.fn(async (req: { conversationId: string; branchId?: string | null }) => {
+          const conv = Array.from(mockConversationsByBot.values()).find(
+            (c) => c.id === req.conversationId
+          )!
+          const branches = mockBranchesByConv.get(req.conversationId) ?? []
+          const allMsgs = mockMessagesByConv.get(req.conversationId) ?? []
+          const activeBranch = req.branchId
+            ? (branches.find((b) => b.id === req.branchId) ?? null)
+            : null
+          if (!activeBranch) {
+            return {
+              conversation: conv,
+              branches,
+              activeBranch: null,
+              messages: allMsgs.filter((m) => (m.branchId ?? null) === null)
+            }
+          }
+          // Reconstruct inherited chain up to forkMessageId
+          const chain: typeof branches = []
+          let cursor: typeof activeBranch | null = activeBranch
+          while (cursor) {
+            chain.unshift(cursor)
+            cursor = cursor.parentBranchId
+              ? (branches.find((b) => b.id === cursor!.parentBranchId) ?? null)
+              : null
+          }
+          let timeline = allMsgs.filter((m) => (m.branchId ?? null) === null)
+          for (const b of chain) {
+            const idx = timeline.findIndex((m) => m.id === b.forkMessageId)
+            const prefix = idx >= 0 ? timeline.slice(0, idx + 1) : timeline
+            const own = allMsgs.filter((m) => m.branchId === b.id)
+            timeline = [...prefix, ...own]
+          }
+          return {
+            conversation: conv,
+            branches,
+            activeBranch,
+            messages: timeline
+          }
+        }),
+        renameBranch: vi.fn(
+          async (req: { conversationId: string; branchId: string; title: string }) => {
+            const branches = mockBranchesByConv.get(req.conversationId) ?? []
+            let updated!: import('../../../../shared/conversations').ConversationBranchDto
+            const next = branches.map((b) => {
+              if (b.id === req.branchId) {
+                updated = { ...b, title: req.title.trim(), updatedAt: Date.now() }
+                return updated
+              }
+              return b
+            })
+            mockBranchesByConv.set(req.conversationId, next)
+            return updated
+          }
+        ),
+        getBranchDeletionPreview: vi.fn(
+          async (req: { conversationId: string; branchId: string }) => {
+            const branches = mockBranchesByConv.get(req.conversationId) ?? []
+            const target = branches.find((b) => b.id === req.branchId)!
+            const descendants = branches.filter((b) => b.parentBranchId === req.branchId)
+            const subtreeIds = [req.branchId, ...descendants.map((d) => d.id)]
+            const allMsgs = mockMessagesByConv.get(req.conversationId) ?? []
+            const branchMessageCount = allMsgs.filter(
+              (m) => m.branchId && subtreeIds.includes(m.branchId)
+            ).length
+            return {
+              branchId: target.id,
+              conversationId: req.conversationId,
+              branchTitle: target.title,
+              totalBranchCount: subtreeIds.length,
+              descendantBranchCount: descendants.length,
+              branchMessageCount,
+              agentRunCount: 0,
+              toolEventCount: 0,
+              isBlocked: false
+            }
+          }
+        ),
+        deleteBranch: vi.fn(async (req: { conversationId: string; branchId: string }) => {
+          const branches = mockBranchesByConv.get(req.conversationId) ?? []
+          const descendants = branches.filter((b) => b.parentBranchId === req.branchId)
+          const deletedBranchIds = [req.branchId, ...descendants.map((d) => d.id)]
+          const delSet = new Set(deletedBranchIds)
+          mockBranchesByConv.set(
+            req.conversationId,
+            branches.filter((b) => !delSet.has(b.id))
+          )
+          const allMsgs = mockMessagesByConv.get(req.conversationId) ?? []
+          const remaining = allMsgs.filter((m) => !m.branchId || !delSet.has(m.branchId))
+          mockMessagesByConv.set(req.conversationId, remaining)
+          return {
+            success: true,
+            branchId: req.branchId,
+            conversationId: req.conversationId,
+            deletedBranchIds,
+            deletedMessagesCount: allMsgs.length - remaining.length,
+            detachedAgentRunsCount: 0
+          }
+        })
       } as never,
       agents: {
         dispatchTask: vi.fn(async (req) => ({
@@ -1645,6 +1787,96 @@ describe('Renderer: BotConversationsWorkspacePage Unified Single Conversation (P
     await waitFor(() => {
       expect(screen.getByTestId('task-timeline-run-test-01')).toBeDefined()
       expect(screen.getByText('Search Knowledge Base')).toBeDefined()
+    })
+  })
+
+  it('29. supports branching from persisted message, sending branch messages, switching to Main Trunk, renaming, and deleting branch with cascade preview', async () => {
+    renderPageWithRouter(`/knowledge-bases/${activeKbId}/bots/${activeBotId}/conversations`, true)
+
+    await waitFor(() => {
+      expect(screen.getByTestId(`branch-from-message-btn-${sampleMessage.id}`)).toBeDefined()
+    })
+
+    // Click "Branch from here" on sampleMessage
+    fireEvent.click(screen.getByTestId(`branch-from-message-btn-${sampleMessage.id}`))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('create-branch-dialog')).toBeDefined()
+    })
+
+    fireEvent.change(screen.getByTestId('create-branch-title-input'), {
+      target: { value: 'Local Architecture' }
+    })
+    fireEvent.click(screen.getByTestId('confirm-create-branch-btn'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('conversation-branch-bar')).toBeDefined()
+      expect(screen.getByTestId('branch-tab-branch-1').textContent).toContain('Local Architecture')
+    })
+
+    // Send message inside branch-1
+    fireEvent.change(screen.getByTestId('message-input'), {
+      target: { value: 'Explore SQLite FTS5' }
+    })
+    fireEvent.click(screen.getByTestId('send-message-btn'))
+
+    await waitFor(() => {
+      expect(screen.getByText('Explore SQLite FTS5')).toBeDefined()
+    })
+
+    // Toggle Agent Runs filter between branch and all branches
+    const toggleRunsBtn = screen.getByTestId('toggle-all-branch-runs-btn')
+    expect(toggleRunsBtn.textContent).toContain('Branch runs')
+    fireEvent.click(toggleRunsBtn)
+    await waitFor(() => {
+      expect(screen.getByTestId('toggle-all-branch-runs-btn').textContent).toContain(
+        'All branch runs'
+      )
+    })
+
+    // Switch back to Main Trunk -> branch message is isolated from Main Trunk!
+    fireEvent.click(screen.getByTestId('branch-tab-main'))
+    await waitFor(() => {
+      expect(screen.queryByText('Explore SQLite FTS5')).toBeNull()
+    })
+
+    // Switch back to branch-1, rename it, then delete with preview
+    fireEvent.click(screen.getByTestId('branch-tab-branch-1'))
+    await waitFor(() => {
+      expect(screen.getByText('Explore SQLite FTS5')).toBeDefined()
+      expect(screen.getByTestId('rename-branch-btn')).toBeDefined()
+    })
+
+    fireEvent.click(screen.getByTestId('rename-branch-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('rename-branch-dialog')).toBeDefined()
+    })
+    fireEvent.change(screen.getByTestId('rename-branch-title-input'), {
+      target: { value: 'SQLite Architecture' }
+    })
+    fireEvent.click(screen.getByTestId('confirm-rename-branch-btn'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('branch-tab-branch-1').textContent).toContain('SQLite Architecture')
+    })
+
+    // Open Delete Branch dialog and inspect preview
+    fireEvent.click(screen.getByTestId('delete-branch-btn'))
+    await waitFor(() => {
+      expect(screen.getByTestId('delete-branch-preview-summary')).toBeDefined()
+      expect(screen.getByTestId('delete-branch-preview-summary').textContent).toContain(
+        'Branches removed: 1'
+      )
+      expect(screen.getByTestId('delete-branch-preview-summary').textContent).toContain(
+        'Branch-owned messages removed: 2'
+      )
+    })
+
+    fireEvent.click(screen.getByTestId('confirm-delete-branch-btn'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('branch-tab-branch-1')).toBeNull()
+      expect(screen.queryByTestId('conversation-branch-bar')).toBeNull()
+      expect(screen.getByTestId(`message-item-${sampleMessage.id}`)).toBeDefined()
     })
   })
 })

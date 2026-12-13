@@ -3,6 +3,8 @@ import type { AgentRunDto, ToolEventDto } from '../../../shared/agents'
 
 export interface UseAgentRunsOptions {
   readonly conversationId?: string | null
+  readonly branchId?: string | null
+  readonly includeAllBranches?: boolean
   readonly botId?: string | null
   readonly enabled?: boolean
 }
@@ -22,6 +24,8 @@ export interface UseAgentRunsState {
  */
 export function useAgentRuns(options?: UseAgentRunsOptions): UseAgentRunsState {
   const conversationId = options?.conversationId
+  const branchId = options?.branchId
+  const includeAllBranches = options?.includeAllBranches
   const botId = options?.botId
   const enabled = options?.enabled ?? true
 
@@ -84,6 +88,8 @@ export function useAgentRuns(options?: UseAgentRunsOptions): UseAgentRunsState {
       const res = await agentsApi.listRuns({
         conversationId: targetConvId,
         botId: botId ?? undefined,
+        ...(branchId !== undefined ? { branchId } : {}),
+        ...(includeAllBranches !== undefined ? { includeAllBranches } : {}),
         limit: 100
       })
 
@@ -116,7 +122,7 @@ export function useAgentRuns(options?: UseAgentRunsOptions): UseAgentRunsState {
         setIsLoading(false)
       }
     }
-  }, [conversationId, botId, enabled])
+  }, [conversationId, botId, branchId, includeAllBranches, enabled])
 
   useEffect(() => {
     if (!conversationId || !enabled) {
@@ -135,6 +141,8 @@ export function useAgentRuns(options?: UseAgentRunsOptions): UseAgentRunsState {
         const res = await agentsApi.listRuns({
           conversationId: targetConvId,
           botId: botId ?? undefined,
+          ...(branchId !== undefined ? { branchId } : {}),
+          ...(includeAllBranches !== undefined ? { includeAllBranches } : {}),
           limit: 100
         })
 
@@ -179,7 +187,7 @@ export function useAgentRuns(options?: UseAgentRunsOptions): UseAgentRunsState {
     return () => {
       isCurrent = false
     }
-  }, [conversationId, botId, enabled])
+  }, [conversationId, botId, branchId, includeAllBranches, enabled])
 
   const loadToolEventsForRun = useCallback(
     async (agentRunId: string): Promise<readonly ToolEventDto[]> => {

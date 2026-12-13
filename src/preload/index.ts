@@ -59,18 +59,39 @@ import {
   type BotApi,
   type BotDto,
   type CreateBotRequest,
+  type BranchBotRequest,
   type UpdateBotRequest,
   type ListBotsRequest,
   type DeleteBotResultDto,
   BotBridgeError,
+  BOT_FILE_IPC_CHANNELS,
+  BotFileBridgeError,
+  type BotFileApi,
+  type BotFileConnectionDto,
+  type ConnectBotFileRequest,
+  type DisconnectBotFileRequest,
+  type DisconnectBotFileResultDto,
+  type UpdateBotFileConnectionRoleRequest,
+  type SetBotFileAccessModeRequest,
+  type SetBotFileAccessModeResultDto,
   CONVERSATION_IPC_CHANNELS,
   type ConversationApi,
   type ConversationDto,
   type ConversationSegmentDto,
+  type ConversationBranchDto,
+  type ConversationBranchWorkspaceDto,
   type BotConversationWorkspaceDto,
   type ClearConversationRequest,
   type ClearConversationPreviewDto,
   type ClearConversationResultDto,
+  type ListBranchesRequest,
+  type CreateBranchRequest,
+  type OpenBranchRequest,
+  type RenameBranchRequest,
+  type GetBranchDeletionPreviewRequest,
+  type DeleteBranchRequest,
+  type DeleteBranchPreviewDto,
+  type DeleteBranchResultDto,
   type GetConversationForBotRequest,
   type GetSegmentsRequest,
   type MessageDto,
@@ -718,6 +739,14 @@ export function createBotsApi(ipc: typeof ipcRenderer): BotApi {
       }
     },
 
+    branch: async (request: BranchBotRequest): Promise<BotDto> => {
+      try {
+        return await ipc.invoke(BOT_IPC_CHANNELS.BRANCH, request)
+      } catch (err) {
+        throw normalizeBotBridgeError(err)
+      }
+    },
+
     update: async (botId: string, request: UpdateBotRequest): Promise<BotDto> => {
       try {
         return await ipc.invoke(BOT_IPC_CHANNELS.UPDATE, { id: botId, input: request })
@@ -1082,6 +1111,7 @@ export function createConversationApi(ipc: typeof ipcRenderer): ConversationApi 
         {
           requestId,
           conversationId: request.conversationId,
+          ...(request.branchId !== undefined ? { branchId: request.branchId } : {}),
           content: request.content,
           contentFormat: request.contentFormat
         },
@@ -1091,7 +1121,12 @@ export function createConversationApi(ipc: typeof ipcRenderer): ConversationApi 
     },
 
     retryLastUserMessage: async (
-      request: { conversationId: string; messageId?: string; requestId?: string },
+      request: {
+        conversationId: string
+        branchId?: string | null
+        messageId?: string
+        requestId?: string
+      },
       onEvent?: (event: PublicConversationTurnEvent) => void
     ): Promise<ConversationTurnResultDto> => {
       const requestId = request.requestId ?? crypto.randomUUID()
@@ -1101,6 +1136,7 @@ export function createConversationApi(ipc: typeof ipcRenderer): ConversationApi 
         {
           requestId,
           conversationId: request.conversationId,
+          ...(request.branchId !== undefined ? { branchId: request.branchId } : {}),
           messageId: request.messageId
         },
         requestId,
@@ -1122,6 +1158,59 @@ export function createConversationApi(ipc: typeof ipcRenderer): ConversationApi 
     ): Promise<ResolvedCitationTargetDto> => {
       try {
         return await ipc.invoke(CONVERSATION_IPC_CHANNELS.RESOLVE_CITATION, request)
+      } catch (err) {
+        throw normalizeConversationBridgeError(err)
+      }
+    },
+
+    listBranches: async (
+      request: ListBranchesRequest | string
+    ): Promise<readonly ConversationBranchDto[]> => {
+      try {
+        const payload = typeof request === 'string' ? { conversationId: request } : request
+        return await ipc.invoke(CONVERSATION_IPC_CHANNELS.LIST_BRANCHES, payload)
+      } catch (err) {
+        throw normalizeConversationBridgeError(err)
+      }
+    },
+
+    createBranch: async (request: CreateBranchRequest): Promise<ConversationBranchDto> => {
+      try {
+        return await ipc.invoke(CONVERSATION_IPC_CHANNELS.CREATE_BRANCH, request)
+      } catch (err) {
+        throw normalizeConversationBridgeError(err)
+      }
+    },
+
+    openBranch: async (request: OpenBranchRequest): Promise<ConversationBranchWorkspaceDto> => {
+      try {
+        return await ipc.invoke(CONVERSATION_IPC_CHANNELS.OPEN_BRANCH, request)
+      } catch (err) {
+        throw normalizeConversationBridgeError(err)
+      }
+    },
+
+    renameBranch: async (request: RenameBranchRequest): Promise<ConversationBranchDto> => {
+      try {
+        return await ipc.invoke(CONVERSATION_IPC_CHANNELS.RENAME_BRANCH, request)
+      } catch (err) {
+        throw normalizeConversationBridgeError(err)
+      }
+    },
+
+    getBranchDeletionPreview: async (
+      request: GetBranchDeletionPreviewRequest
+    ): Promise<DeleteBranchPreviewDto> => {
+      try {
+        return await ipc.invoke(CONVERSATION_IPC_CHANNELS.GET_BRANCH_DELETION_PREVIEW, request)
+      } catch (err) {
+        throw normalizeConversationBridgeError(err)
+      }
+    },
+
+    deleteBranch: async (request: DeleteBranchRequest): Promise<DeleteBranchResultDto> => {
+      try {
+        return await ipc.invoke(CONVERSATION_IPC_CHANNELS.DELETE_BRANCH, request)
       } catch (err) {
         throw normalizeConversationBridgeError(err)
       }
@@ -1394,6 +1483,88 @@ export function createBotMemoriesApi(ipc: typeof ipcRenderer): BotMemoryApi {
         return await ipc.invoke(BOT_MEMORY_IPC_CHANNELS.COUNT, { botId })
       } catch (err) {
         throw normalizeBotMemoryBridgeError(err)
+      }
+    }
+  }
+}
+
+export function normalizeBotFileBridgeError(error: unknown): BotFileBridgeError {
+  if (error instanceof BotFileBridgeError) {
+    return error
+  }
+  const rawMsg = error instanceof Error ? error.message : String(error)
+  const jsonMatch = rawMsg.match(/\{[\s\S]*"code"[\s\S]*"message"[\s\S]*\}/)
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        code?: string
+        message?: string
+      }
+      if (parsed.code && parsed.message) {
+        return new BotFileBridgeError(parsed.message, parsed.code)
+      }
+    } catch {
+      // Fall through to default normalization
+    }
+  }
+
+  return new BotFileBridgeError(rawMsg, 'BOT_FILE_ERROR')
+}
+
+/**
+ * Creates the typed BotFileApi bridge wrapping ipcRenderer.
+ */
+export function createBotFilesApi(ipc: typeof ipcRenderer): BotFileApi {
+  return {
+    listByKnowledgeBase: async (): Promise<readonly BotFileConnectionDto[]> => {
+      try {
+        return await ipc.invoke(BOT_FILE_IPC_CHANNELS.LIST_BY_KB)
+      } catch (err) {
+        throw normalizeBotFileBridgeError(err)
+      }
+    },
+
+    listByBot: async (botId: string): Promise<readonly BotFileConnectionDto[]> => {
+      try {
+        return await ipc.invoke(BOT_FILE_IPC_CHANNELS.LIST_BY_BOT, { botId })
+      } catch (err) {
+        throw normalizeBotFileBridgeError(err)
+      }
+    },
+
+    connect: async (request: ConnectBotFileRequest): Promise<BotFileConnectionDto> => {
+      try {
+        return await ipc.invoke(BOT_FILE_IPC_CHANNELS.CONNECT, request)
+      } catch (err) {
+        throw normalizeBotFileBridgeError(err)
+      }
+    },
+
+    disconnect: async (request: DisconnectBotFileRequest): Promise<DisconnectBotFileResultDto> => {
+      try {
+        return await ipc.invoke(BOT_FILE_IPC_CHANNELS.DISCONNECT, request)
+      } catch (err) {
+        throw normalizeBotFileBridgeError(err)
+      }
+    },
+
+    updateRole: async (
+      request: UpdateBotFileConnectionRoleRequest
+    ): Promise<BotFileConnectionDto> => {
+      try {
+        return await ipc.invoke(BOT_FILE_IPC_CHANNELS.UPDATE_ROLE, request)
+      } catch (err) {
+        throw normalizeBotFileBridgeError(err)
+      }
+    },
+
+    setAccessMode: async (
+      request: SetBotFileAccessModeRequest
+    ): Promise<SetBotFileAccessModeResultDto> => {
+      try {
+        return await ipc.invoke(BOT_FILE_IPC_CHANNELS.SET_ACCESS_MODE, request)
+      } catch (err) {
+        throw normalizeBotFileBridgeError(err)
       }
     }
   }
@@ -1930,6 +2101,7 @@ export const api = {
   knowledgeBases: createKnowledgeBasesApi(ipcRenderer),
   knowledgeDocuments: createKnowledgeDocumentsApi(ipcRenderer),
   bots: createBotsApi(ipcRenderer),
+  botFiles: createBotFilesApi(ipcRenderer),
   botMemories: createBotMemoriesApi(ipcRenderer),
   memories: createBotMemoriesApi(ipcRenderer),
   conversation: createConversationApi(ipcRenderer),

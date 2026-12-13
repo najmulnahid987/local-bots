@@ -5,6 +5,7 @@ import {
   type MigratedTestDatabaseContext
 } from '../../database/testing/test-database'
 import { KnowledgeSourceRepository } from '../../database/repositories/knowledge-source-repository'
+import { BotFileConnectionRepository } from '../../database/repositories/bot-file-connection-repository'
 import { ToolRegistry } from '../tool-registry'
 import {
   ListKnowledgeSourcesTool,
@@ -252,5 +253,35 @@ describe('ListKnowledgeSourcesTool (Phase 8 Step 8.2)', () => {
     expect(serialized).not.toContain('originals/')
     expect(serialized).not.toContain('workspace.db')
     expect(serialized).not.toContain('documents/')
+  })
+
+  it('8. enforces selected_documents filtering in list_knowledge_sources and returns 0 when unconnected', async () => {
+    const connRepo = new BotFileConnectionRepository(testContext.db)
+    testContext.botRepo.update(botAId, kbAId, { fileAccessMode: 'selected_documents' })
+
+    const emptyRes = await registry.execute({
+      toolName: 'list_knowledge_sources',
+      botId: botAId,
+      rawArguments: {}
+    })
+    const emptyData = emptyRes.result as ListKnowledgeSourcesResult
+    expect(emptyData.totalSources).toBe(0)
+    expect(emptyData.sources).toEqual([])
+
+    connRepo.connect({
+      botId: botAId,
+      knowledgeBaseId: kbAId,
+      sourceId: sourceA1Id,
+      connectionRole: 'prioritized'
+    })
+
+    const filteredRes = await registry.execute({
+      toolName: 'list_knowledge_sources',
+      botId: botAId,
+      rawArguments: {}
+    })
+    const filteredData = filteredRes.result as ListKnowledgeSourcesResult
+    expect(filteredData.totalSources).toBe(1)
+    expect(filteredData.sources.map((s) => s.sourceId)).toEqual([sourceA1Id])
   })
 })

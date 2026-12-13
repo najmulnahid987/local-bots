@@ -2,14 +2,18 @@ import { describe, it, expect } from 'vitest'
 import {
   EXPORT_ARCHIVE_FORMAT,
   EXPORT_ARCHIVE_SCHEMA_VERSION,
+  SUPPORTED_EXPORT_SCHEMA_VERSIONS,
   exportKnowledgeBaseRequestSchema,
   exportManifestDtoSchema,
   exportKnowledgeBaseDtoSchema,
   exportBotDtoSchema,
+  exportBotFileConnectionsFileSchema,
   exportBotMemoryDtoSchema,
   exportKnowledgeSourceDtoSchema,
   exportConversationDtoSchema,
+  exportConversationBranchesFileSchema,
   exportMessageDtoSchema,
+  exportAgentRunDtoSchema,
   exportKnowledgeBaseResultDtoSchema,
   importPreviewDtoSchema,
   executeImportRequestSchema,
@@ -302,5 +306,88 @@ describe('export-archive shared contracts', () => {
       sessionId: validUuid
     }
     expect(cancelImportRequestSchema.safeParse(validCancel).success).toBe(true)
+  })
+
+  it('validates 1.3.0 Bot lineage, Bot-File connections, Conversation branches, branchId messages and agent runs', () => {
+    expect(EXPORT_ARCHIVE_SCHEMA_VERSION).toBe('1.3.0')
+    expect(SUPPORTED_EXPORT_SCHEMA_VERSIONS).toEqual(['1.0.0', '1.1.0', '1.2.0', '1.3.0'])
+
+    const childBot = {
+      id: validUuid,
+      name: 'Child Bot',
+      description: 'Branched',
+      systemPrompt: 'System',
+      modelId: 'gpt-4o',
+      status: 'active',
+      responsePolicy: 'strict_kb_only',
+      fileAccessMode: 'selected_documents',
+      parentBotId: validUuid,
+      parentBotNameSnapshot: 'Parent Bot',
+      branchedAt: 1700000000000,
+      toolPermissions: ['search_knowledge_base'],
+      createdAt: 1700000000000,
+      updatedAt: 1700000000000
+    }
+    expect(exportBotDtoSchema.safeParse(childBot).success).toBe(true)
+
+    const connectionsFile = {
+      botFileConnections: [
+        {
+          id: validUuid,
+          botId: validUuid,
+          knowledgeBaseId: validUuid,
+          sourceId: validUuid,
+          connectionRole: 'prioritized',
+          createdAt: 1700000000000
+        }
+      ]
+    }
+    expect(exportBotFileConnectionsFileSchema.safeParse(connectionsFile).success).toBe(true)
+
+    const branchesFile = {
+      branches: [
+        {
+          id: validUuid,
+          conversationId: validUuid,
+          botId: validUuid,
+          knowledgeBaseId: validUuid,
+          parentBranchId: null,
+          forkMessageId: validUuid,
+          forkMessageCreatedAt: 1700000000000,
+          title: 'Local Architecture',
+          createdAt: 1700000000000,
+          updatedAt: 1700000001000
+        }
+      ]
+    }
+    expect(exportConversationBranchesFileSchema.safeParse(branchesFile).success).toBe(true)
+
+    expect(
+      exportMessageDtoSchema.safeParse({
+        id: validUuid,
+        conversationId: validUuid,
+        segmentId: validUuid,
+        branchId: validUuid,
+        role: 'assistant',
+        content: 'Branch reply',
+        contentFormat: 'markdown',
+        createdAt: 1700000000000
+      }).success
+    ).toBe(true)
+
+    expect(
+      exportAgentRunDtoSchema.safeParse({
+        id: validUuid,
+        botId: validUuid,
+        conversationId: validUuid,
+        branchId: validUuid,
+        status: 'completed',
+        selectedModel: 'gpt-4o',
+        iterationCount: 2,
+        errorSummary: null,
+        startedAt: 1700000000000,
+        completedAt: 1700000005000
+      }).success
+    ).toBe(true)
   })
 })

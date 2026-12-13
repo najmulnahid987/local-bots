@@ -5,29 +5,58 @@ import {
   type BotConversationWorkspaceDto,
   type ClearConversationPreviewDto,
   type ClearConversationResultDto,
+  type ConversationBranchDto,
+  type ConversationBranchWorkspaceDto,
+  type CreateBranchRequest,
+  type DeleteBranchPreviewDto,
+  type DeleteBranchRequest,
+  type DeleteBranchResultDto,
   type MessageDto,
+  type OpenBranchRequest,
+  type RenameBranchRequest,
   type CreateConversationRequest,
   type ListConversationsRequest,
   type DeleteConversationResultDto,
   type ResolveCitationRequest,
   type ResolvedCitationTargetDto,
+  branchIdSchema,
+  createBranchRequestSchema,
+  openBranchRequestSchema,
+  renameBranchRequestSchema,
+  getBranchDeletionPreviewRequestSchema,
+  deleteBranchRequestSchema,
   createConversationRequestSchema,
   conversationTitleSchema,
   conversationIdSchema,
   orderMessagesRespectingSegments
 } from '../../shared/conversations'
+import { isSupportedDocumentFormat } from '../../shared/knowledge-documents'
+import { extractChunkLocationMetadata } from '../../shared/citation-location'
 import { botIdSchema } from '../../shared/bots'
 import { idSchema, RepositoryError, ValidationError } from '../database/repositories/types'
 import { ConversationRepository } from '../database/repositories/conversation-repository'
+import { ConversationBranchRepository } from '../database/repositories/conversation-branch-repository'
 import { MessageRepository } from '../database/repositories/message-repository'
 import { BotRepository } from '../database/repositories/bot-repository'
 import { KnowledgeSourceRepository } from '../database/repositories/knowledge-source-repository'
+import {
+  BotFileAccessService,
+  createBotFileAccessServiceFromSourceRepo
+} from './bot-file-access-service'
+import {
+  ConversationTimelineError,
+  ConversationTimelineResolver
+} from './conversation-timeline-resolver'
 import { ActiveWorkspaceContext, type SessionId } from './active-workspace-context'
 
 export type ConversationManagerErrorCode =
   | 'NO_ACTIVE_WORKSPACE'
   | 'CONVERSATION_NOT_FOUND'
   | 'CONVERSATION_ARCHIVED'
+  | 'BRANCH_NOT_FOUND'
+  | 'BRANCH_CONVERSATION_MISMATCH'
+  | 'FORK_MESSAGE_INVALID'
+  | 'INVALID_LINEAGE'
   | 'BOT_NOT_FOUND'
   | 'BOT_MISMATCH'
   | 'BOT_ARCHIVED'
@@ -53,9 +82,12 @@ export class ConversationManagerError extends Error {
 
 export interface ConversationManagerServiceOptions {
   readonly conversationRepo?: ConversationRepository
+  readonly branchRepo?: ConversationBranchRepository
   readonly messageRepo?: MessageRepository
   readonly botRepo?: BotRepository
   readonly sourceRepo?: KnowledgeSourceRepository
+  readonly fileAccessService?: BotFileAccessService
+  readonly timelineResolver?: ConversationTimelineResolver
   readonly activeContext?: ActiveWorkspaceContext
   readonly db?: Database.Database
 }
@@ -73,9 +105,12 @@ export interface ConversationManagerServiceOptions {
  */
 export class ConversationManagerService {
   private readonly conversationRepo: ConversationRepository
+  private readonly branchRepo: ConversationBranchRepository | null
   private readonly messageRepo: MessageRepository
   private readonly botRepo: BotRepository
   private readonly sourceRepo?: KnowledgeSourceRepository
+  private readonly fileAccessService: BotFileAccessService | null
+  private readonly timelineResolver: ConversationTimelineResolver | null
   private readonly activeContext?: ActiveWorkspaceContext
   private readonly db?: Database.Database
 
@@ -118,7 +153,30 @@ export class ConversationManagerService {
       this.sourceRepo = options.sourceRepo
     }
 
+    if (options.fileAccessService) {
+      this.fileAccessService = options.fileAccessService
+    } else if (options.db) {
+      this.fileAccessService = new BotFileAccessService({
+        db: options.db,
+        botRepo: this.botRepo,
+        sourceRepo: this.sourceRepo
+      })
+    } else if (this.sourceRepo) {
+      this.fileAccessService = createBotFileAccessServiceFromSourceRepo(this.sourceRepo)
+    } else {
+      this.fileAccessService = null
+    }
+
     this.activeContext = options.activeContext
+    const inferredDb =
+      options.db ??
+      (this.conversationRepo as unknown as { db?: Database.Database })?.db ??
+      (this.messageRepo as unknown as { db?: Database.Database })?.db
+    this.branchRepo =
+      options.branchRepo ?? (inferredDb ? new ConversationBranchRepository(inferredDb) : null)
+    this.timelineResolver =
+      options.timelineResolver ??
+      (inferredDb ? new ConversationTimelineResolver(inferredDb) : null)
   }
 
   /**
@@ -276,10 +334,14 @@ export class ConversationManagerService {
         limit: 10000
       })
       const messages = orderMessagesRespectingSegments(rawMessages, segments)
+      const branches = this.branchRepo
+        ? this.branchRepo.listByConversation(conversation.id, bot.id, activeKbId)
+        : []
 
       return {
         conversation,
         segments,
+        branches,
         messages,
         ...(recoveredFromMissingInvariant ? { recoveredFromMissingInvariant: true } : {})
       }
@@ -354,6 +416,8 @@ export class ConversationManagerService {
       botName: bot.name,
       messageCount: stats.messageCount,
       segmentCount: stats.segmentCount,
+      branchCount: stats.branchCount,
+      branchMessageCount: stats.branchMessageCount,
       agentRunCount: stats.agentRunCount,
       toolEventCount: stats.toolEventCount,
       isBlocked,
@@ -524,9 +588,18 @@ export class ConversationManagerService {
   public getMessages(
     sessionId: SessionId,
     conversationId: string,
-    options?: { limit?: number; offset?: number }
+    options?: { branchId?: string | null; limit?: number; offset?: number }
   ): MessageDto[] {
     this.assertValidUuid(conversationId, 'Conversation')
+    if (options?.branchId !== undefined && options.branchId !== null) {
+      const branchParse = branchIdSchema.safeParse(options.branchId)
+      if (!branchParse.success) {
+        throw new ConversationManagerError(
+          `Invalid Branch ID: '${options.branchId}'.`,
+          'INVALID_INPUT'
+        )
+      }
+    }
     const activeKbId = this.getActiveKnowledgeBaseId(sessionId)
 
     const conversation = this.conversationRepo.getByIdOnly(conversationId)
@@ -546,13 +619,21 @@ export class ConversationManagerService {
     }
 
     try {
-      return this.messageRepo.listByConversation(
-        conversationId,
-        conversation.botId,
-        activeKbId,
-        options
-      )
+      if (this.timelineResolver && options?.branchId) {
+        const timeline = this.timelineResolver.resolveEffectiveTimeline(
+          conversationId,
+          options.branchId
+        )
+        const offset = Math.max(0, options.offset ?? 0)
+        const limit =
+          options.limit !== undefined ? Math.max(1, Math.min(options.limit, 10000)) : 10000
+        return timeline.slice(offset, offset + limit)
+      }
+      return this.messageRepo.listByConversation(conversationId, conversation.botId, activeKbId, options)
     } catch (err) {
+      if (err instanceof ConversationTimelineError) {
+        throw new ConversationManagerError(err.message, err.code)
+      }
       if (err instanceof ValidationError) {
         throw new ConversationManagerError(err.message, 'INVALID_INPUT')
       }
@@ -561,6 +642,394 @@ export class ConversationManagerService {
         'PERSISTENCE_ERROR'
       )
     }
+  }
+
+  /**
+   * Lists all branches inside a Bot's canonical conversation in the active Knowledge Base.
+   */
+  public listBranches(sessionId: SessionId, conversationId: string): ConversationBranchDto[] {
+    this.assertValidUuid(conversationId, 'Conversation')
+    const { conversation, bot, activeKbId } = this.requireActiveOwnedConversation(
+      sessionId,
+      conversationId
+    )
+    if (!this.branchRepo) {
+      return []
+    }
+    try {
+      return this.branchRepo.listByConversation(conversation.id, bot.id, activeKbId)
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        throw new ConversationManagerError(err.message, 'INVALID_INPUT')
+      }
+      throw new ConversationManagerError(
+        `Failed to list conversation branches: ${err instanceof Error ? err.message : String(err)}`,
+        'PERSISTENCE_ERROR'
+      )
+    }
+  }
+
+  /**
+   * Creates an independent conversation branch from a persisted message in the active parent timeline.
+   */
+  public createBranch(
+    sessionId: SessionId,
+    request: CreateBranchRequest
+  ): ConversationBranchDto {
+    const parseResult = createBranchRequestSchema.safeParse(request)
+    if (!parseResult.success) {
+      const msg = parseResult.error.issues.map((i) => i.message).join('; ')
+      throw new ConversationManagerError(`Invalid create branch payload: ${msg}`, 'INVALID_INPUT')
+    }
+    const validated = parseResult.data
+    const { conversation, bot, activeKbId } = this.requireActiveOwnedConversation(
+      sessionId,
+      validated.conversationId
+    )
+
+    if (bot.status === 'archived') {
+      throw new ConversationManagerError(
+        `Cannot create branch: Bot '${bot.name}' is archived.`,
+        'BOT_ARCHIVED'
+      )
+    }
+    if (conversation.archivedAt !== null) {
+      throw new ConversationManagerError(
+        `Cannot create branch: conversation '${conversation.title}' is archived.`,
+        'CONVERSATION_ARCHIVED'
+      )
+    }
+    if (!this.branchRepo || !this.timelineResolver) {
+      throw new ConversationManagerError(
+        'Database connection is required to create conversation branches.',
+        'INTERNAL_ERROR'
+      )
+    }
+
+    try {
+      const forkMessage = this.timelineResolver.assertValidBranchFork(
+        conversation.id,
+        validated.parentBranchId ?? null,
+        validated.forkMessageId
+      )
+
+      return this.branchRepo.create({
+        conversationId: conversation.id,
+        botId: bot.id,
+        knowledgeBaseId: activeKbId,
+        parentBranchId: validated.parentBranchId ?? null,
+        forkMessageId: forkMessage.id,
+        forkMessageCreatedAt: forkMessage.createdAt,
+        title: validated.title
+      })
+    } catch (err) {
+      if (err instanceof ConversationManagerError) throw err
+      if (err instanceof ConversationTimelineError) {
+        throw new ConversationManagerError(err.message, err.code)
+      }
+      if (err instanceof ValidationError) {
+        throw new ConversationManagerError(err.message, 'INVALID_INPUT')
+      }
+      throw new ConversationManagerError(
+        `Failed to create conversation branch: ${err instanceof Error ? err.message : String(err)}`,
+        'PERSISTENCE_ERROR'
+      )
+    }
+  }
+
+  /**
+   * Opens either the canonical Main Trunk (branchId = null) or a branch,
+   * returning its resolved effective timeline without duplicating shared message prefixes.
+   */
+  public openBranch(
+    sessionId: SessionId,
+    request: OpenBranchRequest
+  ): ConversationBranchWorkspaceDto {
+    const parseResult = openBranchRequestSchema.safeParse(request)
+    if (!parseResult.success) {
+      const msg = parseResult.error.issues.map((i) => i.message).join('; ')
+      throw new ConversationManagerError(`Invalid open branch payload: ${msg}`, 'INVALID_INPUT')
+    }
+    const validated = parseResult.data
+    const { conversation, bot, activeKbId } = this.requireActiveOwnedConversation(
+      sessionId,
+      validated.conversationId
+    )
+    if (!this.branchRepo || !this.timelineResolver) {
+      throw new ConversationManagerError(
+        'Database connection is required to open conversation branches.',
+        'INTERNAL_ERROR'
+      )
+    }
+
+    try {
+      const targetBranchId = validated.branchId ?? null
+      let activeBranch: ConversationBranchDto | null = null
+      if (targetBranchId) {
+        activeBranch = this.branchRepo.getById(targetBranchId, conversation.id)
+        if (!activeBranch) {
+          throw new ConversationManagerError(
+            `Conversation branch '${targetBranchId}' was not found.`,
+            'BRANCH_NOT_FOUND'
+          )
+        }
+      }
+
+      const segments = this.conversationRepo.getSegments(conversation.id)
+      const branches = this.branchRepo.listByConversation(conversation.id, bot.id, activeKbId)
+      const messages = this.timelineResolver.resolveEffectiveTimeline(
+        conversation.id,
+        targetBranchId
+      )
+
+      return {
+        conversation,
+        segments,
+        branches,
+        activeBranch,
+        messages
+      }
+    } catch (err) {
+      if (err instanceof ConversationManagerError) throw err
+      if (err instanceof ConversationTimelineError) {
+        throw new ConversationManagerError(err.message, err.code)
+      }
+      throw new ConversationManagerError(
+        `Failed to open conversation branch: ${err instanceof Error ? err.message : String(err)}`,
+        'PERSISTENCE_ERROR'
+      )
+    }
+  }
+
+  /**
+   * Renames a conversation branch without altering lineage or messages.
+   */
+  public renameBranch(sessionId: SessionId, request: RenameBranchRequest): ConversationBranchDto {
+    const parseResult = renameBranchRequestSchema.safeParse(request)
+    if (!parseResult.success) {
+      const msg = parseResult.error.issues.map((i) => i.message).join('; ')
+      throw new ConversationManagerError(`Invalid rename branch payload: ${msg}`, 'INVALID_INPUT')
+    }
+    const validated = parseResult.data
+    const { conversation, bot } = this.requireActiveOwnedConversation(
+      sessionId,
+      validated.conversationId
+    )
+    if (bot.status === 'archived') {
+      throw new ConversationManagerError(
+        `Cannot rename branch: Bot '${bot.name}' is archived.`,
+        'BOT_ARCHIVED'
+      )
+    }
+    if (conversation.archivedAt !== null) {
+      throw new ConversationManagerError(
+        `Conversation '${conversation.title}' is archived.`,
+        'CONVERSATION_ARCHIVED'
+      )
+    }
+    if (!this.branchRepo) {
+      throw new ConversationManagerError(
+        'Database connection is required to rename conversation branches.',
+        'INTERNAL_ERROR'
+      )
+    }
+
+    try {
+      const updated = this.branchRepo.rename(
+        validated.branchId,
+        conversation.id,
+        validated.title
+      )
+      if (!updated) {
+        throw new ConversationManagerError(
+          `Conversation branch '${validated.branchId}' was not found.`,
+          'BRANCH_NOT_FOUND'
+        )
+      }
+      return updated
+    } catch (err) {
+      if (err instanceof ConversationManagerError) throw err
+      if (err instanceof ValidationError) {
+        throw new ConversationManagerError(err.message, 'INVALID_INPUT')
+      }
+      throw new ConversationManagerError(
+        `Failed to rename conversation branch: ${err instanceof Error ? err.message : String(err)}`,
+        'PERSISTENCE_ERROR'
+      )
+    }
+  }
+
+  /**
+   * Computes a non-destructive preview of cascading branch subtree deletion.
+   */
+  public getBranchDeletionPreview(
+    sessionId: SessionId,
+    request: DeleteBranchRequest,
+    activeLocks?: { readonly isGenerating?: boolean; readonly isDeleting?: boolean }
+  ): DeleteBranchPreviewDto {
+    const parseResult = getBranchDeletionPreviewRequestSchema.safeParse(request)
+    if (!parseResult.success) {
+      const msg = parseResult.error.issues.map((i) => i.message).join('; ')
+      throw new ConversationManagerError(`Invalid branch preview payload: ${msg}`, 'INVALID_INPUT')
+    }
+    const validated = parseResult.data
+    const { conversation, bot } = this.requireActiveOwnedConversation(
+      sessionId,
+      validated.conversationId
+    )
+    if (!this.branchRepo) {
+      throw new ConversationManagerError(
+        'Database connection is required to preview branch deletion.',
+        'INTERNAL_ERROR'
+      )
+    }
+
+    const stats = this.branchRepo.getDeletionPreviewStats(validated.branchId, conversation.id)
+    if (!stats) {
+      throw new ConversationManagerError(
+        `Conversation branch '${validated.branchId}' was not found.`,
+        'BRANCH_NOT_FOUND'
+      )
+    }
+
+    let isBlocked = false
+    let blockReason: string | undefined
+    if (activeLocks?.isGenerating) {
+      isBlocked = true
+      blockReason = 'Stop active generation in this branch before deleting it.'
+    } else if (activeLocks?.isDeleting) {
+      isBlocked = true
+      blockReason = 'Another deletion is currently in progress.'
+    } else if (stats.activeAgentRunCount > 0) {
+      isBlocked = true
+      blockReason = 'Stop active Agent Tasks in this branch before deleting it.'
+    } else if (bot.status === 'archived') {
+      isBlocked = true
+      blockReason = 'Cannot delete branches while this Bot is archived.'
+    } else if (conversation.archivedAt !== null) {
+      isBlocked = true
+      blockReason = 'Cannot delete branches inside an archived conversation.'
+    }
+
+    return {
+      branchId: stats.branchId,
+      conversationId: stats.conversationId,
+      branchTitle: stats.branchTitle,
+      totalBranchCount: stats.totalBranchCount,
+      descendantBranchCount: stats.descendantBranchCount,
+      branchMessageCount: stats.branchMessageCount,
+      agentRunCount: stats.agentRunCount,
+      toolEventCount: stats.toolEventCount,
+      isBlocked,
+      ...(blockReason ? { blockReason } : {})
+    }
+  }
+
+  /**
+   * Resolves all branch IDs in the deletion subtree (used for pre-deletion active turn lock checks).
+   */
+  public getBranchDeletionSubtreeIds(
+    sessionId: SessionId,
+    conversationId: string,
+    branchId: string
+  ): string[] {
+    this.assertValidUuid(conversationId, 'Conversation')
+    this.assertValidUuid(branchId, 'Branch')
+    const { conversation } = this.requireActiveOwnedConversation(sessionId, conversationId)
+    if (!this.branchRepo) {
+      return [branchId]
+    }
+    const ids = this.branchRepo.getSubtreeBranchIds(conversation.id, branchId)
+    if (ids.length === 0) {
+      throw new ConversationManagerError(
+        `Conversation branch '${branchId}' was not found.`,
+        'BRANCH_NOT_FOUND'
+      )
+    }
+    return ids
+  }
+
+  /**
+   * Atomically deletes a conversation branch subtree and its branch-owned messages.
+   */
+  public deleteBranch(sessionId: SessionId, request: DeleteBranchRequest): DeleteBranchResultDto {
+    const parseResult = deleteBranchRequestSchema.safeParse(request)
+    if (!parseResult.success) {
+      const msg = parseResult.error.issues.map((i) => i.message).join('; ')
+      throw new ConversationManagerError(`Invalid delete branch payload: ${msg}`, 'INVALID_INPUT')
+    }
+    const validated = parseResult.data
+    const { conversation, bot } = this.requireActiveOwnedConversation(
+      sessionId,
+      validated.conversationId
+    )
+    if (bot.status === 'archived') {
+      throw new ConversationManagerError(
+        `Cannot delete branch: Bot '${bot.name}' is archived.`,
+        'BOT_ARCHIVED'
+      )
+    }
+    if (conversation.archivedAt !== null) {
+      throw new ConversationManagerError(
+        `Cannot delete branch: conversation '${conversation.title}' is archived.`,
+        'CONVERSATION_ARCHIVED'
+      )
+    }
+    if (!this.branchRepo) {
+      throw new ConversationManagerError(
+        'Database connection is required to delete conversation branches.',
+        'INTERNAL_ERROR'
+      )
+    }
+
+    try {
+      const deleted = this.branchRepo.deleteSubtree(validated.branchId, conversation.id)
+      if (!deleted) {
+        throw new ConversationManagerError(
+          `Conversation branch '${validated.branchId}' was not found.`,
+          'BRANCH_NOT_FOUND'
+        )
+      }
+      return deleted
+    } catch (err) {
+      if (err instanceof ConversationManagerError) throw err
+      if (err instanceof RepositoryError && err.message.toLowerCase().includes('active')) {
+        throw new ConversationManagerError(err.message, 'OPERATION_BLOCKED')
+      }
+      throw new ConversationManagerError(
+        `Failed to delete conversation branch: ${err instanceof Error ? err.message : String(err)}`,
+        'PERSISTENCE_ERROR'
+      )
+    }
+  }
+
+  private requireActiveOwnedConversation(
+    sessionId: SessionId,
+    conversationId: string
+  ): {
+    readonly activeKbId: string
+    readonly conversation: ConversationDto
+    readonly bot: NonNullable<ReturnType<BotRepository['getById']>>
+  } {
+    const activeKbId = this.getActiveKnowledgeBaseId(sessionId)
+
+    const conversation = this.conversationRepo.getByIdOnly(conversationId)
+    if (!conversation || conversation.knowledgeBaseId !== activeKbId) {
+      throw new ConversationManagerError(
+        `Conversation with ID '${conversationId}' was not found.`,
+        'CONVERSATION_NOT_FOUND'
+      )
+    }
+
+    const bot = this.botRepo.getById(conversation.botId, activeKbId)
+    if (!bot) {
+      throw new ConversationManagerError(
+        `Parent Bot of conversation '${conversationId}' does not belong to the active Knowledge Base.`,
+        'BOT_MISMATCH'
+      )
+    }
+
+    return { activeKbId, conversation, bot }
   }
 
   /**
@@ -736,6 +1205,20 @@ export class ConversationManagerService {
       )
     }
 
+    // 3.5. Verify cited source is currently authorized for this Bot (enforces selected_documents policy)
+    if (this.fileAccessService) {
+      const auth = this.fileAccessService.assertSourceAuthorizedForBot(
+        conversation.botId,
+        citation.sourceId
+      )
+      if (!auth.authorized) {
+        throw new ConversationManagerError(
+          `Cited source '${citation.sourceId}' is not authorized for this Bot.`,
+          'CITATION_SOURCE_UNAVAILABLE'
+        )
+      }
+    }
+
     // 4. Verify cited source in database
     if (this.db) {
       const sourceStmt = this.db.prepare(`
@@ -772,8 +1255,9 @@ export class ConversationManagerService {
       }
 
       let parsedHeadingPath: readonly string[] | null = null
+      let parsedMeta: Record<string, unknown> = {}
       try {
-        const parsedMeta = JSON.parse(chunkRow.metadata_json)
+        parsedMeta = JSON.parse(chunkRow.metadata_json) as Record<string, unknown>
         if (Array.isArray(parsedMeta.headingPath)) {
           parsedHeadingPath = parsedMeta.headingPath
         }
@@ -781,16 +1265,32 @@ export class ConversationManagerService {
         // Use fallback from citation DTO
       }
 
+      const resolvedFileType = isSupportedDocumentFormat(sourceRow.file_type)
+        ? sourceRow.file_type
+        : citation.fileType
+      const effectivePageNumber = chunkRow.page_number ?? citation.pageNumber
+      const effectiveHeadingPath = parsedHeadingPath ?? citation.headingPath
+      const locMeta = extractChunkLocationMetadata(
+        resolvedFileType,
+        parsedMeta,
+        effectivePageNumber,
+        effectiveHeadingPath
+      )
+      const finalLineRange = locMeta.lineRange ?? citation.lineRange ?? null
+      const finalLocationLabel = locMeta.locationLabel ?? citation.locationLabel ?? null
+
       return {
         citationNumber: citation.citationNumber,
         sourceId: citation.sourceId,
         chunkId: citation.chunkId,
         knowledgeBaseId: activeKbId,
         fileName: sourceRow.original_file_name,
-        fileType: citation.fileType,
-        pageNumber: chunkRow.page_number ?? citation.pageNumber,
-        headingPath: parsedHeadingPath ?? citation.headingPath,
-        chunkIndex: chunkRow.chunk_index ?? citation.chunkIndex
+        fileType: resolvedFileType,
+        pageNumber: effectivePageNumber,
+        headingPath: effectiveHeadingPath,
+        chunkIndex: chunkRow.chunk_index ?? citation.chunkIndex,
+        ...(finalLineRange ? { lineRange: finalLineRange } : {}),
+        ...(finalLocationLabel ? { locationLabel: finalLocationLabel } : {})
       }
     } else if (this.sourceRepo) {
       const sourceRow = this.sourceRepo.getById(citation.sourceId, activeKbId)
@@ -800,16 +1300,21 @@ export class ConversationManagerService {
           'CITATION_SOURCE_UNAVAILABLE'
         )
       }
+      const resolvedFileType = isSupportedDocumentFormat(sourceRow.file_type)
+        ? sourceRow.file_type
+        : citation.fileType
       return {
         citationNumber: citation.citationNumber,
         sourceId: citation.sourceId,
         chunkId: citation.chunkId,
         knowledgeBaseId: activeKbId,
         fileName: sourceRow.original_file_name,
-        fileType: citation.fileType,
+        fileType: resolvedFileType,
         pageNumber: citation.pageNumber,
         headingPath: citation.headingPath,
-        chunkIndex: citation.chunkIndex
+        chunkIndex: citation.chunkIndex,
+        ...(citation.lineRange ? { lineRange: citation.lineRange } : {}),
+        ...(citation.locationLabel ? { locationLabel: citation.locationLabel } : {})
       }
     } else {
       throw new ConversationManagerError(

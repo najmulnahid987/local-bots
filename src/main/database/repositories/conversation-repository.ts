@@ -385,6 +385,8 @@ export class ConversationRepository {
     readonly conversation: ConversationDto
     readonly messageCount: number
     readonly segmentCount: number
+    readonly branchCount: number
+    readonly branchMessageCount: number
     readonly agentRunCount: number
     readonly toolEventCount: number
     readonly activeAgentRunCount: number
@@ -407,6 +409,20 @@ export class ConversationRepository {
     const segmentCount = (
       this.db
         .prepare('SELECT COUNT(*) as c FROM conversation_segments WHERE conversation_id = ?')
+        .get(conversationId) as { c: number }
+    ).c
+
+    const branchCount = (
+      this.db
+        .prepare('SELECT COUNT(*) as c FROM conversation_branches WHERE conversation_id = ?')
+        .get(conversationId) as { c: number }
+    ).c
+
+    const branchMessageCount = (
+      this.db
+        .prepare(
+          'SELECT COUNT(*) as c FROM messages WHERE conversation_id = ? AND branch_id IS NOT NULL'
+        )
         .get(conversationId) as { c: number }
     ).c
 
@@ -441,6 +457,8 @@ export class ConversationRepository {
       conversation,
       messageCount,
       segmentCount,
+      branchCount,
+      branchMessageCount,
       agentRunCount,
       toolEventCount,
       activeAgentRunCount
@@ -488,17 +506,31 @@ export class ConversationRepository {
           )
         }
 
-        const msgDelResult = this.db
-          .prepare('DELETE FROM messages WHERE conversation_id = ?')
-          .run(conversationId)
-        const deletedMessagesCount = msgDelResult.changes
-
         // Preserve historical Agent Task & tool_events audit trail under bot_id & kb_id,
-        // detaching from the cleared conversation transcript cleanly (conversation_id is nullable)
+        // detaching from the cleared conversation and clearing branch_id cleanly
         const runsDetachResult = this.db
-          .prepare('UPDATE agent_runs SET conversation_id = NULL WHERE conversation_id = ?')
+          .prepare(
+            'UPDATE agent_runs SET conversation_id = NULL, branch_id = NULL WHERE conversation_id = ?'
+          )
           .run(conversationId)
         const preservedAgentRunsCount = runsDetachResult.changes
+
+        const deletedMessagesCount = (
+          this.db
+            .prepare('SELECT COUNT(*) as c FROM messages WHERE conversation_id = ?')
+            .get(conversationId) as { c: number }
+        ).c
+
+        const deletedBranchesCount = (
+          this.db
+            .prepare('SELECT COUNT(*) as c FROM conversation_branches WHERE conversation_id = ?')
+            .get(conversationId) as { c: number }
+        ).c
+
+        this.db.prepare('DELETE FROM messages WHERE conversation_id = ?').run(conversationId)
+        this.db
+          .prepare('DELETE FROM conversation_branches WHERE conversation_id = ?')
+          .run(conversationId)
 
         // Reset historical segment metadata cleanly and recreate fresh active empty segment
         this.db
@@ -547,6 +579,7 @@ export class ConversationRepository {
           conversation: updatedConversation,
           activeSegment,
           deletedMessagesCount,
+          deletedBranchesCount,
           preservedAgentRunsCount
         }
       })

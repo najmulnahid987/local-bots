@@ -15,6 +15,10 @@ import botResponsePoliciesSql from './013_bot_response_policies.sql?raw'
 import addGroqProviderSql from './014_add_groq_provider.sql?raw'
 import addPerplexityProviderSql from './015_add_perplexity_provider.sql?raw'
 import addOllamaLocalProviderSql from './016_add_ollama_local_provider.sql?raw'
+import botLineageSql from './017_bot_lineage.sql?raw'
+import botFileConnectionsSql from './018_bot_file_connections.sql?raw'
+import conversationBranchesSql from './019_conversation_branches.sql?raw'
+import priority1DocumentFormatsSql from './020_priority1_document_formats.sql?raw'
 
 export * from './types'
 export * from './runner'
@@ -123,6 +127,29 @@ export const migrations: readonly Migration[] = [
     version: 16,
     name: 'add_ollama_local_provider',
     sql: addOllamaLocalProviderSql,
+    disableForeignKeysForTableRebuild: true
+  },
+  {
+    version: 17,
+    name: 'bot_lineage',
+    sql: botLineageSql,
+    disableForeignKeysForTableRebuild: true
+  },
+  {
+    version: 18,
+    name: 'bot_file_connections',
+    sql: botFileConnectionsSql
+  },
+  {
+    version: 19,
+    name: 'conversation_branches',
+    sql: conversationBranchesSql,
+    disableForeignKeysForTableRebuild: true
+  },
+  {
+    version: 20,
+    name: 'priority1_document_formats',
+    sql: priority1DocumentFormatsSql,
     disableForeignKeysForTableRebuild: true
   }
 ]

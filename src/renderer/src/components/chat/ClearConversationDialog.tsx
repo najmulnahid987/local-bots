@@ -224,6 +224,16 @@ export function ClearConversationDialog({
                 <li>
                   Messages to clear: <strong>{preview.messageCount}</strong>
                 </li>
+                {(preview.branchCount ?? 0) > 0 && (
+                  <li>
+                    Conversation branches to remove: <strong>{preview.branchCount}</strong>
+                  </li>
+                )}
+                {(preview.branchMessageCount ?? 0) > 0 && (
+                  <li>
+                    Branch messages to clear: <strong>{preview.branchMessageCount}</strong>
+                  </li>
+                )}
                 {preview.segmentCount > 1 && (
                   <li>
                     Historical threads to reset: <strong>{preview.segmentCount}</strong>

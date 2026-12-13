@@ -771,4 +771,293 @@ describe('Universal Structured Document Model (Phase 11 Step 11.2)', () => {
       expect(parsed.id).toBe(universalDoc.id)
     })
   })
+
+  // ==========================================================================
+  // Suite 6: Step 16.2 Backward Compatibility & Structured Provenance
+  // ==========================================================================
+  describe('Suite 6: Step 16.2 Backward Compatibility & Structured Provenance', () => {
+    it('6.1 retains the exact 10 UNIVERSAL_BLOCK_TYPES without adding new block discriminators', () => {
+      expect(UNIVERSAL_BLOCK_TYPES).toEqual([
+        'heading',
+        'paragraph',
+        'list',
+        'table',
+        'code',
+        'page_boundary',
+        'sheet_boundary',
+        'slide_boundary',
+        'image_reference',
+        'unknown'
+      ])
+    })
+
+    it('6.2 deserializes persisted Phase 11 UniversalDocument JSON lacking Step 16.2 optional fields', () => {
+      const legacyPhase11Json = JSON.stringify({
+        id: 'phase11-doc-001',
+        schemaVersion: '1.0',
+        format: 'md',
+        title: 'Legacy Persisted Spec',
+        extractedAt: 1700000000000,
+        text: 'Overview\n\nPersisted before Phase 16 optional location metadata existed.\n\n| Key | Value |\n| --- | --- |\n| mode | local |',
+        warnings: [],
+        blocks: [
+          {
+            id: 'p11-h1',
+            type: 'heading',
+            orderIndex: 0,
+            text: 'Overview',
+            level: 1,
+            headingPath: ['Overview'],
+            location: { lineStart: 1, lineEnd: 1 }
+          },
+          {
+            id: 'p11-p1',
+            type: 'paragraph',
+            orderIndex: 1,
+            text: 'Persisted before Phase 16 optional location metadata existed.',
+            location: { lineStart: 3, lineEnd: 3, offsetStart: 12, offsetEnd: 70 }
+          },
+          {
+            id: 'p11-t1',
+            type: 'table',
+            orderIndex: 2,
+            text: '| Key | Value |\n| --- | --- |\n| mode | local |',
+            headers: ['Key', 'Value'],
+            rows: [['mode', 'local']],
+            rowCount: 1,
+            columnCount: 2,
+            location: { lineStart: 5, lineEnd: 7 }
+          }
+        ],
+        sections: [
+          {
+            id: 'sec-1',
+            heading: 'Overview',
+            level: 1,
+            headingPath: ['Overview'],
+            blockIds: ['p11-h1', 'p11-p1', 'p11-t1']
+          }
+        ],
+        extractor: {
+          id: 'markdown-extractor',
+          name: 'MarkdownExtractor',
+          version: '1.0.0'
+        },
+        quality: {
+          fidelity: 'high',
+          isLossy: false,
+          isOcr: false
+        },
+        metadata: {}
+      })
+
+      const parsed = deserializeUniversalDocument(legacyPhase11Json)
+      expect(parsed.id).toBe('phase11-doc-001')
+      expect(parsed.blocks).toHaveLength(3)
+      expect(parsed.blocks[1].location?.jsonPath).toBeUndefined()
+      expect(parsed.blocks[1].location?.symbolName).toBeUndefined()
+      expect(parsed.blocks[1].location?.mimePartId).toBeUndefined()
+    })
+
+    it('6.3 validates and round-trips structured provenance fields across future format categories', () => {
+      const doc: UniversalDocument = {
+        id: 'provenance-doc-16-2',
+        format: 'txt',
+        extractedAt: 1700000000000,
+        text: 'Provenance Contract Doc',
+        warnings: [],
+        blocks: [
+          {
+            id: 'prov-json',
+            type: 'code',
+            orderIndex: 0,
+            text: '{"port": 8080}',
+            code: '{"port": 8080}',
+            language: 'json',
+            location: {
+              lineStart: 1,
+              lineEnd: 1,
+              jsonPath: '$.server',
+              recordIndex: 1
+            }
+          },
+          {
+            id: 'prov-xml',
+            type: 'code',
+            orderIndex: 1,
+            text: '<ns:item id="a"/>',
+            code: '<ns:item id="a"/>',
+            language: 'xml',
+            location: {
+              xpath: '/ns:root/ns:item[1]',
+              xmlTag: 'ns:item',
+              xmlNamespace: 'urn:example:ns'
+            }
+          },
+          {
+            id: 'prov-cfg',
+            type: 'code',
+            orderIndex: 2,
+            text: 'timeout = 30',
+            code: 'timeout = 30',
+            language: 'toml',
+            location: {
+              configPath: 'database.pool.timeout',
+              sectionName: 'database.pool'
+            }
+          },
+          {
+            id: 'prov-code',
+            type: 'code',
+            orderIndex: 3,
+            text: 'function resolveRoute() {}',
+            code: 'function resolveRoute() {}',
+            language: 'typescript',
+            location: {
+              symbolName: 'resolveRoute',
+              symbolKind: 'function',
+              scopePath: 'Router.resolveRoute',
+              declarationLineStart: 10,
+              declarationLineEnd: 24
+            }
+          },
+          {
+            id: 'prov-log',
+            type: 'paragraph',
+            orderIndex: 4,
+            text: '2026-12-01T10:00:00Z ERROR AuthService Token expired',
+            location: {
+              timestamp: '2026-12-01T10:00:00Z',
+              logLevel: 'ERROR',
+              logger: 'AuthService',
+              traceId: 'trace-123',
+              correlationId: 'corr-456',
+              eventIndex: 42
+            }
+          },
+          {
+            id: 'prov-eml',
+            type: 'paragraph',
+            orderIndex: 5,
+            text: 'Subject: Quarterly Status',
+            location: {
+              mimePartId: 'part-1',
+              mimeContentType: 'text/plain',
+              emailHeaderField: 'Subject'
+            }
+          },
+          {
+            id: 'prov-html',
+            type: 'heading',
+            orderIndex: 6,
+            text: 'API Reference',
+            level: 2,
+            headingPath: ['Docs', 'API Reference'],
+            location: {
+              htmlTag: 'h2',
+              htmlElementId: 'api-reference',
+              semanticRole: 'section-heading'
+            }
+          }
+        ],
+        extractor: sampleExtractor,
+        quality: {
+          fidelity: 'high',
+          isLossy: false,
+          isOcr: false
+        },
+        metadata: {}
+      }
+
+      const validated = validateUniversalDocument(doc)
+      expect(validated.blocks[0].location?.jsonPath).toBe('$.server')
+      expect(validated.blocks[1].location?.xmlNamespace).toBe('urn:example:ns')
+      expect(validated.blocks[2].location?.configPath).toBe('database.pool.timeout')
+      expect(validated.blocks[3].location?.scopePath).toBe('Router.resolveRoute')
+      expect(validated.blocks[4].location?.traceId).toBe('trace-123')
+      expect(validated.blocks[5].location?.mimePartId).toBe('part-1')
+      expect(validated.blocks[6].location?.htmlTag).toBe('h2')
+
+      const roundTripped = deserializeUniversalDocument(serializeUniversalDocument(validated))
+      expect(roundTripped.blocks.map((b) => b.location)).toEqual(doc.blocks.map((b) => b.location))
+    })
+
+    it('6.4 rejects invalid structured provenance metadata values', () => {
+      const base = createComprehensiveDocument()
+      const badRecordIndex = {
+        ...base,
+        blocks: [
+          {
+            ...base.blocks[1],
+            location: { recordIndex: 0 }
+          }
+        ]
+      }
+      expect(safeValidateUniversalDocument(badRecordIndex).success).toBe(false)
+
+      const badDeclLine = {
+        ...base,
+        blocks: [
+          {
+            ...base.blocks[1],
+            location: { declarationLineStart: 0 }
+          }
+        ]
+      }
+      expect(safeValidateUniversalDocument(badDeclLine).success).toBe(false)
+
+      const badEventIndex = {
+        ...base,
+        blocks: [
+          {
+            ...base.blocks[1],
+            location: { eventIndex: -2 }
+          }
+        ]
+      }
+      expect(safeValidateUniversalDocument(badEventIndex).success).toBe(false)
+    })
+
+    it('6.5 preserves extended location fields across ExtractedDocumentBlock and converter round-trips', () => {
+      const extractionResult: DocumentExtractionResult = {
+        format: 'txt',
+        text: 'function greet() { return "hi" }',
+        blocks: [
+          {
+            type: 'code',
+            text: 'function greet() { return "hi" }',
+            code: { code: 'function greet() { return "hi" }', language: 'javascript' },
+            lineStart: 1,
+            lineEnd: 1,
+            location: {
+              symbolName: 'greet',
+              symbolKind: 'function',
+              scopePath: 'module.greet',
+              declarationLineStart: 1,
+              declarationLineEnd: 1
+            }
+          }
+        ],
+        extractor: {
+          ...sampleExtractor,
+          supportedFormats: ['txt']
+        },
+        warnings: [],
+        quality: {
+          fidelity: 'high',
+          isLossy: false,
+          isOcr: false
+        },
+        metadata: {}
+      }
+
+      const universal = documentExtractionResultToUniversalDocument(extractionResult)
+      expect(universal.blocks[0].location?.symbolName).toBe('greet')
+      expect(universal.blocks[0].location?.scopePath).toBe('module.greet')
+
+      const backToResult = universalDocumentToExtractionResult(universal)
+      expect(backToResult.blocks[0].location?.symbolName).toBe('greet')
+      expect(backToResult.blocks[0].location?.declarationLineEnd).toBe(1)
+    })
+  })
 })

@@ -4,13 +4,16 @@ import crypto, { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import {
   EXPORT_ARCHIVE_FORMAT,
-  EXPORT_ARCHIVE_SCHEMA_VERSION,
+  SUPPORTED_EXPORT_SCHEMA_VERSIONS,
   type ExportManifestDto,
   type ExportKnowledgeBaseDto,
   type ExportBotDto,
+  type ExportBotFileConnectionDto,
   type ExportBotMemoryDto,
   type ExportKnowledgeSourceDto,
+  type ExportMessageDto,
   type ExportConversationBundleDto,
+  type ExportConversationBranchDto,
   type ImportPreviewDto,
   type ImportPreviewResultDto,
   type ExecuteImportRequest,
@@ -20,9 +23,11 @@ import {
   exportManifestDtoSchema,
   exportKnowledgeBaseDtoSchema,
   exportBotDtoSchema,
+  exportBotFileConnectionsFileSchema,
   exportBotMemoryDtoSchema,
   exportKnowledgeSourceDtoSchema,
   exportConversationBundleDtoSchema,
+  exportConversationBranchesFileSchema,
   exportAgentRunsFileSchema,
   exportToolEventsFileSchema,
   type ExportAgentRunDto,
@@ -32,7 +37,12 @@ import {
 } from '../../shared/export-archive'
 import { toDbAgentRunStatus } from '../../shared/agents'
 import { z } from 'zod'
-import { resolveBotResponsePolicy } from '../../shared/bots'
+import { resolveBotFileAccessMode, resolveBotResponsePolicy } from '../../shared/bots'
+import {
+  SUPPORTED_DOCUMENT_EXTENSIONS,
+  normalizeDocumentFormat
+} from '../../shared/knowledge-documents'
+import { decodeCsvBytes } from '../documents/extraction/csv/csv-extractor'
 import { KnowledgeBaseRepository } from '../database/repositories/knowledge-base-repository'
 import { BotRepository } from '../database/repositories/bot-repository'
 import { BotMemoryRepository } from '../database/repositories/bot-memory-repository'
@@ -86,9 +96,11 @@ interface StagedImportSession {
   readonly manifest: ExportManifestDto
   readonly kbData: ExportKnowledgeBaseDto
   readonly botsData: ExportBotDto[]
+  readonly botFileConnectionsData: ExportBotFileConnectionDto[]
   readonly memoriesData: ExportBotMemoryDto[]
   readonly sourcesData: ExportKnowledgeSourceDto[]
   readonly conversationBundles: ExportConversationBundleDto[]
+  readonly conversationBranchesData: ExportConversationBranchDto[]
   readonly stagedDocuments: Map<string, StagedDocumentFile>
   readonly stagedExtractedDocuments?: Map<string, string>
   readonly stagedPreservationReports?: Map<string, string>
@@ -323,18 +335,20 @@ export class BackupImportManager {
       }
 
       if (
-        manifest.schemaVersion !== '1.0.0' &&
-        manifest.schemaVersion !== '1.1.0' &&
-        manifest.schemaVersion !== EXPORT_ARCHIVE_SCHEMA_VERSION
+        !(SUPPORTED_EXPORT_SCHEMA_VERSIONS as readonly string[]).includes(manifest.schemaVersion)
       ) {
         throw new Error(
-          `Unsupported archive schema version: '${manifest.schemaVersion}'. Expected '1.0.0' or '1.1.0'.`
+          `Unsupported archive schema version: '${manifest.schemaVersion}'. Supported versions: ${SUPPORTED_EXPORT_SCHEMA_VERSIONS.join(', ')}.`
         )
       }
 
       // 4. Parse and validate metadata JSON files
       const kbData = exportKnowledgeBaseDtoSchema.parse(JSON.parse(bundle.knowledgeBaseRaw))
       const botsData = z.array(exportBotDtoSchema).parse(JSON.parse(bundle.botsRaw))
+      const botFileConnectionsData = bundle.botFileConnectionsRaw
+        ? exportBotFileConnectionsFileSchema.parse(JSON.parse(bundle.botFileConnectionsRaw))
+            .botFileConnections
+        : []
       const memoriesData = z
         .array(exportBotMemoryDtoSchema)
         .parse(JSON.parse(bundle.botMemoriesRaw))
@@ -344,6 +358,10 @@ export class BackupImportManager {
       const conversationBundles = z
         .array(exportConversationBundleDtoSchema)
         .parse(JSON.parse(bundle.conversationsRaw))
+      const conversationBranchesData = bundle.conversationBranchesRaw
+        ? exportConversationBranchesFileSchema.parse(JSON.parse(bundle.conversationBranchesRaw))
+            .branches
+        : []
 
       const agentRunsData = bundle.agentRunsRaw
         ? exportAgentRunsFileSchema.parse(JSON.parse(bundle.agentRunsRaw)).agentRuns
@@ -381,9 +399,11 @@ export class BackupImportManager {
         manifest,
         kbData,
         botsData,
+        botFileConnectionsData,
         memoriesData,
         sourcesData,
         conversationBundles,
+        conversationBranchesData,
         agentRunsData,
         toolEventsData
       ]
@@ -397,11 +417,24 @@ export class BackupImportManager {
         }
       }
 
-      // Scan text documents in staging
+      // Scan all textual documents in staging (including structured data, config, code, SQL, logs, email)
+      const binaryDocumentFormats = new Set(['pdf', 'docx', 'xlsx', 'pptx'])
+      const scannableTextExtensions = new Set<string>(
+        SUPPORTED_DOCUMENT_EXTENSIONS.filter((ext) => {
+          const canonical = normalizeDocumentFormat(ext)
+          return canonical !== null && !binaryDocumentFormats.has(canonical)
+        })
+      )
       for (const doc of stagedDocuments.values()) {
         const lower = doc.fileType.toLowerCase()
-        if (lower === 'txt' || lower === 'md') {
-          const content = fs.readFileSync(doc.stagedPath, 'utf8')
+        if (scannableTextExtensions.has(lower)) {
+          const rawBytes = fs.readFileSync(doc.stagedPath)
+          let content: string
+          try {
+            content = decodeCsvBytes(rawBytes).text
+          } catch {
+            content = rawBytes.toString('utf8')
+          }
           const scanResult = this.secretScanner.scanText(content)
           if (scanResult.hasSecret) {
             throw new Error(
@@ -422,9 +455,11 @@ export class BackupImportManager {
         manifest,
         kbData,
         botsData,
+        botFileConnectionsData,
         memoriesData,
         sourcesData,
         conversationBundles,
+        conversationBranchesData,
         stagedDocuments,
         stagedExtractedDocuments: bundle.stagedExtractedDocuments,
         stagedPreservationReports: bundle.stagedPreservationReports,
@@ -630,10 +665,25 @@ export class BackupImportManager {
       }
     }
 
+    const messageIdMap = new Map<string, string>()
+    for (const bundle of session.conversationBundles) {
+      for (const msg of bundle.messages) {
+        messageIdMap.set(msg.id, randomUUID())
+      }
+    }
+
+    const branchIdMap = new Map<string, string>()
+    for (const branch of session.conversationBranchesData) {
+      branchIdMap.set(branch.id, randomUUID())
+    }
+
     // Filesystem promotion: copy original source documents into managed storage
     const copiedFiles: string[] = []
     let isDbCommitted = false
     try {
+      // Pre-promotion relational integrity verification for Phase 15 entities
+      validatePhase15ArchiveGraph(session, conversationIdMap)
+
       this.importRecoveryService?.transition(session.sessionId, 'files_promoting', {
         strategy,
         targetKnowledgeBaseId: finalKnowledgeBaseId,
@@ -651,10 +701,11 @@ export class BackupImportManager {
           throw new Error(`Source file '${source.fileName}' not found in staged archive.`)
         }
 
+        const canonicalType = normalizeDocumentFormat(source.fileType) ?? source.fileType
         const destPath = this.storageManager.resolveOriginalPath(
           finalKnowledgeBaseId,
           newSourceId,
-          source.fileType
+          canonicalType
         )
 
         fs.copyFileSync(stagedDoc.stagedPath, destPath)
@@ -693,7 +744,14 @@ export class BackupImportManager {
             now
           )
         } else if (strategy === 'replace') {
-          // 1. Cascade delete existing bots and knowledge_sources in target KB
+          // 1. Detach parent-child bot lineage before bulk deletion (ON DELETE RESTRICT on parent_bot_id)
+          this.db
+            .prepare(
+              'UPDATE bots SET parent_bot_id = NULL WHERE knowledge_base_id = ? AND parent_bot_id IS NOT NULL'
+            )
+            .run(finalKnowledgeBaseId)
+
+          // Cascade delete existing bots and knowledge_sources in target KB
           // SQLite PRAGMA foreign_keys = ON cascades deletion to:
           // bots -> bot_memories, conversations, messages, agent_runs, tool_events
           // knowledge_sources -> knowledge_chunks (triggers delete knowledge_fts)
@@ -719,12 +777,15 @@ export class BackupImportManager {
             .run(now, finalKnowledgeBaseId)
         }
 
-        // 2. Insert Bots (MANDATORY SECURITY INVARIANT: provider_connection_id is ALWAYS NULL)
+        // 2. Insert Bots in two passes so parent_bot_id FK succeeds regardless of row order
+        // (MANDATORY SECURITY INVARIANT: provider_connection_id is ALWAYS NULL)
         const insertBotStmt = this.db.prepare(`
           INSERT INTO bots (
-            id, knowledge_base_id, provider_connection_id, name, description,
-            system_prompt, model_id, status, response_policy, tool_permissions_json, created_at, updated_at
-          ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            id, knowledge_base_id, provider_connection_id, parent_bot_id,
+            parent_bot_name_snapshot, branched_at, name, description,
+            system_prompt, model_id, status, response_policy, file_access_mode,
+            tool_permissions_json, created_at, updated_at
+          ) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
 
         for (const bot of session.botsData) {
@@ -732,16 +793,34 @@ export class BackupImportManager {
           insertBotStmt.run(
             newBotId,
             finalKnowledgeBaseId,
+            bot.parentBotNameSnapshot ?? null,
+            bot.branchedAt ?? null,
             bot.name,
             bot.description ?? '',
             bot.systemPrompt ?? '',
             bot.modelId,
             bot.status ?? 'active',
             resolveBotResponsePolicy(bot.responsePolicy),
+            resolveBotFileAccessMode(bot.fileAccessMode),
             JSON.stringify(bot.toolPermissions ?? []),
             now,
             now
           )
+        }
+
+        const updateBotParentStmt = this.db.prepare(`
+          UPDATE bots
+          SET parent_bot_id = ?
+          WHERE id = ? AND knowledge_base_id = ?
+        `)
+
+        for (const bot of session.botsData) {
+          if (!bot.parentBotId) continue
+          const newBotId = botIdMap.get(bot.id)!
+          const newParentId = botIdMap.get(bot.parentBotId)
+          if (newParentId && newParentId !== newBotId) {
+            updateBotParentStmt.run(newParentId, newBotId, finalKnowledgeBaseId)
+          }
         }
 
         // 3. Insert Bot Memories
@@ -790,13 +869,14 @@ export class BackupImportManager {
         for (const source of session.sourcesData) {
           const newSourceId = sourceIdMap.get(source.id)!
           const isFailedSource = source.indexingStatus === 'failed'
+          const canonicalType = normalizeDocumentFormat(source.fileType) ?? source.fileType
           insertSourceStmt.run(
             newSourceId,
             finalKnowledgeBaseId,
             source.fileName,
             source.originalFileName,
-            `originals/${newSourceId}.${source.fileType}`,
-            source.fileType,
+            `originals/${newSourceId}.${canonicalType}`,
+            canonicalType,
             source.mimeType,
             source.fileSizeBytes,
             source.contentHash,
@@ -866,7 +946,28 @@ export class BackupImportManager {
           }
         }
 
-        // 5. Insert Conversations, Segments, and Messages
+        // 4.5. Insert Bot-File Connections after both Bots and Knowledge Sources exist
+        if (session.botFileConnectionsData.length > 0) {
+          const insertConnStmt = this.db.prepare(`
+            INSERT INTO bot_file_connections (
+              id, bot_id, knowledge_base_id, source_id, connection_role, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+          `)
+          for (const conn of session.botFileConnectionsData) {
+            const newBotId = botIdMap.get(conn.botId)!
+            const newSourceId = sourceIdMap.get(conn.sourceId)!
+            insertConnStmt.run(
+              randomUUID(),
+              newBotId,
+              finalKnowledgeBaseId,
+              newSourceId,
+              conn.connectionRole,
+              conn.createdAt || now
+            )
+          }
+        }
+
+        // 5. Insert Conversations, Segments, Topological Branches, and Messages
         const insertConvStmt = this.db.prepare(`
           INSERT INTO conversations (
             id, bot_id, knowledge_base_id, title, created_at, updated_at, archived_at
@@ -883,9 +984,16 @@ export class BackupImportManager {
 
         const insertMsgStmt = this.db.prepare(`
           INSERT INTO messages (
-            id, conversation_id, segment_id, role, content, content_format,
+            id, conversation_id, segment_id, branch_id, role, content, content_format,
             metadata_json, token_usage_json, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+
+        const insertBranchStmt = this.db.prepare(`
+          INSERT INTO conversation_branches (
+            id, conversation_id, bot_id, knowledge_base_id, parent_branch_id,
+            fork_message_id, fork_message_created_at, title, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `)
 
         const agentRunIdMap = new Map<string, string>()
@@ -893,13 +1001,20 @@ export class BackupImportManager {
           agentRunIdMap.set(run.id, randomUUID())
         }
 
+        const branchesByBot = new Map<string, ExportConversationBranchDto[]>()
+        for (const branch of session.conversationBranchesData) {
+          const list = branchesByBot.get(branch.botId) ?? []
+          list.push(branch)
+          branchesByBot.set(branch.botId, list)
+        }
+
         // Insert consolidated conversations for bots with conversation bundles
         for (const [oldBotId, bundles] of bundlesByBot.entries()) {
           const newBotId = botIdMap.get(oldBotId)
           if (!newBotId) continue
 
+          const canonicalConvId = conversationIdMap.get(canonicalBundleConvId(bundles))!
           const canonicalBundle = bundles[0]
-          const canonicalConvId = conversationIdMap.get(canonicalBundle.conversation.id)!
           const maxUpdatedAt = bundles.reduce(
             (max, b) => Math.max(max, b.conversation.updatedAt || b.conversation.createdAt || now),
             canonicalBundle.conversation.createdAt || now
@@ -916,6 +1031,10 @@ export class BackupImportManager {
           )
 
           // Restore preserved segments if present, or synthesize one segment per legacy bundle
+          const pendingMessages: Array<{
+            readonly msg: ExportMessageDto
+            readonly resolvedSegmentId: string
+          }> = []
           let nextSegmentOrder = 0
           for (const bundle of bundles) {
             const segmentIdMap = new Map<string, string>()
@@ -967,6 +1086,69 @@ export class BackupImportManager {
             for (const msg of bundle.messages) {
               const resolvedSegmentId =
                 (msg.segmentId && segmentIdMap.get(msg.segmentId)) || fallbackSegmentId
+              pendingMessages.push({ msg, resolvedSegmentId })
+            }
+          }
+
+          // Pass 1: Insert Main Trunk messages (branch_id IS NULL) so root branch fork targets exist
+          for (const { msg, resolvedSegmentId } of pendingMessages) {
+            if (msg.branchId) continue
+            const remappedMetadata = remapMessageMetadata(
+              msg.metadata,
+              sourceIdMap,
+              finalKnowledgeBaseId,
+              agentRunIdMap
+            )
+            insertMsgStmt.run(
+              messageIdMap.get(msg.id) ?? randomUUID(),
+              canonicalConvId,
+              resolvedSegmentId,
+              null,
+              msg.role,
+              msg.content,
+              msg.contentFormat ?? 'markdown',
+              JSON.stringify(remappedMetadata),
+              JSON.stringify(msg.tokenUsage ?? {}),
+              msg.createdAt || now
+            )
+          }
+
+          // Pass 2: Topological branch + branch-message insertion (respects mutual FKs without disabling FK checks)
+          const botBranches = branchesByBot.get(oldBotId) ?? []
+          const sortedBranches = sortBranchesTopologically(botBranches)
+          const messagesByBranch = new Map<
+            string,
+            Array<{ readonly msg: ExportMessageDto; readonly resolvedSegmentId: string }>
+          >()
+          for (const entry of pendingMessages) {
+            if (!entry.msg.branchId) continue
+            const list = messagesByBranch.get(entry.msg.branchId) ?? []
+            list.push(entry)
+            messagesByBranch.set(entry.msg.branchId, list)
+          }
+
+          for (const branch of sortedBranches) {
+            const newBranchId = branchIdMap.get(branch.id)!
+            const newParentBranchId = branch.parentBranchId
+              ? (branchIdMap.get(branch.parentBranchId) ?? null)
+              : null
+            const newForkMsgId = messageIdMap.get(branch.forkMessageId)!
+
+            insertBranchStmt.run(
+              newBranchId,
+              canonicalConvId,
+              newBotId,
+              finalKnowledgeBaseId,
+              newParentBranchId,
+              newForkMsgId,
+              branch.forkMessageCreatedAt,
+              branch.title,
+              branch.createdAt || now,
+              branch.updatedAt || now
+            )
+
+            const ownedMessages = messagesByBranch.get(branch.id) ?? []
+            for (const { msg, resolvedSegmentId } of ownedMessages) {
               const remappedMetadata = remapMessageMetadata(
                 msg.metadata,
                 sourceIdMap,
@@ -974,9 +1156,10 @@ export class BackupImportManager {
                 agentRunIdMap
               )
               insertMsgStmt.run(
-                randomUUID(),
+                messageIdMap.get(msg.id) ?? randomUUID(),
                 canonicalConvId,
                 resolvedSegmentId,
+                newBranchId,
                 msg.role,
                 msg.content,
                 msg.contentFormat ?? 'markdown',
@@ -1023,9 +1206,9 @@ export class BackupImportManager {
         if (session.agentRunsData.length > 0) {
           const insertAgentRunStmt = this.db.prepare(`
             INSERT INTO agent_runs (
-              id, bot_id, conversation_id, knowledge_base_id, status, selected_model,
+              id, bot_id, conversation_id, branch_id, knowledge_base_id, status, selected_model,
               iteration_count, error_summary, started_at, completed_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `)
 
           for (const run of session.agentRunsData) {
@@ -1035,10 +1218,13 @@ export class BackupImportManager {
             const newConvId = run.conversationId
               ? (conversationIdMap.get(run.conversationId) ?? null)
               : null
+            const newBranchId =
+              newConvId && run.branchId ? (branchIdMap.get(run.branchId) ?? null) : null
             insertAgentRunStmt.run(
               newRunId,
               newBotId,
               newConvId,
+              newBranchId,
               finalKnowledgeBaseId,
               toDbAgentRunStatus(run.status),
               run.selectedModel,
@@ -1174,6 +1360,8 @@ export class BackupImportManager {
           sources: session.sourcesData.length,
           conversations: session.conversationBundles.length,
           messages: totalMessages,
+          botFileConnections: session.botFileConnectionsData.length,
+          conversationBranches: session.conversationBranchesData.length,
           indexedSources: reindexSuccessCount,
           failedSources: reindexFailCount
         }
@@ -1279,6 +1467,216 @@ export class BackupImportManager {
     for (const [sessionId, session] of this.sessions.entries()) {
       if (now - session.createdAt > this.sessionTtlMs) {
         void this.cancelImportInternal(sessionId)
+      }
+    }
+  }
+}
+
+function canonicalBundleConvId(bundles: readonly ExportConversationBundleDto[]): string {
+  return bundles[0].conversation.id
+}
+
+function sortBranchesTopologically(
+  branches: readonly ExportConversationBranchDto[]
+): ExportConversationBranchDto[] {
+  const byParent = new Map<string | null, ExportConversationBranchDto[]>()
+  for (const branch of branches) {
+    const key = branch.parentBranchId ?? null
+    const list = byParent.get(key) ?? []
+    list.push(branch)
+    byParent.set(key, list)
+  }
+  for (const list of byParent.values()) {
+    list.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
+  }
+
+  const ordered: ExportConversationBranchDto[] = []
+  const queue: Array<ExportConversationBranchDto> = [...(byParent.get(null) ?? [])]
+  while (queue.length > 0) {
+    const current = queue.shift()!
+    ordered.push(current)
+    const children = byParent.get(current.id)
+    if (children && children.length > 0) {
+      queue.push(...children)
+    }
+  }
+  return ordered
+}
+
+function validatePhase15ArchiveGraph(
+  session: StagedImportSession,
+  conversationIdMap: ReadonlyMap<string, string>
+): void {
+  const botsById = new Map<string, ExportBotDto>()
+  for (const bot of session.botsData) {
+    botsById.set(bot.id, bot)
+  }
+
+  for (const bot of session.botsData) {
+    if (!bot.parentBotId) continue
+    if (bot.parentBotId === bot.id) {
+      throw new Error(
+        `Archive validation failed: Bot '${bot.id}' cannot reference itself as parent.`
+      )
+    }
+    if (!botsById.has(bot.parentBotId)) {
+      throw new Error(
+        `Archive validation failed: Bot '${bot.id}' references missing parent Bot '${bot.parentBotId}'.`
+      )
+    }
+    const visited = new Set<string>([bot.id])
+    let cursor: string | null | undefined = bot.parentBotId
+    while (cursor) {
+      if (visited.has(cursor)) {
+        throw new Error('Archive validation failed: circular Bot lineage cycle detected.')
+      }
+      visited.add(cursor)
+      cursor = botsById.get(cursor)?.parentBotId ?? null
+    }
+  }
+
+  const sourcesById = new Set(session.sourcesData.map((s) => s.id))
+  const seenConnections = new Set<string>()
+  for (const conn of session.botFileConnectionsData) {
+    if (conn.knowledgeBaseId !== session.kbData.id) {
+      throw new Error(
+        `Archive validation failed: Bot-File connection '${conn.id}' references a different Knowledge Base.`
+      )
+    }
+    if (!botsById.has(conn.botId)) {
+      throw new Error(
+        `Archive validation failed: Bot-File connection '${conn.id}' references unknown Bot '${conn.botId}'.`
+      )
+    }
+    if (!sourcesById.has(conn.sourceId)) {
+      throw new Error(
+        `Archive validation failed: Bot-File connection '${conn.id}' references unknown source '${conn.sourceId}'.`
+      )
+    }
+    const key = `${conn.botId}::${conn.sourceId}`
+    if (seenConnections.has(key)) {
+      throw new Error(
+        `Archive validation failed: duplicate Bot-File connection for Bot '${conn.botId}' and source '${conn.sourceId}'.`
+      )
+    }
+    seenConnections.add(key)
+  }
+
+  const convOwnerBotId = new Map<string, string>()
+  const msgsByCanonicalConv = new Map<string, Map<string, ExportMessageDto>>()
+  for (const bundle of session.conversationBundles) {
+    convOwnerBotId.set(bundle.conversation.id, bundle.conversation.botId)
+    const canonicalConvId = conversationIdMap.get(bundle.conversation.id)
+    if (!canonicalConvId) continue
+    let msgMap = msgsByCanonicalConv.get(canonicalConvId)
+    if (!msgMap) {
+      msgMap = new Map<string, ExportMessageDto>()
+      msgsByCanonicalConv.set(canonicalConvId, msgMap)
+    }
+    for (const msg of bundle.messages) {
+      msgMap.set(msg.id, msg)
+    }
+  }
+
+  const branchesById = new Map<string, ExportConversationBranchDto>()
+  for (const branch of session.conversationBranchesData) {
+    branchesById.set(branch.id, branch)
+  }
+
+  for (const branch of session.conversationBranchesData) {
+    if (branch.knowledgeBaseId !== session.kbData.id) {
+      throw new Error(
+        `Archive validation failed: branch '${branch.id}' references a different Knowledge Base.`
+      )
+    }
+    if (!botsById.has(branch.botId)) {
+      throw new Error(
+        `Archive validation failed: branch '${branch.id}' references unknown Bot '${branch.botId}'.`
+      )
+    }
+    const convBotId = convOwnerBotId.get(branch.conversationId)
+    const canonicalConvId = conversationIdMap.get(branch.conversationId)
+    if (!convBotId || !canonicalConvId || convBotId !== branch.botId) {
+      throw new Error(
+        `Archive validation failed: branch '${branch.id}' does not match its conversation owner.`
+      )
+    }
+    if (branch.parentBranchId === branch.id) {
+      throw new Error(`Archive validation failed: branch '${branch.id}' cannot be its own parent.`)
+    }
+
+    const ancestorBranchIds = new Set<string>()
+    const visitedBranches = new Set<string>([branch.id])
+    let cursor: string | null = branch.parentBranchId
+    while (cursor) {
+      if (visitedBranches.has(cursor)) {
+        throw new Error('Archive validation failed: circular conversation branch lineage detected.')
+      }
+      visitedBranches.add(cursor)
+      const parentBranch = branchesById.get(cursor)
+      if (!parentBranch) {
+        throw new Error(
+          `Archive validation failed: branch '${branch.id}' references missing parent branch '${cursor}'.`
+        )
+      }
+      if (
+        parentBranch.botId !== branch.botId ||
+        conversationIdMap.get(parentBranch.conversationId) !== canonicalConvId
+      ) {
+        throw new Error(
+          `Archive validation failed: branch '${branch.id}' crosses conversation or Bot boundary.`
+        )
+      }
+      ancestorBranchIds.add(cursor)
+      cursor = parentBranch.parentBranchId
+    }
+
+    const forkMsg = msgsByCanonicalConv.get(canonicalConvId)?.get(branch.forkMessageId)
+    if (!forkMsg) {
+      throw new Error(
+        `Archive validation failed: branch '${branch.id}' fork message '${branch.forkMessageId}' does not exist in target conversation.`
+      )
+    }
+    if (forkMsg.branchId && !ancestorBranchIds.has(forkMsg.branchId)) {
+      throw new Error(
+        `Archive validation failed: branch '${branch.id}' fork message belongs to an unrelated branch.`
+      )
+    }
+  }
+
+  for (const bundle of session.conversationBundles) {
+    const bundleCanonicalConv = conversationIdMap.get(bundle.conversation.id)
+    for (const msg of bundle.messages) {
+      if (!msg.branchId) continue
+      const targetBranch = branchesById.get(msg.branchId)
+      if (
+        !targetBranch ||
+        conversationIdMap.get(targetBranch.conversationId) !== bundleCanonicalConv
+      ) {
+        throw new Error(
+          `Archive validation failed: message '${msg.id}' references invalid branch '${msg.branchId}'.`
+        )
+      }
+    }
+  }
+
+  for (const run of session.agentRunsData) {
+    if (run.conversationId === null && run.branchId) {
+      throw new Error(
+        `Archive validation failed: detached agent run '${run.id}' cannot reference branch '${run.branchId}'.`
+      )
+    }
+    if (run.conversationId && run.branchId) {
+      const targetBranch = branchesById.get(run.branchId)
+      const runCanonicalConv = conversationIdMap.get(run.conversationId)
+      if (
+        !targetBranch ||
+        targetBranch.botId !== run.botId ||
+        conversationIdMap.get(targetBranch.conversationId) !== runCanonicalConv
+      ) {
+        throw new Error(
+          `Archive validation failed: agent run '${run.id}' references invalid or mismatched branch '${run.branchId}'.`
+        )
       }
     }
   }

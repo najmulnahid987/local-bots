@@ -10,10 +10,12 @@ import {
   type ExportCountsDto,
   type ExportKnowledgeBaseDto,
   type ExportBotDto,
+  type ExportBotFileConnectionDto,
   type ExportBotMemoryDto,
   type ExportKnowledgeSourceDto,
   type ExportConversationDto,
   type ExportConversationSegmentDto,
+  type ExportConversationBranchDto,
   type ExportMessageDto,
   type ExportConversationBundleDto,
   type ExportAgentRunDto,
@@ -21,6 +23,7 @@ import {
   type ExportKnowledgeBaseResultDto
 } from '../../shared/export-archive'
 import { toAppAgentRunStatus, type DbAgentRunStatus } from '../../shared/agents'
+import { toMessageDto } from '../../shared/conversations'
 import { KnowledgeBaseRepository } from '../database/repositories/knowledge-base-repository'
 import { BotRepository } from '../database/repositories/bot-repository'
 import { BotMemoryRepository } from '../database/repositories/bot-memory-repository'
@@ -91,7 +94,6 @@ export class BackupExportManager {
   private readonly botMemoryRepository: BotMemoryRepository
   private readonly knowledgeSourceRepository: KnowledgeSourceRepository
   private readonly conversationRepository: ConversationRepository
-  private readonly messageRepository: MessageRepository
   private readonly storageManager: DocumentStorageManager
   private readonly extractedDocRepo: ExtractedDocumentRepository
   private readonly validationRepo?: DocumentValidationRepository
@@ -108,7 +110,6 @@ export class BackupExportManager {
     this.botMemoryRepository = options.botMemoryRepository
     this.knowledgeSourceRepository = options.knowledgeSourceRepository
     this.conversationRepository = options.conversationRepository
-    this.messageRepository = options.messageRepository
     this.storageManager = options.storageManager
     this.extractedDocRepo =
       options.extractedDocumentRepository ?? new ExtractedDocumentRepository(options.db)
@@ -146,9 +147,11 @@ export class BackupExportManager {
     // 1. Atomic read snapshot of all relational data
     let kbData: ExportKnowledgeBaseDto
     let botsData: ExportBotDto[]
+    let botFileConnectionsData: ExportBotFileConnectionDto[]
     let memoriesData: ExportBotMemoryDto[]
     let sourcesData: ExportKnowledgeSourceDto[]
     let conversationBundles: ExportConversationBundleDto[]
+    let conversationBranchesData: ExportConversationBranchDto[]
     let agentRunsData: ExportAgentRunDto[]
     let toolEventsData: ExportToolEventDto[]
 
@@ -156,9 +159,11 @@ export class BackupExportManager {
       const snapshot = this.readKnowledgeBaseSnapshot(knowledgeBaseId)
       kbData = snapshot.kbData
       botsData = snapshot.botsData
+      botFileConnectionsData = snapshot.botFileConnectionsData
       memoriesData = snapshot.memoriesData
       sourcesData = snapshot.sourcesData
       conversationBundles = snapshot.conversationBundles
+      conversationBranchesData = snapshot.conversationBranchesData
       agentRunsData = snapshot.agentRunsData
       toolEventsData = snapshot.toolEventsData
     } catch (err) {
@@ -230,9 +235,11 @@ export class BackupExportManager {
     const serializedPayloads = [
       kbData,
       botsData,
+      botFileConnectionsData,
       memoriesData,
       sourcesData,
       conversationBundles,
+      conversationBranchesData,
       agentRunsData,
       toolEventsData
     ]
@@ -322,8 +329,10 @@ export class BackupExportManager {
       bots: botsData.length,
       memories: memoriesData.length,
       sources: sourcesData.length,
+      botFileConnections: botFileConnectionsData.length,
       conversations: conversationBundles.length,
       segments: segmentsCount,
+      conversationBranches: conversationBranchesData.length,
       messages: conversationBundles.reduce((acc, c) => acc + c.messages.length, 0),
       agentRuns: agentRunsData.length,
       toolEvents: toolEventsData.length,
@@ -355,6 +364,17 @@ export class BackupExportManager {
       { path: 'bot-memories.json', data: memoriesJsonBuffer },
       { path: 'sources.json', data: sourcesJsonBuffer },
       { path: 'conversations.json', data: conversationsJsonBuffer },
+      {
+        path: 'bot-file-connections.json',
+        data: Buffer.from(
+          JSON.stringify({ botFileConnections: botFileConnectionsData }, null, 2),
+          'utf8'
+        )
+      },
+      {
+        path: 'conversation-branches.json',
+        data: Buffer.from(JSON.stringify({ branches: conversationBranchesData }, null, 2), 'utf8')
+      },
       {
         path: 'agent-runs.json',
         data: Buffer.from(JSON.stringify({ agentRuns: agentRunsData }, null, 2), 'utf8')
@@ -460,9 +480,11 @@ export class BackupExportManager {
   private readKnowledgeBaseSnapshot(knowledgeBaseId: string): {
     kbData: ExportKnowledgeBaseDto
     botsData: ExportBotDto[]
+    botFileConnectionsData: ExportBotFileConnectionDto[]
     memoriesData: ExportBotMemoryDto[]
     sourcesData: ExportKnowledgeSourceDto[]
     conversationBundles: ExportConversationBundleDto[]
+    conversationBranchesData: ExportConversationBranchDto[]
     agentRunsData: ExportAgentRunDto[]
     toolEventsData: ExportToolEventDto[]
   } {
@@ -490,9 +512,38 @@ export class BackupExportManager {
         modelId: bot.modelId,
         status: bot.status,
         responsePolicy: bot.responsePolicy,
+        fileAccessMode: bot.fileAccessMode,
+        parentBotId: bot.parentBotId ?? null,
+        parentBotNameSnapshot: bot.parentBotNameSnapshot ?? null,
+        branchedAt: bot.branchedAt ?? null,
         toolPermissions: [...bot.toolPermissions],
         createdAt: bot.createdAt,
         updatedAt: bot.updatedAt
+      }))
+
+      const connectionRows = this.db
+        .prepare(
+          `SELECT id, bot_id, knowledge_base_id, source_id, connection_role, created_at
+           FROM bot_file_connections
+           WHERE knowledge_base_id = ?
+           ORDER BY created_at ASC, id ASC`
+        )
+        .all(knowledgeBaseId) as Array<{
+        id: string
+        bot_id: string
+        knowledge_base_id: string
+        source_id: string
+        connection_role: 'standard' | 'prioritized'
+        created_at: number
+      }>
+
+      const botFileConnectionsData: ExportBotFileConnectionDto[] = connectionRows.map((row) => ({
+        id: row.id,
+        botId: row.bot_id,
+        knowledgeBaseId: row.knowledge_base_id,
+        sourceId: row.source_id,
+        connectionRole: row.connection_role,
+        createdAt: row.created_at
       }))
 
       const memoriesData: ExportBotMemoryDto[] = []
@@ -559,15 +610,33 @@ export class BackupExportManager {
             archivedAt: seg.archived_at
           }))
 
-          const messages = this.messageRepository.listByConversation(
-            conv.id,
-            bot.id,
-            knowledgeBaseId
-          )
+          const messageRows = this.db
+            .prepare(
+              `SELECT m.id, m.conversation_id, m.segment_id, m.branch_id, m.role, m.content,
+                      m.content_format, m.metadata_json, m.token_usage_json, m.created_at
+               FROM messages m
+               LEFT JOIN conversation_segments cs ON cs.id = m.segment_id
+               WHERE m.conversation_id = ?
+               ORDER BY COALESCE(cs.segment_order, 0) ASC, m.created_at ASC, m.id ASC`
+            )
+            .all(conv.id) as Array<{
+            id: string
+            conversation_id: string
+            segment_id: string | null
+            branch_id: string | null
+            role: string
+            content: string
+            content_format: string
+            metadata_json: string
+            token_usage_json: string
+            created_at: number
+          }>
+          const messages = messageRows.map((row) => toMessageDto(row))
           const messagesDto: ExportMessageDto[] = messages.map((msg) => ({
             id: msg.id,
             conversationId: msg.conversationId,
             segmentId: msg.segmentId ?? null,
+            branchId: msg.branchId ?? null,
             role: msg.role,
             content: msg.content,
             contentFormat: msg.contentFormat,
@@ -584,9 +653,43 @@ export class BackupExportManager {
         }
       }
 
+      const branchRows = this.db
+        .prepare(
+          `SELECT id, conversation_id, bot_id, knowledge_base_id, parent_branch_id,
+                  fork_message_id, fork_message_created_at, title, created_at, updated_at
+           FROM conversation_branches
+           WHERE knowledge_base_id = ?
+           ORDER BY created_at ASC, id ASC`
+        )
+        .all(knowledgeBaseId) as Array<{
+        id: string
+        conversation_id: string
+        bot_id: string
+        knowledge_base_id: string
+        parent_branch_id: string | null
+        fork_message_id: string
+        fork_message_created_at: number
+        title: string
+        created_at: number
+        updated_at: number
+      }>
+
+      const conversationBranchesData: ExportConversationBranchDto[] = branchRows.map((row) => ({
+        id: row.id,
+        conversationId: row.conversation_id,
+        botId: row.bot_id,
+        knowledgeBaseId: row.knowledge_base_id,
+        parentBranchId: row.parent_branch_id,
+        forkMessageId: row.fork_message_id,
+        forkMessageCreatedAt: row.fork_message_created_at,
+        title: row.title,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at
+      }))
+
       const agentRunRows = this.db
         .prepare(
-          `SELECT id, bot_id, conversation_id, status, selected_model, iteration_count,
+          `SELECT id, bot_id, conversation_id, branch_id, status, selected_model, iteration_count,
                   error_summary, started_at, completed_at
            FROM agent_runs
            WHERE knowledge_base_id = ?
@@ -596,6 +699,7 @@ export class BackupExportManager {
         id: string
         bot_id: string
         conversation_id: string | null
+        branch_id: string | null
         status: DbAgentRunStatus
         selected_model: string
         iteration_count: number
@@ -608,6 +712,7 @@ export class BackupExportManager {
         id: run.id,
         botId: run.bot_id,
         conversationId: run.conversation_id,
+        branchId: run.conversation_id ? (run.branch_id ?? null) : null,
         status: toAppAgentRunStatus(run.status),
         selectedModel: run.selected_model,
         iterationCount: run.iteration_count,
@@ -674,9 +779,11 @@ export class BackupExportManager {
       return {
         kbData,
         botsData,
+        botFileConnectionsData,
         memoriesData,
         sourcesData,
         conversationBundles,
+        conversationBranchesData,
         agentRunsData,
         toolEventsData
       }

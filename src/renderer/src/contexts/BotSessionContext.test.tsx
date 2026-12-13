@@ -300,4 +300,98 @@ describe('Renderer: BotSessionContext multi-bot background execution', () => {
     expect(screen.getByTestId('strict-cancelling').textContent).toBe('false')
     expect(screen.getByTestId('strict-req').textContent).toBe('none')
   })
+
+  it('tracks independent concurrent streaming turns per branch within the same canonical conversation', async () => {
+    const callbacks = new Map<string, (event: PublicConversationTurnEvent) => void>()
+    const resolvers = new Map<string, (result: ConversationTurnResultDto) => void>()
+
+    const branchApi = {
+      sendMessage: vi.fn(
+        (
+          req: { conversationId: string; branchId?: string | null },
+          onEvent?: (event: PublicConversationTurnEvent) => void
+        ) => {
+          const key = req.branchId ?? 'main'
+          if (onEvent) callbacks.set(key, onEvent)
+          return new Promise<ConversationTurnResultDto>((resolve) => {
+            resolvers.set(key, resolve)
+          })
+        }
+      ),
+      retryLastUserMessage: vi.fn(),
+      cancelGeneration: vi.fn(async () => {})
+    } as unknown as ConversationApi
+
+    function BranchHarness({ branchId }: { readonly branchId: string | null }): ReactElement {
+      const turn = useConversationTurn({
+        conversationId: 'conv-shared',
+        branchId,
+        botId: 'bot-1',
+        api: branchApi
+      })
+      return (
+        <div>
+          <span data-testid="branch-generating">{String(turn.isGenerating)}</span>
+          <span data-testid="branch-stream">{turn.streamingText}</span>
+          <button
+            type="button"
+            data-testid="branch-send"
+            onClick={() => void turn.sendMessage(`Msg on ${branchId ?? 'main'}`)}
+          >
+            Send
+          </button>
+        </div>
+      )
+    }
+
+    const { rerender } = render(
+      <BotSessionProvider>
+        <BranchHarness branchId="branch-a" />
+      </BotSessionProvider>
+    )
+
+    act(() => {
+      screen.getByTestId('branch-send').click()
+    })
+    act(() => {
+      callbacks.get('branch-a')?.({
+        type: 'text_delta',
+        requestId: 'req-a',
+        conversationId: 'conv-shared',
+        branchId: 'branch-a',
+        botId: 'bot-1',
+        executionMode: 'chat',
+        sequenceNumber: 1,
+        timestamp: 1000,
+        stage: 'streaming',
+        textDelta: 'Branch A token'
+      })
+    })
+    expect(screen.getByTestId('branch-generating').textContent).toBe('true')
+    expect(screen.getByTestId('branch-stream').textContent).toBe('Branch A token')
+
+    // Switch to Main Trunk -> Main Trunk is idle and unaffected by Branch A
+    rerender(
+      <BotSessionProvider>
+        <BranchHarness branchId={null} />
+      </BotSessionProvider>
+    )
+    expect(screen.getByTestId('branch-generating').textContent).toBe('false')
+    expect(screen.getByTestId('branch-stream').textContent).toBe('')
+
+    // Start independent generation on Main Trunk too
+    act(() => {
+      screen.getByTestId('branch-send').click()
+    })
+    expect(screen.getByTestId('branch-generating').textContent).toBe('true')
+
+    // Switch back to Branch A -> Branch A's live stream is intact
+    rerender(
+      <BotSessionProvider>
+        <BranchHarness branchId="branch-a" />
+      </BotSessionProvider>
+    )
+    expect(screen.getByTestId('branch-generating').textContent).toBe('true')
+    expect(screen.getByTestId('branch-stream').textContent).toBe('Branch A token')
+  })
 })

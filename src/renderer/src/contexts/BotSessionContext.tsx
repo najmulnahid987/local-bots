@@ -240,6 +240,14 @@ function generateUuid(): string {
   })
 }
 
+export function toConversationSessionKey(
+  conversationId: string | null | undefined,
+  branchId?: string | null
+): string {
+  if (!conversationId) return ''
+  return branchId ? `${conversationId}::${branchId}` : conversationId
+}
+
 export function resolveDefaultConversationApi(apiOption?: ConversationApi): ConversationApi {
   if (apiOption) {
     return apiOption
@@ -703,6 +711,7 @@ export class BotSessionStore {
 
   public async sendMessage(params: {
     readonly conversationId?: string | null
+    readonly branchId?: string | null
     readonly botId?: string | null
     readonly content: string
     readonly contentFormat?: MessageContentFormat
@@ -716,7 +725,8 @@ export class BotSessionStore {
       )
     }
 
-    const meta = this.getOrCreateChatMeta(conversationId)
+    const sessionKey = toConversationSessionKey(conversationId, params.branchId)
+    const meta = this.getOrCreateChatMeta(sessionKey)
     if (meta.isGenerating) {
       throw new ConversationBridgeError(
         'Generation already in progress for this conversation',
@@ -744,6 +754,7 @@ export class BotSessionStore {
     const pendingUserMsg: MessageDto = {
       id: `pending-${requestId}`,
       conversationId,
+      ...(params.branchId !== undefined ? { branchId: params.branchId } : {}),
       role: 'user',
       content: trimmed,
       contentFormat: params.contentFormat ?? 'markdown',
@@ -751,7 +762,7 @@ export class BotSessionStore {
       createdAt: Date.now()
     }
 
-    this.updateChatState(conversationId, params.botId, (prev) => ({
+    this.updateChatState(sessionKey, params.botId, (prev) => ({
       ...prev,
       isGenerating: true,
       isCancelling: false,
@@ -765,11 +776,12 @@ export class BotSessionStore {
       pendingUserMessage: pendingUserMsg
     }))
 
-    const handleEvent = this.createStreamEventHandler(conversationId, requestId, params.botId)
+    const handleEvent = this.createStreamEventHandler(sessionKey, requestId, params.botId)
 
     try {
       const request: SendMessageRequest & { requestId: string } = {
         conversationId,
+        ...(params.branchId !== undefined ? { branchId: params.branchId } : {}),
         content: trimmed,
         contentFormat: params.contentFormat ?? 'markdown',
         requestId
@@ -782,7 +794,7 @@ export class BotSessionStore {
         meta.pendingDelta = ''
         meta.isGenerating = false
         meta.activeRequestId = null
-        this.updateChatState(conversationId, params.botId, (prev) => ({
+        this.updateChatState(sessionKey, params.botId, (prev) => ({
           ...prev,
           finishResult: result,
           stage: 'completed',
@@ -804,7 +816,7 @@ export class BotSessionStore {
       if (!this.disposed && meta.activeRequestId === requestId) {
         meta.isGenerating = false
         meta.activeRequestId = null
-        this.updateChatState(conversationId, params.botId, (prev) => ({
+        this.updateChatState(sessionKey, params.botId, (prev) => ({
           ...prev,
           stage: turnError.code === 'OPERATION_ABORTED' ? 'cancelled' : 'failed',
           error: {
@@ -829,6 +841,7 @@ export class BotSessionStore {
 
   public async retryLastUserMessage(params: {
     readonly conversationId?: string | null
+    readonly branchId?: string | null
     readonly botId?: string | null
     readonly messageId?: string
     readonly api?: ConversationApi
@@ -841,7 +854,8 @@ export class BotSessionStore {
       )
     }
 
-    const meta = this.getOrCreateChatMeta(conversationId)
+    const sessionKey = toConversationSessionKey(conversationId, params.branchId)
+    const meta = this.getOrCreateChatMeta(sessionKey)
     if (meta.isGenerating) {
       throw new ConversationBridgeError(
         'Generation already in progress for this conversation',
@@ -861,7 +875,7 @@ export class BotSessionStore {
     meta.hasCommittedFirstVisible = false
     meta.turnStartPerfMs = performance.now()
 
-    this.updateChatState(conversationId, params.botId, (prev) => ({
+    this.updateChatState(sessionKey, params.botId, (prev) => ({
       ...prev,
       isGenerating: true,
       isCancelling: false,
@@ -874,12 +888,13 @@ export class BotSessionStore {
       lastPartialMessage: null
     }))
 
-    const handleEvent = this.createStreamEventHandler(conversationId, requestId, params.botId)
+    const handleEvent = this.createStreamEventHandler(sessionKey, requestId, params.botId)
 
     try {
       const result = await api.retryLastUserMessage(
         {
           conversationId,
+          ...(params.branchId !== undefined ? { branchId: params.branchId } : {}),
           messageId: params.messageId,
           requestId
         },
@@ -891,7 +906,7 @@ export class BotSessionStore {
         meta.pendingDelta = ''
         meta.isGenerating = false
         meta.activeRequestId = null
-        this.updateChatState(conversationId, params.botId, (prev) => ({
+        this.updateChatState(sessionKey, params.botId, (prev) => ({
           ...prev,
           finishResult: result,
           stage: 'completed',
@@ -913,7 +928,7 @@ export class BotSessionStore {
       if (!this.disposed && meta.activeRequestId === requestId) {
         meta.isGenerating = false
         meta.activeRequestId = null
-        this.updateChatState(conversationId, params.botId, (prev) => ({
+        this.updateChatState(sessionKey, params.botId, (prev) => ({
           ...prev,
           stage: turnError.code === 'OPERATION_ABORTED' ? 'cancelled' : 'failed',
           error: {
@@ -938,10 +953,12 @@ export class BotSessionStore {
 
   public async cancelGeneration(
     conversationId: string | null | undefined,
-    apiOption?: ConversationApi
+    apiOption?: ConversationApi,
+    branchId?: string | null
   ): Promise<void> {
     if (!conversationId) return
-    const meta = this.chatMeta.get(conversationId)
+    const sessionKey = toConversationSessionKey(conversationId, branchId)
+    const meta = this.chatMeta.get(sessionKey)
     if (!meta) return
     const currentReqId = meta.activeRequestId
     if (!currentReqId || !meta.isGenerating) {
@@ -951,7 +968,7 @@ export class BotSessionStore {
     this.cancelScheduledFlush(meta)
     meta.pendingDelta = ''
 
-    this.updateChatState(conversationId, undefined, (prev) => ({
+    this.updateChatState(sessionKey, undefined, (prev) => ({
       ...prev,
       isCancelling: true
     }))
@@ -965,7 +982,7 @@ export class BotSessionStore {
         meta.pendingDelta = ''
         meta.isGenerating = false
         meta.activeRequestId = null
-        this.updateChatState(conversationId, undefined, (prev) => ({
+        this.updateChatState(sessionKey, undefined, (prev) => ({
           ...prev,
           stage: 'cancelled',
           isGenerating: false,
@@ -978,9 +995,10 @@ export class BotSessionStore {
     }
   }
 
-  public resetTurn(conversationId: string | null | undefined): void {
+  public resetTurn(conversationId: string | null | undefined, branchId?: string | null): void {
     if (!conversationId) return
-    const meta = this.chatMeta.get(conversationId)
+    const sessionKey = toConversationSessionKey(conversationId, branchId)
+    const meta = this.chatMeta.get(sessionKey)
     if (meta) {
       this.cancelScheduledFlush(meta)
       meta.pendingDelta = ''
@@ -988,15 +1006,16 @@ export class BotSessionStore {
       meta.activeRequestId = null
       meta.isGenerating = false
     }
-    this.updateChatState(conversationId, undefined, (prev) => ({
+    this.updateChatState(sessionKey, undefined, (prev) => ({
       ...EMPTY_CHAT_STATE,
       completionVersion: prev.completionVersion
     }))
   }
 
-  public clearChatError(conversationId: string | null | undefined): void {
+  public clearChatError(conversationId: string | null | undefined, branchId?: string | null): void {
     if (!conversationId) return
-    this.updateChatState(conversationId, undefined, (prev) =>
+    const sessionKey = toConversationSessionKey(conversationId, branchId)
+    this.updateChatState(sessionKey, undefined, (prev) =>
       prev.error === null ? prev : { ...prev, error: null }
     )
   }
@@ -1281,14 +1300,16 @@ export class BotSessionStore {
   public async dispatchTask(params: {
     readonly botId?: string | null
     readonly conversationId?: string | null
+    readonly branchId?: string | null
     readonly taskPrompt: string
     readonly workspaceAccessRequested?: boolean
   }): Promise<DispatchAgentTaskResponse | null> {
-    const { botId, conversationId, taskPrompt, workspaceAccessRequested = false } = params
+    const { botId, conversationId, branchId, taskPrompt, workspaceAccessRequested = false } = params
+    const sessionKey = toConversationSessionKey(conversationId, branchId)
 
     if (!botId) {
-      if (conversationId) {
-        this.updateAgentState(conversationId, botId, (prev) => ({
+      if (sessionKey) {
+        this.updateAgentState(sessionKey, botId, (prev) => ({
           ...prev,
           error: 'No active Bot selected to execute agent task.'
         }))
@@ -1296,13 +1317,13 @@ export class BotSessionStore {
       return null
     }
 
-    if (!conversationId) {
+    if (!conversationId || !sessionKey) {
       return null
     }
 
-    const currentSnap = this.getConversationSnapshot(conversationId)
+    const currentSnap = this.getConversationSnapshot(sessionKey)
     if (currentSnap.agent.isDispatching || isAgentStatusActive(currentSnap.agent.status)) {
-      this.updateAgentState(conversationId, botId, (prev) => ({
+      this.updateAgentState(sessionKey, botId, (prev) => ({
         ...prev,
         error: 'An agent task is already in progress for this conversation.'
       }))
@@ -1311,7 +1332,7 @@ export class BotSessionStore {
 
     const trimmed = taskPrompt.trim()
     if (!trimmed) {
-      this.updateAgentState(conversationId, botId, (prev) => ({
+      this.updateAgentState(sessionKey, botId, (prev) => ({
         ...prev,
         error: 'Task prompt cannot be empty.'
       }))
@@ -1320,14 +1341,14 @@ export class BotSessionStore {
 
     const agentsApi = typeof window !== 'undefined' ? window.api?.agents : undefined
     if (!agentsApi?.dispatchTask) {
-      this.updateAgentState(conversationId, botId, (prev) => ({
+      this.updateAgentState(sessionKey, botId, (prev) => ({
         ...prev,
         error: 'Agent task API is not available in the current environment.'
       }))
       return null
     }
 
-    this.updateAgentState(conversationId, botId, (prev) => ({
+    this.updateAgentState(sessionKey, botId, (prev) => ({
       ...prev,
       isDispatching: true,
       error: null
@@ -1337,6 +1358,7 @@ export class BotSessionStore {
       const response = await agentsApi.dispatchTask({
         botId,
         conversationId,
+        ...(branchId !== undefined ? { branchId } : {}),
         taskPrompt: trimmed,
         workspaceAccessRequested
       })
@@ -1346,7 +1368,7 @@ export class BotSessionStore {
       }
 
       if (!response.accepted) {
-        this.updateAgentState(conversationId, botId, (prev) => ({
+        this.updateAgentState(sessionKey, botId, (prev) => ({
           ...prev,
           isDispatching: false,
           status: response.status === 'cancelled' ? 'idle' : prev.status
@@ -1354,10 +1376,10 @@ export class BotSessionStore {
         return response
       }
 
-      const meta = this.getOrCreateAgentMeta(conversationId)
+      const meta = this.getOrCreateAgentMeta(sessionKey)
       meta.toolMap.clear()
 
-      this.updateAgentState(conversationId, botId, (prev) => ({
+      this.updateAgentState(sessionKey, botId, (prev) => ({
         ...prev,
         activeRunId: response.agentRunId,
         status: 'running',
@@ -1379,14 +1401,14 @@ export class BotSessionStore {
         acceptedVersion: prev.acceptedVersion + 1
       }))
 
-      this.subscribeToAgentRun(conversationId, botId, response.agentRunId)
-      void this.recoverAgentRunState(conversationId, response.agentRunId)
+      this.subscribeToAgentRun(sessionKey, botId, response.agentRunId)
+      void this.recoverAgentRunState(sessionKey, response.agentRunId)
 
       return response
     } catch (err: unknown) {
       if (!this.disposed) {
         const msg = sanitizeAgentUiError(err)
-        this.updateAgentState(conversationId, botId, (prev) => ({
+        this.updateAgentState(sessionKey, botId, (prev) => ({
           ...prev,
           isDispatching: false,
           error: msg,
@@ -1398,14 +1420,15 @@ export class BotSessionStore {
   }
 
   public attachAgentRun(conversationId: string, botId: string, run: AgentRunDto): void {
-    const current = this.getConversationSnapshot(conversationId)
+    const sessionKey = toConversationSessionKey(conversationId, run.branchId ?? null)
+    const current = this.getConversationSnapshot(sessionKey)
     if (current.agent.activeRunId === run.id) {
       return
     }
-    const meta = this.getOrCreateAgentMeta(conversationId)
+    const meta = this.getOrCreateAgentMeta(sessionKey)
     meta.toolMap.clear()
 
-    this.updateAgentState(conversationId, botId, (prev) => ({
+    this.updateAgentState(sessionKey, botId, (prev) => ({
       ...prev,
       activeRunId: run.id,
       status: run.status,
@@ -1425,21 +1448,23 @@ export class BotSessionStore {
       lastTerminalReason: null
     }))
 
-    this.subscribeToAgentRun(conversationId, botId, run.id)
-    void this.recoverAgentRunState(conversationId, run.id)
+    this.subscribeToAgentRun(sessionKey, botId, run.id)
+    void this.recoverAgentRunState(sessionKey, run.id)
   }
 
   public async cancelTask(
     conversationId: string | null | undefined,
-    targetRunId?: string
+    targetRunId?: string,
+    branchId?: string | null
   ): Promise<boolean> {
-    const snap = conversationId ? this.getConversationSnapshot(conversationId) : null
+    const sessionKey = conversationId ? toConversationSessionKey(conversationId, branchId) : null
+    const snap = sessionKey ? this.getConversationSnapshot(sessionKey) : null
     const runIdToCancel = targetRunId ?? snap?.agent.activeRunId
     if (!runIdToCancel) {
       return false
     }
 
-    const effectiveConvId = conversationId ?? this.runToConversation.get(runIdToCancel) ?? null
+    const effectiveConvId = sessionKey ?? this.runToConversation.get(runIdToCancel) ?? null
     const agentsApi = typeof window !== 'undefined' ? window.api?.agents : undefined
     if (!agentsApi?.cancelTask) {
       if (effectiveConvId) {
@@ -1494,35 +1519,53 @@ export class BotSessionStore {
     }
   }
 
-  public resetAgentTask(conversationId: string | null | undefined): void {
+  public resetAgentTask(conversationId: string | null | undefined, branchId?: string | null): void {
     if (!conversationId) return
-    const current = this.getConversationSnapshot(conversationId)
+    const sessionKey = toConversationSessionKey(conversationId, branchId)
+    const current = this.getConversationSnapshot(sessionKey)
     if (current.agent.activeRunId) {
       this.runToConversation.delete(current.agent.activeRunId)
     }
-    this.unsubscribeAgentRun(conversationId)
-    const meta = this.agentMeta.get(conversationId)
+    this.unsubscribeAgentRun(sessionKey)
+    const meta = this.agentMeta.get(sessionKey)
     meta?.toolMap.clear()
 
-    this.updateAgentState(conversationId, undefined, () => EMPTY_AGENT_STATE)
+    this.updateAgentState(sessionKey, undefined, () => EMPTY_AGENT_STATE)
   }
 
   public setAgentTaskStatus(
     conversationId: string | null | undefined,
-    status: AgentRunStatus | 'idle'
+    status: AgentRunStatus | 'idle',
+    branchId?: string | null
   ): void {
     if (!conversationId) return
-    this.updateAgentState(conversationId, undefined, (prev) => ({
+    const sessionKey = toConversationSessionKey(conversationId, branchId)
+    this.updateAgentState(sessionKey, undefined, (prev) => ({
       ...prev,
       status
     }))
   }
 
-  public clearAgentError(conversationId: string | null | undefined): void {
+  public clearAgentError(
+    conversationId: string | null | undefined,
+    branchId?: string | null
+  ): void {
     if (!conversationId) return
-    this.updateAgentState(conversationId, undefined, (prev) =>
+    const sessionKey = toConversationSessionKey(conversationId, branchId)
+    this.updateAgentState(sessionKey, undefined, (prev) =>
       prev.error === null ? prev : { ...prev, error: null }
     )
+  }
+
+  public resetConversationTree(conversationId: string | null | undefined): void {
+    if (!conversationId) return
+    const prefix = `${conversationId}::`
+    for (const key of Array.from(this.snapshots.keys())) {
+      if (key === conversationId || key.startsWith(prefix)) {
+        this.resetTurn(key)
+        this.resetAgentTask(key)
+      }
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -1593,20 +1636,24 @@ export function useBotSessionStore(): BotSessionStore | null {
 
 export function useConversationSessionSnapshot(
   conversationId: string | null | undefined,
-  fallbackStore?: BotSessionStore
+  fallbackStore?: BotSessionStore,
+  branchId?: string | null
 ): ConversationSessionSnapshot {
   const ctxStore = useContext(BotSessionContext)
   const store = ctxStore ?? fallbackStore
+  const sessionKey = conversationId
+    ? toConversationSessionKey(conversationId, branchId)
+    : conversationId
 
   const subscribe = useCallback(
     (onStoreChange: () => void) =>
-      store ? store.subscribeConversation(conversationId, onStoreChange) : () => {},
-    [store, conversationId]
+      store ? store.subscribeConversation(sessionKey, onStoreChange) : () => {},
+    [store, sessionKey]
   )
 
   const getSnapshot = useCallback(
-    () => (store ? store.getConversationSnapshot(conversationId) : EMPTY_CONVERSATION_SNAPSHOT),
-    [store, conversationId]
+    () => (store ? store.getConversationSnapshot(sessionKey) : EMPTY_CONVERSATION_SNAPSHOT),
+    [store, sessionKey]
   )
 
   return useSyncExternalStore(subscribe, getSnapshot)

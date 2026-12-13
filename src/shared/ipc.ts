@@ -64,6 +64,7 @@ export type IpcChannel =
   | import('./diagnostics').DiagnosticsIpcChannel
   | import('./deletion').DeletionIpcChannel
   | import('./bots').BotIpcChannel
+  | import('./bot-files').BotFileIpcChannel
   | import('./conversations').ConversationIpcChannel
   | import('./agents').AgentIpcChannel
   | import('./bot-memories').BotMemoryIpcChannel
@@ -77,6 +78,7 @@ export * from './providers'
 export * from './knowledge-bases'
 export * from './knowledge-documents'
 export * from './bots'
+export * from './bot-files'
 export * from './conversations'
 export * from './agents'
 export * from './bot-memories'

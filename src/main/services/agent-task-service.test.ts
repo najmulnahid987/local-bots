@@ -950,4 +950,135 @@ describe('AgentTaskService (Phase 8 Step 8.8)', () => {
       expect(agentTaskService.isTaskActive(defaultConvId)).toBe(false)
     })
   })
+
+  describe('Phase 15.4: Branch-Scoped Agent Tasks & Concurrency', () => {
+    it('uses effective branch timeline, persists branchId on agent run and messages, and allows concurrent tasks across branches', async () => {
+      const m1 = messageRepo.create({
+        conversationId: defaultConvId,
+        botId: defaultBotId,
+        knowledgeBaseId: defaultKbId,
+        role: 'user',
+        content: 'Shared task prefix M1'
+      })
+      const m2 = messageRepo.create({
+        conversationId: defaultConvId,
+        botId: defaultBotId,
+        knowledgeBaseId: defaultKbId,
+        role: 'assistant',
+        content: 'Shared task prefix M2'
+      })
+
+      const { ConversationBranchRepository } =
+        await import('../database/repositories/conversation-branch-repository')
+      const branchRepo = new ConversationBranchRepository(ctx.db)
+      const branchA = branchRepo.create({
+        conversationId: defaultConvId,
+        botId: defaultBotId,
+        knowledgeBaseId: defaultKbId,
+        parentBranchId: null,
+        forkMessageId: m2.id,
+        forkMessageCreatedAt: m2.createdAt,
+        title: 'Agent Branch A'
+      })
+      const branchB = branchRepo.create({
+        conversationId: defaultConvId,
+        botId: defaultBotId,
+        knowledgeBaseId: defaultKbId,
+        parentBranchId: null,
+        forkMessageId: m1.id,
+        forkMessageCreatedAt: m1.createdAt,
+        title: 'Agent Branch B'
+      })
+
+      // Post-fork message on Main Trunk must NOT enter Branch A history
+      messageRepo.create({
+        conversationId: defaultConvId,
+        botId: defaultBotId,
+        knowledgeBaseId: defaultKbId,
+        role: 'user',
+        content: 'Main post-fork message'
+      })
+
+      const seenHistories = new Map<string, string[]>()
+      stepExecutor.setHandler(async (req) => {
+        if (!seenHistories.has(req.agentRunId)) {
+          seenHistories.set(
+            req.agentRunId,
+            req.history.map((m) => (typeof m.content === 'string' ? m.content : ''))
+          )
+          await new Promise((r) => setTimeout(r, 20))
+          return {
+            type: 'tool_call',
+            toolCallId: `call_${req.agentRunId}`,
+            toolName: 'search_knowledge_base',
+            rawArguments: { query: 'specifications' }
+          }
+        }
+        return {
+          type: 'final',
+          content: `Completed grounded task [1] for ${req.agentRunId}`
+        }
+      })
+
+      const pA = agentTaskService.dispatchTask(defaultSessionId, {
+        botId: defaultBotId,
+        conversationId: defaultConvId,
+        branchId: branchA.id,
+        taskContent: 'Analyze branch A'
+      })
+      const pB = agentTaskService.dispatchTask(defaultSessionId, {
+        botId: defaultBotId,
+        conversationId: defaultConvId,
+        branchId: branchB.id,
+        taskContent: 'Analyze branch B'
+      })
+
+      const [resA, resB] = await Promise.all([pA, pB])
+      expect({ success: resA.success, error: resA.errorMessage }).toEqual({
+        success: true,
+        error: undefined
+      })
+      expect({ success: resB.success, error: resB.errorMessage }).toEqual({
+        success: true,
+        error: undefined
+      })
+
+      const runA = runRepo.getById(resA.agentRunId)
+      const runB = runRepo.getById(resB.agentRunId)
+      expect(runA?.branchId).toBe(branchA.id)
+      expect(runB?.branchId).toBe(branchB.id)
+
+      // Generated messages belong strictly to their branch
+      const branchAMsgs = messageRepo.listByConversation(defaultConvId, defaultBotId, defaultKbId, {
+        branchId: branchA.id
+      })
+      expect(branchAMsgs.map((m) => m.role)).toEqual(['user', 'assistant'])
+      expect(branchAMsgs.every((m) => m.branchId === branchA.id)).toBe(true)
+
+      // History seen by Branch A runtime excludes Main post-fork message
+      const historyA = seenHistories.get(resA.agentRunId) ?? []
+      expect(historyA).toContain('Shared task prefix M1')
+      expect(historyA).toContain('Shared task prefix M2')
+      expect(historyA).not.toContain('Main post-fork message')
+
+      // Branch A filtering via listByConversation returns only branch A runs
+      expect(
+        runRepo.listByConversation(defaultConvId, { branchId: branchA.id }).map((r) => r.id)
+      ).toEqual([resA.agentRunId])
+      expect(runRepo.listByConversation(defaultConvId, { includeAllBranches: true })).toHaveLength(
+        2
+      )
+    })
+
+    it('rejects unknown or cross-conversation branchId on dispatchTask', async () => {
+      await expect(
+        agentTaskService.dispatchTask(defaultSessionId, {
+          botId: defaultBotId,
+          conversationId: defaultConvId,
+          branchId: randomUUID(),
+          taskContent: 'Invalid branch task'
+        })
+      ).rejects.toMatchObject({ code: 'CONVERSATION_MISMATCH' })
+    })
+  })
 })

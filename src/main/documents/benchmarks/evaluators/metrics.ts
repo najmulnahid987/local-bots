@@ -362,6 +362,75 @@ export function computeRetrievalMetrics(
   }
 }
 
+/**
+ * Computes Precision@K given binary relevance flags ordered by retrieved rank.
+ */
+export function computePrecisionAtK(relevanceFlags: readonly boolean[], k = 5): number {
+  const window = relevanceFlags.slice(0, Math.max(1, k))
+  if (window.length === 0) return 0
+  const relevant = window.filter(Boolean).length
+  return relevant / window.length
+}
+
+/**
+ * Computes nDCG@K given binary relevance flags ordered by retrieved rank and total expected relevant items.
+ */
+export function computeNdcgAtK(
+  relevanceFlags: readonly boolean[],
+  expectedRelevantTotal = 1,
+  k = 5
+): number {
+  const limit = Math.max(1, k)
+  const window = relevanceFlags.slice(0, limit)
+  if (window.length === 0 || expectedRelevantTotal <= 0) return 0
+
+  let dcg = 0
+  for (let i = 0; i < window.length; i++) {
+    if (window[i]) {
+      dcg += 1 / Math.log2(i + 2)
+    }
+  }
+
+  const idealCount = Math.min(limit, Math.max(expectedRelevantTotal, window.filter(Boolean).length))
+  let idcg = 0
+  for (let i = 0; i < idealCount; i++) {
+    idcg += 1 / Math.log2(i + 2)
+  }
+
+  return idcg > 0 ? dcg / idcg : 0
+}
+
+/**
+ * Computes percentile statistics (min, p50, p95, max, mean) from timing samples in milliseconds.
+ */
+export function computePercentileStats(samplesMs: readonly number[]): {
+  readonly count: number
+  readonly minMs: number
+  readonly p50Ms: number
+  readonly p95Ms: number
+  readonly maxMs: number
+  readonly meanMs: number
+} {
+  if (samplesMs.length === 0) {
+    return { count: 0, minMs: 0, p50Ms: 0, p95Ms: 0, maxMs: 0, meanMs: 0 }
+  }
+  const sorted = [...samplesMs].sort((a, b) => a - b)
+  const sum = sorted.reduce((acc, v) => acc + v, 0)
+  const round = (n: number): number => Math.round(n * 1000) / 1000
+  const pick = (p: number): number => {
+    const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * p) - 1))
+    return sorted[idx]
+  }
+  return {
+    count: sorted.length,
+    minMs: round(sorted[0]),
+    p50Ms: round(pick(0.5)),
+    p95Ms: round(pick(0.95)),
+    maxMs: round(sorted[sorted.length - 1]),
+    meanMs: round(sum / sorted.length)
+  }
+}
+
 export {
   calculateReadingOrderAccuracy as evaluateReadingOrder,
   calculateTablePreservation as evaluateTablePreservation,

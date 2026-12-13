@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type Database from 'better-sqlite3'
-import { DEFAULT_BOT_RESPONSE_POLICY, type BotResponsePolicy } from '../../shared/bots'
+import { type BotResponsePolicy } from '../../shared/bots'
 import { idSchema, type ProviderConnection, type Bot } from '../database/repositories/types'
 import { BotRepository } from '../database/repositories/bot-repository'
 import { ConversationRepository } from '../database/repositories/conversation-repository'
@@ -11,7 +11,6 @@ import { ProviderRegistry, providerRegistry } from '../providers/provider-regist
 import { validateBotModelCompatibility } from '../providers/capability-validator'
 import type { ProviderId, ModelDescriptor } from '../providers/types'
 import { ActiveWorkspaceContext, type SessionId } from './active-workspace-context'
-import { NoActiveWorkspaceError, BotManagerError } from './bot-errors'
 import {
   BotRagService,
   type BotRagEvidenceAssessment,
@@ -26,20 +25,22 @@ import {
   DEFAULT_RESERVED_OUTPUT_TOKENS,
   type ConversationContextResult
 } from './conversation-context-manager'
-import {
-  BotMemoryService,
-  BotMemoryServiceError,
-  type BotMemoryContextSelectionResult
-} from './bot-memory-service'
+import { BotMemoryService, type BotMemoryContextSelectionResult } from './bot-memory-service'
 import { BotMemoryRepository } from '../database/repositories/bot-memory-repository'
 import type { PromptTokenEstimates } from './rag-prompt-builder'
-import type {
-  CitationDto,
-  ConversationDto,
-  MessageDto,
-  MessageGroundingMode
+import {
+  branchIdSchema,
+  type CitationDto,
+  type MessageDto,
+  type MessageGroundingMode
 } from '../../shared/conversations'
 import type { ChatMessageDto } from '../../shared/providers'
+import { ConversationTimelineResolver } from './conversation-timeline-resolver'
+import {
+  BotExecutionContextError,
+  BotExecutionContextResolver
+} from './bot-execution-context-resolver'
+import type { BotFileAccessResolution } from './bot-file-access-service'
 
 // ============================================================================
 // Error Contracts
@@ -80,6 +81,7 @@ export class ConversationServiceError extends Error {
 export interface PrepareTurnRequest {
   readonly botId: string
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly question: string
   readonly topK?: number
   readonly maxContextTokens?: number
@@ -90,6 +92,7 @@ export interface PrepareTurnRequest {
 export const prepareTurnRequestSchema = z.object({
   botId: idSchema,
   conversationId: idSchema,
+  branchId: branchIdSchema.nullable().optional(),
   question: z.string().trim().min(1, 'Question must be a non-empty string.'),
   topK: z.number().int().min(1).max(50).optional(),
   maxContextTokens: z.number().int().min(1).optional(),
@@ -117,6 +120,7 @@ export interface PreparedConversationTurn {
   readonly botId: string
   readonly knowledgeBaseId?: string
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly providerConnectionId: string
   readonly providerId: ProviderId
   readonly modelId: string
@@ -159,6 +163,8 @@ export interface ConversationServiceDependencies {
   readonly botRagService?: BotRagService
   readonly botMemoryService?: BotMemoryService
   readonly botMemoryRepo?: BotMemoryRepository
+  readonly timelineResolver?: ConversationTimelineResolver
+  readonly contextResolver?: BotExecutionContextResolver
   readonly db?: Database.Database
 }
 
@@ -180,6 +186,8 @@ export class ConversationService {
   private readonly registry: ProviderRegistry
   private readonly botRagService: BotRagService
   private readonly botMemoryService?: BotMemoryService
+  private readonly timelineResolver?: ConversationTimelineResolver
+  private readonly contextResolver: BotExecutionContextResolver
 
   constructor(deps: ConversationServiceDependencies) {
     if (!deps || typeof deps !== 'object') {
@@ -206,6 +214,18 @@ export class ConversationService {
           db: deps.db,
           botRepo: this.botRepo,
           botMemoryRepo: deps.botMemoryRepo ?? new BotMemoryRepository(deps.db)
+        })
+      this.timelineResolver = deps.timelineResolver ?? new ConversationTimelineResolver(deps.db)
+      this.contextResolver =
+        deps.contextResolver ??
+        new BotExecutionContextResolver({
+          db: deps.db,
+          activeWorkspaceContext: this.activeWorkspaceContext,
+          botRepo: this.botRepo,
+          conversationRepo: this.conversationRepo,
+          messageRepo: this.messageRepo,
+          timelineResolver: this.timelineResolver,
+          botMemoryService: this.botMemoryService
         })
     } else {
       if (!deps.activeWorkspaceContext) {
@@ -257,6 +277,21 @@ export class ConversationService {
         (deps.botMemoryRepo && deps.botRepo
           ? new BotMemoryService({ botMemoryRepo: deps.botMemoryRepo, botRepo: deps.botRepo })
           : undefined)
+      const inferredDb = (this.messageRepo as unknown as { db?: Database.Database })?.db
+      this.timelineResolver =
+        deps.timelineResolver ??
+        (inferredDb ? new ConversationTimelineResolver(inferredDb) : undefined)
+      this.contextResolver =
+        deps.contextResolver ??
+        new BotExecutionContextResolver({
+          db: inferredDb,
+          activeWorkspaceContext: this.activeWorkspaceContext,
+          botRepo: this.botRepo,
+          conversationRepo: this.conversationRepo,
+          messageRepo: this.messageRepo,
+          timelineResolver: this.timelineResolver,
+          botMemoryService: this.botMemoryService
+        })
     }
   }
 
@@ -294,72 +329,59 @@ export class ConversationService {
       )
     }
     const validatedRequest = parseResult.data
+    const requestedBranchId = validatedRequest.branchId ?? null
 
-    // 2. Resolve active Knowledge Base ID authoritatively
-    const activeKbId = this.resolveActiveKnowledgeBaseId(sessionId)
+    // 2. Resolve unified execution context (Layers 1, 2, 3, 4, 5, 7)
+    let resolvedContext
+    try {
+      resolvedContext = this.contextResolver.resolve({
+        sessionId,
+        requireActiveWorkspace: true,
+        botId: validatedRequest.botId,
+        conversationId: validatedRequest.conversationId,
+        branchId: requestedBranchId,
+        excludeTrailingMessageId: validatedRequest.excludeTrailingMessageId,
+        includeHistory: true,
+        includeMemoryContext: true,
+        includeFileAccess: true
+      })
+    } catch (err) {
+      if (err instanceof BotExecutionContextError) {
+        throw mapContextErrorToConversationError(err)
+      }
+      throw err
+    }
 
-    // 3. Resolve and validate Bot
-    const bot = this.resolveActiveBot(validatedRequest.botId, activeKbId)
+    const activeKbId = resolvedContext.knowledgeBaseId
+    const bot = resolvedContext.bot
+    const conversation = resolvedContext.conversation
+    const branchId = resolvedContext.branchId
+    const history = resolvedContext.history
+    const memoryContext = resolvedContext.memoryContext
 
-    // 4. Resolve and validate Conversation
-    const conversation = this.resolveActiveConversation(
-      validatedRequest.conversationId,
-      bot.id,
-      activeKbId
-    )
-
-    // 5. Resolve and validate Provider Connection and Model
+    // 3. Resolve and validate Provider Connection and Model
     const { connection, model } = this.resolveProviderAndModel(bot)
 
-    // 6. Validate context window metadata and output reservation
+    // 4. Validate context window metadata and output reservation
     const contextLimits = this.resolveContextWindowLimits(model)
     const reservedOutputTokens = this.resolveReservedOutputTokens(
       validatedRequest.reservedOutputTokens,
       contextLimits.outputTokens
     )
 
-    // 7. Load conversation history in chronological order
-    let history = this.messageRepo.listByConversation(conversation.id, bot.id, activeKbId)
-    if (validatedRequest.excludeTrailingMessageId && history.length > 0) {
-      const lastMsg = history[history.length - 1]
-      if (lastMsg.id === validatedRequest.excludeTrailingMessageId) {
-        history = history.slice(0, -1)
-      }
-    }
-
-    // 8. Execute Bot-scoped RAG retrieval
-    const responsePolicy = bot.responsePolicy ?? DEFAULT_BOT_RESPONSE_POLICY
+    // 5. Execute Bot-scoped RAG retrieval using authorized document scope (Layer 4)
+    const responsePolicy = resolvedContext.responsePolicy
     const retrievalStartMs = performance.now()
-    const retrievalResult = this.executeBotRagRetrieval(bot.id, validatedRequest, responsePolicy)
+    const retrievalResult = this.executeBotRagRetrieval(
+      bot.id,
+      validatedRequest,
+      responsePolicy,
+      resolvedContext.fileAccess
+    )
     const retrievalMs = Math.max(0, Math.round(performance.now() - retrievalStartMs))
     const groundingMode = resolvePreparedGroundingMode(responsePolicy, retrievalResult)
 
-    // 8.5. Retrieve Bot memory context
-    let memoryContext: BotMemoryContextSelectionResult | undefined
-    if (this.botMemoryService) {
-      try {
-        memoryContext = this.botMemoryService.getMemoryContext(bot.id)
-      } catch (err) {
-        if (err instanceof BotMemoryServiceError) {
-          if (err.code === 'BOT_NOT_FOUND') {
-            throw new ConversationServiceError(err.message, 'BOT_NOT_FOUND')
-          }
-          if (err.code === 'BOT_ARCHIVED') {
-            throw new ConversationServiceError(err.message, 'BOT_ARCHIVED')
-          }
-          throw new ConversationServiceError(
-            `Memory retrieval error: ${err.message}`,
-            'RETRIEVAL_ERROR'
-          )
-        }
-        throw new ConversationServiceError(
-          `Unexpected memory retrieval error: ${err instanceof Error ? err.message : String(err)}`,
-          'RETRIEVAL_ERROR'
-        )
-      }
-    }
-
-    // 9. Assemble prompt and budget context window
+    // 6. Assemble prompt and budget context window (Layer 6)
     const contextStartMs = performance.now()
     const contextResult = this.budgetConversationContext(
       bot,
@@ -378,6 +400,7 @@ export class ConversationService {
       botId: bot.id,
       knowledgeBaseId: activeKbId,
       conversationId: conversation.id,
+      branchId,
       providerConnectionId: connection.id,
       providerId: connection.providerId as ProviderId,
       modelId: model.id,
@@ -409,79 +432,6 @@ export class ConversationService {
   // ==========================================================================
   // Private Helper Methods
   // ==========================================================================
-
-  private resolveActiveKnowledgeBaseId(sessionId: SessionId): string {
-    try {
-      return this.activeWorkspaceContext.getActiveWorkspaceId(sessionId)
-    } catch (err) {
-      if (err instanceof NoActiveWorkspaceError) {
-        throw new ConversationServiceError(
-          'No active Knowledge Base workspace found for this session.',
-          'NO_ACTIVE_WORKSPACE'
-        )
-      }
-      if (err instanceof BotManagerError) {
-        if (err.code === 'ARCHIVED_WORKSPACE') {
-          throw new ConversationServiceError(
-            'Active Knowledge Base workspace is archived and cannot authorize operations.',
-            'NO_ACTIVE_WORKSPACE'
-          )
-        }
-        if (err.code === 'KB_NOT_FOUND') {
-          throw new ConversationServiceError(
-            'Active Knowledge Base workspace no longer exists.',
-            'NO_ACTIVE_WORKSPACE'
-          )
-        }
-      }
-      throw new ConversationServiceError(
-        `Failed to resolve active workspace: ${err instanceof Error ? err.message : String(err)}`,
-        'NO_ACTIVE_WORKSPACE'
-      )
-    }
-  }
-
-  private resolveActiveBot(botId: string, activeKbId: string): Bot {
-    const bot = this.botRepo.getById(botId, activeKbId)
-    if (!bot) {
-      throw new ConversationServiceError(
-        `Bot with ID '${botId}' was not found in the active Knowledge Base.`,
-        'BOT_NOT_FOUND'
-      )
-    }
-
-    if (bot.status === 'archived') {
-      throw new ConversationServiceError(
-        `Bot '${bot.name}' is archived and cannot participate in conversations.`,
-        'BOT_ARCHIVED'
-      )
-    }
-
-    return bot
-  }
-
-  private resolveActiveConversation(
-    conversationId: string,
-    botId: string,
-    activeKbId: string
-  ): ConversationDto {
-    const conversation = this.conversationRepo.getById(conversationId, botId, activeKbId)
-    if (!conversation) {
-      throw new ConversationServiceError(
-        `Conversation with ID '${conversationId}' was not found for the specified Bot and Knowledge Base.`,
-        'CONVERSATION_NOT_FOUND'
-      )
-    }
-
-    if (conversation.archivedAt !== null) {
-      throw new ConversationServiceError(
-        `Conversation '${conversation.title}' is archived and cannot receive new messages.`,
-        'CONVERSATION_ARCHIVED'
-      )
-    }
-
-    return conversation
-  }
 
   private resolveProviderAndModel(bot: Bot): {
     readonly connection: ProviderConnection
@@ -590,7 +540,8 @@ export class ConversationService {
   private executeBotRagRetrieval(
     botId: string,
     request: z.infer<typeof prepareTurnRequestSchema>,
-    responsePolicy: BotResponsePolicy
+    responsePolicy: BotResponsePolicy,
+    preResolvedFileAccess?: BotFileAccessResolution
   ): BotRagRetrievalResult {
     try {
       const result = this.botRagService.retrieve({
@@ -598,7 +549,8 @@ export class ConversationService {
         query: request.question,
         topK: request.topK ?? 12,
         maxContextTokens: request.maxContextTokens,
-        enablePartialFallback: responsePolicy === 'balanced_kb_first'
+        enablePartialFallback: responsePolicy === 'balanced_kb_first',
+        preResolvedFileAccess
       })
       if (
         !result ||
@@ -665,6 +617,31 @@ export class ConversationService {
         'INVALID_INPUT'
       )
     }
+  }
+}
+
+function mapContextErrorToConversationError(
+  err: BotExecutionContextError
+): ConversationServiceError {
+  switch (err.code) {
+    case 'NO_ACTIVE_WORKSPACE':
+    case 'KB_NOT_FOUND':
+    case 'KB_ARCHIVED':
+      return new ConversationServiceError(err.message, 'NO_ACTIVE_WORKSPACE')
+    case 'BOT_NOT_FOUND':
+    case 'BOT_KB_MISMATCH':
+      return new ConversationServiceError(err.message, 'BOT_NOT_FOUND')
+    case 'BOT_ARCHIVED':
+      return new ConversationServiceError(err.message, 'BOT_ARCHIVED')
+    case 'CONVERSATION_NOT_FOUND':
+    case 'CONVERSATION_MISMATCH':
+      return new ConversationServiceError(err.message, 'CONVERSATION_NOT_FOUND')
+    case 'CONVERSATION_ARCHIVED':
+      return new ConversationServiceError(err.message, 'CONVERSATION_ARCHIVED')
+    case 'RETRIEVAL_ERROR':
+      return new ConversationServiceError(err.message, 'RETRIEVAL_ERROR')
+    default:
+      return new ConversationServiceError(err.message, 'INVALID_INPUT')
   }
 }
 

@@ -29,7 +29,37 @@ export const universalSourceLocationSchema: z.ZodType<UniversalSourceLocation> =
   cellCoordinate: z.string().optional(),
   slideNumber: z.number().int().min(1).optional(),
   shapeIndex: z.number().int().min(0).optional(),
-  slideTitle: z.string().optional()
+  slideTitle: z.string().optional(),
+  // Structured data coordinates
+  jsonPath: z.string().min(1).optional(),
+  recordIndex: z.number().int().min(1).optional(),
+  xpath: z.string().min(1).optional(),
+  xmlTag: z.string().min(1).optional(),
+  xmlNamespace: z.string().optional(),
+  // Configuration coordinates
+  configPath: z.string().min(1).optional(),
+  sectionName: z.string().optional(),
+  // Source code & SQL coordinates
+  symbolName: z.string().min(1).optional(),
+  symbolKind: z.string().min(1).optional(),
+  scopePath: z.string().min(1).optional(),
+  declarationLineStart: z.number().int().min(1).optional(),
+  declarationLineEnd: z.number().int().min(1).optional(),
+  // Log event coordinates
+  timestamp: z.string().optional(),
+  logLevel: z.string().min(1).optional(),
+  logger: z.string().optional(),
+  traceId: z.string().optional(),
+  correlationId: z.string().optional(),
+  eventIndex: z.number().int().min(1).optional(),
+  // Email coordinates
+  mimePartId: z.string().min(1).optional(),
+  mimeContentType: z.string().min(1).optional(),
+  emailHeaderField: z.string().min(1).optional(),
+  // HTML coordinates
+  htmlTag: z.string().min(1).optional(),
+  htmlElementId: z.string().optional(),
+  semanticRole: z.string().optional()
 })
 
 // ============================================================================

@@ -362,6 +362,16 @@ describe('Conversation IPC Bridge & Preload Integration', () => {
         }
       }),
       releaseDeletionLock: vi.fn(),
+      isBranchSubtreeBusy: vi.fn().mockReturnValue(false),
+      acquireBranchDeletionLock: vi.fn((convId: string, branchIds: readonly string[]) => {
+        if (turnService.isBranchSubtreeBusy(convId, branchIds)) {
+          throw new ConversationTurnError(
+            'Cannot delete branch while a turn is active.',
+            'CONCURRENT_TURN_ACTIVE'
+          )
+        }
+      }),
+      releaseBranchDeletionLock: vi.fn(),
       getActiveTurnCount: vi.fn().mockReturnValue(0)
     } as unknown as ConversationTurnService
 
@@ -1661,6 +1671,205 @@ describe('Conversation IPC Bridge & Preload Integration', () => {
       await expect(api.clearConversation({ conversationId: canonical.id })).rejects.toThrowError(
         ConversationBridgeError
       )
+    })
+  })
+
+  describe('11. Phase 15.4 Conversation Branching IPC & Security', () => {
+    function createBridgeApi(): ReturnType<typeof createConversationApi> {
+      const mockIpc = {
+        invoke: vi.fn(async (channel: string, ...args: unknown[]) => {
+          const handler = mockIpcHandlers.get(channel)
+          if (!handler) {
+            throw new Error(`No handler registered for channel '${channel}'`)
+          }
+          const defaultEvent: IpcSenderEventLike = {
+            sender: mockWebContents1,
+            senderFrame: mockWebContents1.mainFrame
+          }
+          return handler(defaultEvent, ...args)
+        }),
+        on: vi.fn(),
+        removeListener: vi.fn()
+      }
+      // @ts-expect-error mock ipcRenderer
+      return createConversationApi(mockIpc)
+    }
+
+    it('supports listBranches, createBranch, openBranch, renameBranch, deletion preview, deleteBranch, and listMessages({ branchId }) via Preload bridge', async () => {
+      const canonical = convRepo.create({
+        botId: bot1Id,
+        knowledgeBaseId: kb1Id,
+        title: 'IPC Branch Conv'
+      })
+      msgRepo.create({
+        conversationId: canonical.id,
+        botId: bot1Id,
+        knowledgeBaseId: kb1Id,
+        role: 'user',
+        content: 'Shared root question'
+      })
+      const m2 = msgRepo.create({
+        conversationId: canonical.id,
+        botId: bot1Id,
+        knowledgeBaseId: kb1Id,
+        role: 'assistant',
+        content: 'Shared root answer'
+      })
+      const m3 = msgRepo.create({
+        conversationId: canonical.id,
+        botId: bot1Id,
+        knowledgeBaseId: kb1Id,
+        role: 'user',
+        content: 'Main follow-up after fork'
+      })
+
+      const api = createBridgeApi()
+      const created = await api.createBranch!({
+        conversationId: canonical.id,
+        parentBranchId: null,
+        forkMessageId: m2.id,
+        title: 'Alternative Path'
+      })
+      expect(created.title).toBe('Alternative Path')
+      expect(created.forkMessageId).toBe(m2.id)
+
+      msgRepo.create({
+        conversationId: canonical.id,
+        botId: bot1Id,
+        knowledgeBaseId: kb1Id,
+        branchId: created.id,
+        role: 'user',
+        content: 'Alternative prompt'
+      })
+
+      const list = await api.listBranches!(canonical.id)
+      expect(list).toHaveLength(1)
+
+      const opened = await api.openBranch!({
+        conversationId: canonical.id,
+        branchId: created.id
+      })
+      expect(opened.activeBranch?.id).toBe(created.id)
+      expect(opened.messages.map((m) => m.content)).toEqual([
+        'Shared root question',
+        'Shared root answer',
+        'Alternative prompt'
+      ])
+      expect(opened.messages.some((m) => m.id === m3.id)).toBe(false)
+
+      const branchMessagesOnly = await api.listMessages({
+        conversationId: canonical.id,
+        branchId: created.id
+      })
+      expect(branchMessagesOnly.map((m) => m.content)).toEqual([
+        'Shared root question',
+        'Shared root answer',
+        'Alternative prompt'
+      ])
+
+      const renamed = await api.renameBranch!({
+        conversationId: canonical.id,
+        branchId: created.id,
+        title: 'Renamed Alternative'
+      })
+      expect(renamed.title).toBe('Renamed Alternative')
+
+      const preview = await api.getBranchDeletionPreview!({
+        conversationId: canonical.id,
+        branchId: created.id
+      })
+      expect(preview.totalBranchCount).toBe(1)
+      expect(preview.branchMessageCount).toBe(1)
+      expect(preview.isBlocked).toBe(false)
+
+      const delRes = await api.deleteBranch!({
+        conversationId: canonical.id,
+        branchId: created.id
+      })
+      expect(delRes.deletedBranchIds).toEqual([created.id])
+      expect(await api.listBranches!(canonical.id)).toHaveLength(0)
+    })
+
+    it('rejects untrusted senders, extra knowledgeBaseId properties, cross-KB targets, and busy branch deletions', async () => {
+      const canonical = convRepo.create({
+        botId: bot1Id,
+        knowledgeBaseId: kb1Id,
+        title: 'Security Conv'
+      })
+      const m1 = msgRepo.create({
+        conversationId: canonical.id,
+        botId: bot1Id,
+        knowledgeBaseId: kb1Id,
+        role: 'user',
+        content: 'Root'
+      })
+
+      const createHandler = mockIpcHandlers.get(CONVERSATION_IPC_CHANNELS.CREATE_BRANCH)!
+      const unauthorizedSender = createMockWebContents(999)
+      await expect(
+        createHandler(
+          { sender: unauthorizedSender, senderFrame: unauthorizedSender.mainFrame },
+          { conversationId: canonical.id, parentBranchId: null, forkMessageId: m1.id, title: 'X' }
+        )
+      ).rejects.toThrow(/UNAUTHORIZED_SENDER/)
+
+      // Injected knowledgeBaseId rejected cleanly
+      const handler = mockIpcHandlers.get(CONVERSATION_IPC_CHANNELS.CREATE_BRANCH)!
+      await expect(
+        handler(
+          { sender: mockWebContents1, senderFrame: mockWebContents1.mainFrame },
+          {
+            conversationId: canonical.id,
+            parentBranchId: null,
+            forkMessageId: m1.id,
+            title: 'Injected',
+            knowledgeBaseId: kb2Id
+          }
+        )
+      ).rejects.toThrow(/INVALID_INPUT/)
+
+      // Cross-KB conversation rejected
+      const kb2Conv = convRepo.create({
+        botId: bot2Id,
+        knowledgeBaseId: kb2Id,
+        title: 'KB2 Security Conv'
+      })
+      const kb2Msg = msgRepo.create({
+        conversationId: kb2Conv.id,
+        botId: bot2Id,
+        knowledgeBaseId: kb2Id,
+        role: 'user',
+        content: 'KB2 root'
+      })
+      const api = createBridgeApi()
+      await expect(
+        api.createBranch!({
+          conversationId: kb2Conv.id,
+          parentBranchId: null,
+          forkMessageId: kb2Msg.id,
+          title: 'Cross KB'
+        })
+      ).rejects.toThrowError(ConversationBridgeError)
+
+      // Busy branch subtree blocks deletion
+      const branch = await api.createBranch!({
+        conversationId: canonical.id,
+        parentBranchId: null,
+        forkMessageId: m1.id,
+        title: 'Busy Branch'
+      })
+      vi.mocked(turnService.isBranchSubtreeBusy).mockReturnValue(true)
+      const busyPreview = await api.getBranchDeletionPreview!({
+        conversationId: canonical.id,
+        branchId: branch.id
+      })
+      expect(busyPreview.isBlocked).toBe(true)
+      await expect(
+        api.deleteBranch!({
+          conversationId: canonical.id,
+          branchId: branch.id
+        })
+      ).rejects.toThrowError(ConversationBridgeError)
     })
   })
 })

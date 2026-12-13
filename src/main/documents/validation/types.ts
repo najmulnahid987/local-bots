@@ -49,6 +49,18 @@ export interface SourceElementRecord {
 }
 
 /**
+ * Independent source-content verification summary produced when a format-aware inventory
+ * inspects original bytes independently without requiring character-for-character equality
+ * with reformatted UniversalDocument text.
+ */
+export interface IndependentContentVerification {
+  readonly verified: boolean
+  readonly expectedElements: number
+  readonly matchedElements: number
+  readonly missingSamples?: readonly string[]
+}
+
+/**
  * Complete inventory of source elements discovered in an uploaded document.
  */
 export interface SourceElementInventory {
@@ -59,6 +71,7 @@ export interface SourceElementInventory {
   readonly dispositionCounts: Readonly<Record<ExtractionDisposition, number>>
   readonly expectedSearchableCharacters?: number
   readonly expectedNormalizedText?: string
+  readonly independentContentVerification?: IndependentContentVerification
   readonly measurementLimitations?: readonly string[]
 }
 
@@ -167,7 +180,31 @@ export const sourceElementRecordSchema = z.object({
       cellCoordinate: z.string().optional(),
       slideNumber: z.number().int().positive().optional(),
       shapeIndex: z.number().int().nonnegative().optional(),
-      slideTitle: z.string().optional()
+      slideTitle: z.string().optional(),
+      jsonPath: z.string().min(1).optional(),
+      recordIndex: z.number().int().positive().optional(),
+      xpath: z.string().min(1).optional(),
+      xmlTag: z.string().min(1).optional(),
+      xmlNamespace: z.string().optional(),
+      configPath: z.string().min(1).optional(),
+      sectionName: z.string().optional(),
+      symbolName: z.string().min(1).optional(),
+      symbolKind: z.string().min(1).optional(),
+      scopePath: z.string().min(1).optional(),
+      declarationLineStart: z.number().int().positive().optional(),
+      declarationLineEnd: z.number().int().positive().optional(),
+      timestamp: z.string().optional(),
+      logLevel: z.string().min(1).optional(),
+      logger: z.string().optional(),
+      traceId: z.string().optional(),
+      correlationId: z.string().optional(),
+      eventIndex: z.number().int().positive().optional(),
+      mimePartId: z.string().min(1).optional(),
+      mimeContentType: z.string().min(1).optional(),
+      emailHeaderField: z.string().min(1).optional(),
+      htmlTag: z.string().min(1).optional(),
+      htmlElementId: z.string().optional(),
+      semanticRole: z.string().optional()
     })
     .optional(),
   orderIndex: z.number().int().nonnegative(),

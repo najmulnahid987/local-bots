@@ -185,9 +185,21 @@ export class KnowledgeBaseRepository {
     this.validateId(id)
 
     try {
-      const stmt = this.db.prepare('DELETE FROM knowledge_bases WHERE id = ?')
-      const result = stmt.run(id)
-      return result.changes > 0
+      const tx = this.db.transaction(() => {
+        // Detach parent-child bot lineage within this KB before cascade deletion so
+        // bots(parent_bot_id, knowledge_base_id) ON DELETE RESTRICT does not block KB removal.
+        this.db
+          .prepare(
+            'UPDATE bots SET parent_bot_id = NULL WHERE knowledge_base_id = ? AND parent_bot_id IS NOT NULL'
+          )
+          .run(id)
+
+        const stmt = this.db.prepare('DELETE FROM knowledge_bases WHERE id = ?')
+        const result = stmt.run(id)
+        return result.changes > 0
+      })
+
+      return tx()
     } catch (err) {
       throw new RepositoryError(
         `Failed to delete Knowledge Base: ${err instanceof Error ? err.message : String(err)}`

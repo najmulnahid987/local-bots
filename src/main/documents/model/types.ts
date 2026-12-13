@@ -58,6 +58,42 @@ export interface UniversalSourceLocation {
   readonly slideNumber?: number
   readonly shapeIndex?: number
   readonly slideTitle?: string
+
+  // Structured data coordinates (JSON, JSONL, XML)
+  readonly jsonPath?: string
+  readonly recordIndex?: number // 1-based record/line index in JSONL
+  readonly xpath?: string
+  readonly xmlTag?: string
+  readonly xmlNamespace?: string
+
+  // Configuration coordinates (YAML, TOML, INI)
+  readonly configPath?: string
+  readonly sectionName?: string
+
+  // Source code & SQL coordinates (JS, JSX, TS, TSX, PY, SQL)
+  readonly symbolName?: string
+  readonly symbolKind?: string
+  readonly scopePath?: string
+  readonly declarationLineStart?: number
+  readonly declarationLineEnd?: number
+
+  // Log event coordinates (LOG)
+  readonly timestamp?: string
+  readonly logLevel?: string
+  readonly logger?: string
+  readonly traceId?: string
+  readonly correlationId?: string
+  readonly eventIndex?: number // 1-based log event index
+
+  // Email coordinates (EML)
+  readonly mimePartId?: string
+  readonly mimeContentType?: string
+  readonly emailHeaderField?: string
+
+  // HTML coordinates (HTML, HTM)
+  readonly htmlTag?: string
+  readonly htmlElementId?: string
+  readonly semanticRole?: string
 }
 
 /**

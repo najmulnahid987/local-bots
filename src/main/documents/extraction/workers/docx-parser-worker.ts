@@ -2,8 +2,15 @@ import { DocxExtractor } from '../docx/docx-extractor'
 import { XlsxExtractor } from '../xlsx/xlsx-extractor'
 import { PptxExtractor } from '../pptx/pptx-extractor'
 import { PdfOcrPipeline } from '../ocr/pdf-ocr-pipeline'
-import { DocumentError } from '../../document-errors'
-import type { DocumentExtractionResult } from '../types'
+import { HtmlExtractor } from '../html/html-extractor'
+import { JsonExtractor } from '../structured/json-extractor'
+import { XmlExtractor } from '../structured/xml-extractor'
+import { YamlExtractor } from '../structured/yaml-extractor'
+import { TomlExtractor } from '../structured/toml-extractor'
+import { JsTsExtractor } from '../code/js-ts-extractor'
+import { EmailExtractor } from '../email/email-extractor'
+import { DocumentError, DocumentErrors } from '../../document-errors'
+import type { DocumentExtractionResult, IDocumentExtractor } from '../types'
 import {
   WORKER_PROTOCOL_VERSION,
   type WorkerRequestMessage,
@@ -14,6 +21,17 @@ const docxExtractor = new DocxExtractor()
 const xlsxExtractor = new XlsxExtractor()
 const pptxExtractor = new PptxExtractor()
 const pdfOcrPipeline = new PdfOcrPipeline()
+const structuredExtractors = new Map<string, IDocumentExtractor>(
+  [
+    new HtmlExtractor(),
+    new JsonExtractor(),
+    new XmlExtractor(),
+    new YamlExtractor(),
+    new TomlExtractor(),
+    new JsTsExtractor(),
+    new EmailExtractor()
+  ].map((ext) => [ext.metadata.id, ext])
+)
 
 /**
  * Sends a response back to the parent process, supporting both
@@ -104,6 +122,66 @@ export async function handleWorkerRequest(message: unknown): Promise<void> {
                 maxInputSizeBytes: limits.maxInputSizeBytes ?? 20 * 1024 * 1024,
                 maxOutputSizeBytes: limits.maxOutputSizeBytes ?? 50 * 1024 * 1024,
                 maxPages: 200
+              }
+            }
+          : undefined
+      )
+
+      sendResponseToParent({
+        protocolVersion: WORKER_PROTOCOL_VERSION,
+        jobId: req.jobId,
+        type: 'EXTRACTION_SUCCESS',
+        result
+      })
+    } catch (err: unknown) {
+      const code = err instanceof DocumentError ? err.code : 'EXTRACTION_FAILED'
+      const rawMessage = err instanceof Error ? err.message : String(err)
+      const sanitized = rawMessage
+        .replace(/[a-zA-Z]:\\[^\s"';)]+/g, '[path]')
+        .replace(/\/[\w.-]+(\/[\w.-]+)+/g, '[path]')
+        .trim()
+
+      sendResponseToParent({
+        protocolVersion: WORKER_PROTOCOL_VERSION,
+        jobId: req.jobId,
+        type: 'EXTRACTION_ERROR',
+        error: {
+          code,
+          message: sanitized,
+          details: err instanceof DocumentError ? err.details : undefined
+        }
+      })
+    }
+    return
+  }
+
+  if (req.type === 'EXTRACT_STRUCTURED') {
+    try {
+      const targetExtractor = structuredExtractors.get(req.payload.extractorId)
+      if (!targetExtractor) {
+        throw DocumentErrors.extractionWorkerUnavailable(
+          { extractorId: req.payload.extractorId },
+          `Worker has no registered structured extractor for '${req.payload.extractorId}'.`
+        )
+      }
+
+      const bytes = toUint8Array(req.payload.bytes)
+      const limits = req.payload.limits
+      const result = await targetExtractor.extract(
+        {
+          bytes,
+          filenameHint: req.payload.filenameHint,
+          mimeTypeHint: req.payload.mimeTypeHint,
+          formatHint: req.payload.formatHint,
+          options: req.payload.options
+        },
+        limits
+          ? {
+              limits: {
+                timeoutMs: limits.timeoutMs ?? 30000,
+                maxInputSizeBytes: limits.maxInputSizeBytes ?? 20 * 1024 * 1024,
+                maxOutputSizeBytes: limits.maxOutputSizeBytes ?? 50 * 1024 * 1024,
+                maxPages: limits.maxPages ?? 200
               }
             }
           : undefined

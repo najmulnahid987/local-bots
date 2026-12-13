@@ -2,11 +2,13 @@ import type Database from 'better-sqlite3'
 import {
   toBotDto,
   createBotRequestSchema,
+  branchBotRequestSchema,
   updateBotRequestSchema,
   botIdSchema,
   listBotsRequestSchema,
   type BotDto,
   type CreateBotRequest,
+  type BranchBotRequest,
   type UpdateBotRequest,
   type ListBotsRequest,
   type DeleteBotResultDto
@@ -17,6 +19,7 @@ import {
   type KnowledgeBase
 } from '../database/repositories/types'
 import { BotRepository } from '../database/repositories/bot-repository'
+import { BotFileConnectionRepository } from '../database/repositories/bot-file-connection-repository'
 import { KnowledgeBaseRepository } from '../database/repositories/knowledge-base-repository'
 import { ProviderConnectionRepository } from '../database/repositories/provider-connection-repository'
 import { ConversationRepository } from '../database/repositories/conversation-repository'
@@ -35,6 +38,7 @@ export interface BotManagerServiceOptions {
   readonly botRepo: BotRepository
   readonly kbRepo: KnowledgeBaseRepository
   readonly connectionRepo: ProviderConnectionRepository
+  readonly botFileConnectionRepo?: BotFileConnectionRepository
   readonly conversationRepo?: ConversationRepository
   readonly db?: Database.Database
   readonly registry?: ProviderRegistry
@@ -56,6 +60,7 @@ export class BotManagerService {
   private readonly botRepo: BotRepository
   private readonly kbRepo: KnowledgeBaseRepository
   private readonly connectionRepo: ProviderConnectionRepository
+  private readonly botFileConnectionRepo?: BotFileConnectionRepository
   private readonly conversationRepo?: ConversationRepository
   private readonly db?: Database.Database
   private readonly registry: ProviderRegistry
@@ -65,6 +70,7 @@ export class BotManagerService {
     this.botRepo = options.botRepo
     this.kbRepo = options.kbRepo
     this.connectionRepo = options.connectionRepo
+    this.botFileConnectionRepo = options.botFileConnectionRepo
     this.conversationRepo = options.conversationRepo
     this.db = options.db
     this.registry = options.registry ?? providerRegistry
@@ -188,6 +194,7 @@ export class BotManagerService {
       description: data.description,
       systemPrompt: data.systemPrompt,
       responsePolicy: data.responsePolicy,
+      fileAccessMode: data.fileAccessMode,
       providerConnectionId: data.providerConnectionId,
       toolPermissions: data.enabledTools,
       status: 'active'
@@ -214,6 +221,104 @@ export class BotManagerService {
     })()
 
     return toBotDto(created)
+  }
+
+  /**
+   * Creates an independent child Bot branched from an existing parent Bot
+   * inside the session's active Knowledge Base.
+   *
+   * Copies the approved initial configuration snapshot (providerConnectionId, modelId,
+   * description, systemPrompt, responsePolicy, toolPermissions), records immutable lineage
+   * (parentBotId, parentBotNameSnapshot, branchedAt), and atomically initializes the
+   * child's canonical conversation and initial segment without copying memories, messages,
+   * or agent runs.
+   */
+  public branchBot(sessionId: SessionId, input: BranchBotRequest): BotDto {
+    // 1. Resolve authoritative active Knowledge Base
+    const activeKbId = this.activeContext.getActiveWorkspaceId(sessionId)
+
+    // 2. Validate strict branch input (parentBotId + name only)
+    const parseResult = branchBotRequestSchema.safeParse(input)
+    if (!parseResult.success) {
+      const errorDetails = parseResult.error.issues.map((i) => i.message).join('; ')
+      throw new BotValidationError(`Invalid Bot branch payload: ${errorDetails}`)
+    }
+    const data = parseResult.data
+
+    // 3. Load and authorize parent Bot strictly within the active Knowledge Base
+    const parentBot = this.botRepo.getById(data.parentBotId, activeKbId)
+    if (!parentBot) {
+      throw new BotNotFoundError(
+        `Parent Bot with ID '${data.parentBotId}' not found in the active Knowledge Base.`
+      )
+    }
+
+    // 4. Validate provider and model compatibility for the copied configuration
+    try {
+      assertBotModelCompatibility({
+        providerConnectionId: parentBot.providerConnectionId,
+        modelId: parentBot.modelId,
+        connectionRepo: this.connectionRepo,
+        registry: this.registry
+      })
+    } catch (err) {
+      if (err instanceof ProviderManagerError) {
+        throw new BotManagerError(err.message, err.code as BotManagerErrorCode)
+      }
+      throw err
+    }
+
+    // 5. Construct independent child Bot input with parent configuration snapshot
+    const branchedAt = Date.now()
+    const createInput: CreateBotInput = {
+      knowledgeBaseId: activeKbId,
+      name: data.name,
+      modelId: parentBot.modelId,
+      description: parentBot.description,
+      systemPrompt: parentBot.systemPrompt,
+      responsePolicy: parentBot.responsePolicy,
+      fileAccessMode: parentBot.fileAccessMode,
+      providerConnectionId: parentBot.providerConnectionId,
+      toolPermissions: [...parentBot.toolPermissions],
+      status: 'active',
+      parentBotId: parentBot.id,
+      parentBotNameSnapshot: parentBot.name,
+      branchedAt
+    }
+
+    // 6. Atomically create the child Bot, optional copied file connections, and canonical conversation + initial segment
+    const dbInstance =
+      this.db ??
+      (this.botRepo as unknown as { db?: Database.Database })?.db ??
+      (this.conversationRepo as unknown as { db?: Database.Database })?.db
+
+    const fileConnectionRepo =
+      this.botFileConnectionRepo ??
+      (dbInstance ? new BotFileConnectionRepository(dbInstance) : undefined)
+
+    const shouldCopyConnections =
+      data.copyFileConnections !== undefined
+        ? data.copyFileConnections
+        : parentBot.fileAccessMode === 'selected_documents'
+
+    const runTx = <T>(fn: () => T): (() => T) => (dbInstance ? dbInstance.transaction(fn) : fn)
+
+    const createdChild = runTx(() => {
+      const child = this.botRepo.create(createInput)
+      if (shouldCopyConnections && fileConnectionRepo) {
+        fileConnectionRepo.copyConnectionsForBot(parentBot.id, child.id, activeKbId)
+      }
+      if (this.conversationRepo) {
+        this.conversationRepo.getOrCreate({
+          botId: child.id,
+          knowledgeBaseId: child.knowledgeBaseId,
+          title: `${child.name} Conversation`
+        })
+      }
+      return child
+    })()
+
+    return toBotDto(createdChild)
   }
 
   /**
@@ -275,6 +380,9 @@ export class BotManagerService {
     }
     if (data.responsePolicy !== undefined) {
       updateInput.responsePolicy = data.responsePolicy
+    }
+    if (data.fileAccessMode !== undefined) {
+      updateInput.fileAccessMode = data.fileAccessMode
     }
     if (data.enabledTools !== undefined) {
       updateInput.toolPermissions = data.enabledTools

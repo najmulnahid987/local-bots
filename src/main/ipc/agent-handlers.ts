@@ -214,8 +214,14 @@ export function registerAgentIpcHandlers(options: AgentIpcHandlerOptions): void 
           }
         }
 
-        // Pre-flight check: Active concurrency guard on conversation
-        if (agentTaskService.isTaskActive(conversation.id)) {
+        const branchId = payload.branchId ?? null
+
+        if (branchId !== null && typeof agentTaskService.assertTargetBranchScope === 'function') {
+          agentTaskService.assertTargetBranchScope(sessionId, bot.id, conversation.id, branchId)
+        }
+
+        // Pre-flight check: Active concurrency guard on conversation branch scope
+        if (agentTaskService.isTaskActive(conversation.id, branchId)) {
           throw new Error(
             JSON.stringify({
               code: 'CONCURRENT_TASK_ACTIVE',
@@ -269,7 +275,8 @@ export function registerAgentIpcHandlers(options: AgentIpcHandlerOptions): void 
           (cancelledRunId) => {
             agentTaskService.cancelTask(cancelledRunId, 'Task stream cancelled by client port.')
           },
-          bot.id
+          bot.id,
+          branchId
         )
 
         // Setup approval notification listener for this run
@@ -303,6 +310,7 @@ export function registerAgentIpcHandlers(options: AgentIpcHandlerOptions): void 
             {
               botId: bot.id,
               conversationId: conversation.id,
+              branchId,
               taskContent: payload.taskPrompt
             },
             {
@@ -334,6 +342,7 @@ export function registerAgentIpcHandlers(options: AgentIpcHandlerOptions): void 
           accepted: true,
           agentRunId,
           conversationId: conversation.id,
+          branchId,
           status: 'running'
         }
       } catch (err) {
@@ -483,7 +492,14 @@ export function registerAgentIpcHandlers(options: AgentIpcHandlerOptions): void 
           )
         }
 
-        const allRuns = agentRunRepository.listByConversation(payload.conversationId)
+        const hasBranchFilter =
+          payload.branchId !== undefined || payload.includeAllBranches !== undefined
+        const allRuns = hasBranchFilter
+          ? agentRunRepository.listByConversation(payload.conversationId, {
+              branchId: payload.branchId,
+              includeAllBranches: payload.includeAllBranches
+            })
+          : agentRunRepository.listByConversation(payload.conversationId)
         const offset = payload.offset ?? 0
         const limit = Math.min(payload.limit ?? 50, 100)
         const paginatedRuns = allRuns.slice(offset, offset + limit)

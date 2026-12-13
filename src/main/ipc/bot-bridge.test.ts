@@ -3,6 +3,7 @@ import {
   BOT_IPC_CHANNELS,
   type BotDto,
   type CreateBotRequest,
+  type BranchBotRequest,
   type UpdateBotRequest,
   type DeleteBotResultDto,
   BotBridgeError
@@ -612,6 +613,12 @@ describe('Phase 6 Step 6.3: Bot IPC Bridge & Preload Integration', () => {
       await botsApi.create(createReq)
       expect(mockIpc.invoke).toHaveBeenCalledWith(BOT_IPC_CHANNELS.CREATE, createReq)
 
+      // 3b. branch
+      const branchReq: BranchBotRequest = { parentBotId: sampleBot.id, name: 'Child Bot' }
+      vi.mocked(mockIpc.invoke).mockResolvedValueOnce(sampleBot)
+      await botsApi.branch!(branchReq)
+      expect(mockIpc.invoke).toHaveBeenCalledWith(BOT_IPC_CHANNELS.BRANCH, branchReq)
+
       // 4. update
       const updateReq: UpdateBotRequest = { name: 'Renamed Bot' }
       vi.mocked(mockIpc.invoke).mockResolvedValueOnce(sampleBot)
@@ -724,6 +731,72 @@ describe('Phase 6 Step 6.3: Bot IPC Bridge & Preload Integration', () => {
           responsePolicy: 'not_a_real_policy'
         })
       ).rejects.toThrow(/VALIDATION_ERROR/)
+    })
+  })
+
+  describe('9. Phase 15.2: Bot Branching IPC & Security', () => {
+    it('branches a child Bot over IPC, enforces sender & same-KB checks, and strips secrets/extra fields', async () => {
+      const kb1 = kbRepo.create({ name: 'Branch IPC KB 1' })
+      const kb2 = kbRepo.create({ name: 'Branch IPC KB 2' })
+
+      await invoke(BOT_IPC_CHANNELS.ACTIVATE_WORKSPACE, { id: kb1.id })
+      const parentBot = (await invoke(BOT_IPC_CHANNELS.CREATE, {
+        name: 'Primary IPC Parent',
+        modelId: 'gpt-6-luna',
+        description: 'Parent desc',
+        systemPrompt: 'Parent prompt',
+        providerConnectionId: openAiConnId,
+        responsePolicy: 'strict_kb_only',
+        enabledTools: ['search_knowledge_base']
+      })) as BotDto
+
+      const childBot = (await invoke(BOT_IPC_CHANNELS.BRANCH, {
+        parentBotId: parentBot.id,
+        name: 'Primary IPC Child'
+      })) as BotDto
+
+      expect(childBot.id).not.toBe(parentBot.id)
+      expect(childBot.knowledgeBaseId).toBe(kb1.id)
+      expect(childBot.parentBotId).toBe(parentBot.id)
+      expect(childBot.parentBotNameSnapshot).toBe('Primary IPC Parent')
+      expect(childBot.branchedAt).toBeTypeOf('number')
+      expect(childBot.providerConnectionId).toBe(openAiConnId)
+      expect(childBot.modelId).toBe('gpt-6-luna')
+      expect(childBot.systemPrompt).toBe('Parent prompt')
+      expect(childBot.responsePolicy).toBe('strict_kb_only')
+      expect(childBot.enabledTools).toEqual(['search_knowledge_base'])
+      expect(JSON.stringify(childBot)).not.toContain('cred_openai_12345678')
+
+      // Reject renderer-supplied knowledgeBaseId override
+      await expect(
+        invoke(BOT_IPC_CHANNELS.BRANCH, {
+          parentBotId: parentBot.id,
+          name: 'Injected KB Child',
+          knowledgeBaseId: kb2.id
+        })
+      ).rejects.toThrow(/VALIDATION_ERROR/)
+
+      // Reject unauthorized sender frame
+      const untrustedEvent = {
+        sender: mockWebContents1,
+        senderFrame: { url: 'https://evil.example.com' } as WebFrameMainLike
+      } as IpcSenderEventLike
+      const branchHandler = mockIpcHandlers.get(BOT_IPC_CHANNELS.BRANCH)!
+      await expect(
+        branchHandler(untrustedEvent, {
+          parentBotId: parentBot.id,
+          name: 'Unauthorized Child'
+        })
+      ).rejects.toThrow(/UNAUTHORIZED_SENDER/)
+
+      // Switch session to KB 2 and verify KB 1 parent cannot be branched
+      await invoke(BOT_IPC_CHANNELS.ACTIVATE_WORKSPACE, { id: kb2.id })
+      await expect(
+        invoke(BOT_IPC_CHANNELS.BRANCH, {
+          parentBotId: parentBot.id,
+          name: 'Cross-KB Child'
+        })
+      ).rejects.toThrow(/NOT_FOUND/)
     })
   })
 })

@@ -1,9 +1,32 @@
 import type { UniversalDocument } from '../model/types'
 import { normalizeDocumentText } from '../normalization/text-normalizer'
+import { parseRfc4180Csv } from '../extraction/csv/csv-extractor'
 import { DocxArchiveValidator } from '../extraction/docx/docx-archive-validator'
 import { XlsxArchiveValidator } from '../extraction/xlsx/xlsx-archive-validator'
 import { PptxArchiveValidator } from '../extraction/pptx/pptx-archive-validator'
-import type { SourceElementRecord, SourceElementInventory, ExtractionDisposition } from './types'
+import {
+  generateHtmlInventory,
+  generateJsonInventory,
+  generateJsonlInventory,
+  generateXmlInventory,
+  generateYamlInventory,
+  generateTomlInventory,
+  generateIniInventory,
+  generateTsvInventory,
+  generateCodeInventory,
+  generateSqlInventory,
+  generateLogInventory,
+  generateEmailInventory,
+  verifyExpectedTokens,
+  recordOmittedTokens,
+  type Priority1InventoryOutcome
+} from './priority1-inventories'
+import type {
+  SourceElementRecord,
+  SourceElementInventory,
+  ExtractionDisposition,
+  IndependentContentVerification
+} from './types'
 
 /**
  * Generator that inspects original file bytes, format hints, and extracted UniversalDocument
@@ -32,9 +55,11 @@ export class SourceElementInventoryGenerator {
     const records: SourceElementRecord[] = []
     const limitations: string[] = []
     let expectedNormalizedText: string | undefined
+    let priority1Outcome: Priority1InventoryOutcome | undefined
 
     switch (normalizedFormat) {
       case 'txt':
+      case 'text':
         expectedNormalizedText = this.generateTxtInventory(bytes, doc, records, limitations)
         break
       case 'md':
@@ -51,10 +76,52 @@ export class SourceElementInventoryGenerator {
         this.generateXlsxInventory(bytes, doc, records, limitations)
         break
       case 'csv':
-        expectedNormalizedText = this.generateCsvInventory(bytes, doc, records, limitations)
+        priority1Outcome = this.generateCsvInventory(bytes, doc, records, limitations)
         break
       case 'pptx':
         this.generatePptxInventory(bytes, doc, records, limitations)
+        break
+      case 'tsv':
+        priority1Outcome = generateTsvInventory(bytes, doc, records, limitations)
+        break
+      case 'html':
+      case 'htm':
+        priority1Outcome = generateHtmlInventory(bytes, doc, records, limitations)
+        break
+      case 'json':
+        priority1Outcome = generateJsonInventory(bytes, doc, records, limitations)
+        break
+      case 'jsonl':
+        priority1Outcome = generateJsonlInventory(bytes, doc, records, limitations)
+        break
+      case 'xml':
+        priority1Outcome = generateXmlInventory(bytes, doc, records, limitations)
+        break
+      case 'yaml':
+      case 'yml':
+        priority1Outcome = generateYamlInventory(bytes, doc, records, limitations)
+        break
+      case 'toml':
+        priority1Outcome = generateTomlInventory(bytes, doc, records, limitations)
+        break
+      case 'ini':
+        priority1Outcome = generateIniInventory(bytes, doc, records, limitations)
+        break
+      case 'js':
+      case 'jsx':
+      case 'ts':
+      case 'tsx':
+      case 'py':
+        priority1Outcome = generateCodeInventory(normalizedFormat, bytes, doc, records, limitations)
+        break
+      case 'sql':
+        priority1Outcome = generateSqlInventory(bytes, doc, records, limitations)
+        break
+      case 'log':
+        priority1Outcome = generateLogInventory(bytes, doc, records, limitations)
+        break
+      case 'eml':
+        priority1Outcome = generateEmailInventory(bytes, doc, records, limitations)
         break
       default:
         this.generateGenericInventory(doc, records, limitations)
@@ -86,15 +153,21 @@ export class SourceElementInventoryGenerator {
       }
     }
 
+    const expectedCharsFromRecords =
+      priority1Outcome?.expectedSearchableCharacters ??
+      (expectedSearchableChars > 0 ? expectedSearchableChars : undefined)
+    const independentContentVerification: IndependentContentVerification | undefined =
+      priority1Outcome?.independentContentVerification
+
     return {
       format: normalizedFormat,
       sourceElements: records,
       totalElements: records.length,
       elementCountsByType,
       dispositionCounts,
-      expectedSearchableCharacters:
-        expectedSearchableChars > 0 ? expectedSearchableChars : undefined,
+      expectedSearchableCharacters: expectedCharsFromRecords,
       expectedNormalizedText,
+      ...(independentContentVerification ? { independentContentVerification } : {}),
       measurementLimitations: limitations.length > 0 ? limitations : undefined
     }
   }
@@ -531,7 +604,9 @@ export class SourceElementInventoryGenerator {
         const pkg = DocxArchiveValidator.openPackage(Buffer.from(bytes))
         const docXmlStr = pkg.getEntryText('word/document.xml')
         if (docXmlStr) {
-          const pMatches = docXmlStr.match(/<w:p\b/g)
+          // Exclude nested <w:p> inside <w:tbl> cells so table cells are not double-counted as omitted body paragraphs
+          const nonTableXml = docXmlStr.replace(/<w:tbl\b[\s\S]*?<\/w:tbl>/g, '')
+          const pMatches = nonTableXml.match(/<w:p\b/g)
           if (pMatches) {
             sourceParaCount = pMatches.length
           }
@@ -732,7 +807,7 @@ export class SourceElementInventoryGenerator {
     doc: UniversalDocument,
     records: SourceElementRecord[],
     limitations: string[]
-  ): string | undefined {
+  ): Priority1InventoryOutcome | undefined {
     let orderIndex = 0
     let decodedText: string
     try {
@@ -746,13 +821,22 @@ export class SourceElementInventoryGenerator {
         isSearchable: false,
         warningCode: 'INVALID_UTF8'
       })
-      limitations.push('CSV contains invalid UTF-8 encoding.')
+      limitations.push('CSV contains invalid encoding.')
       return undefined
     }
 
-    const normalized = normalizeDocumentText(decodedText)
-    const lines = normalized.split('\n').filter((l) => l.trim().length > 0)
-    if (lines.length === 0) {
+    const parsed = parseRfc4180Csv(decodedText, { delimiter: ',' })
+    const expectedTokens: string[] = []
+    let expectedNonEmptyRows = 0
+    for (const row of parsed.rows) {
+      if (!row.some((cell) => cell.trim().length > 0)) continue
+      expectedNonEmptyRows++
+      for (const cell of row) {
+        if (cell.trim().length > 0) expectedTokens.push(cell.trim())
+      }
+    }
+
+    if (expectedNonEmptyRows === 0) {
       limitations.push('CSV contains no data rows.')
     }
 
@@ -766,11 +850,21 @@ export class SourceElementInventoryGenerator {
       id: 'csv-header',
       type: 'header_row',
       orderIndex: orderIndex++,
-      disposition: hasHeader ? 'fully_extracted' : 'text_preserved_unparsed',
+      disposition: 'fully_extracted',
       isSearchable: true,
       characterCount: 0,
       details: { hasHeader }
     })
+
+    if (parsed.hasUnclosedQuote) {
+      records.push({
+        id: 'csv-unclosed-quote',
+        type: 'malformed_csv',
+        orderIndex: orderIndex++,
+        disposition: doc.blocks.length > 0 ? 'text_preserved_unparsed' : 'failed',
+        isSearchable: doc.blocks.length > 0
+      })
+    }
 
     // Content blocks accounting
     for (const block of doc.blocks) {
@@ -786,7 +880,13 @@ export class SourceElementInventoryGenerator {
       })
     }
 
-    return normalized
+    const verification = verifyExpectedTokens(doc, expectedTokens)
+    recordOmittedTokens(records, verification, 'csv', orderIndex)
+
+    return {
+      expectedSearchableCharacters: doc.blocks.reduce((sum, b) => sum + b.text.length, 0),
+      independentContentVerification: verification
+    }
   }
 
   // --------------------------------------------------------------------------

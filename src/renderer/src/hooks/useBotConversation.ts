@@ -2,8 +2,11 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   type ConversationDto,
   type ConversationSegmentDto,
+  type ConversationBranchDto,
   type MessageDto,
   type ClearConversationResultDto,
+  type DeleteBranchPreviewDto,
+  type DeleteBranchResultDto,
   type ConversationApi,
   ConversationBridgeError,
   orderMessagesRespectingSegments
@@ -18,13 +21,29 @@ export interface UseBotConversationOptions {
 export interface UseBotConversationState {
   readonly conversation: ConversationDto | null
   readonly segments: readonly ConversationSegmentDto[]
+  readonly branches: readonly ConversationBranchDto[]
+  readonly activeBranchId: string | null
+  readonly activeBranch: ConversationBranchDto | null
   readonly messages: readonly MessageDto[]
   readonly isLoading: boolean
   readonly isRefreshing: boolean
   readonly isClearing: boolean
+  readonly isBranchMutating: boolean
   readonly error: string | null
   readonly refresh: () => Promise<void>
   readonly clearConversation: () => Promise<ClearConversationResultDto | null>
+  readonly openBranch: (branchId: string | null) => Promise<void>
+  readonly createBranch: (input: {
+    forkMessageId: string
+    title: string
+    parentBranchId?: string | null
+  }) => Promise<ConversationBranchDto>
+  readonly renameBranch: (input: {
+    branchId: string
+    title: string
+  }) => Promise<ConversationBranchDto>
+  readonly getBranchDeletionPreview: (branchId: string) => Promise<DeleteBranchPreviewDto>
+  readonly deleteBranch: (branchId: string) => Promise<DeleteBranchResultDto>
   readonly appendMessage: (message: MessageDto) => void
   readonly appendMessages: (messages: readonly MessageDto[]) => void
   readonly clearError: () => void
@@ -66,10 +85,13 @@ export function useBotConversation(options?: UseBotConversationOptions): UseBotC
 
   const [conversation, setConversation] = useState<ConversationDto | null>(null)
   const [segments, setSegments] = useState<readonly ConversationSegmentDto[]>([])
+  const [branches, setBranches] = useState<readonly ConversationBranchDto[]>([])
+  const [activeBranchId, setActiveBranchId] = useState<string | null>(null)
   const [messages, setMessages] = useState<readonly MessageDto[]>([])
   const [isLoading, setIsLoading] = useState<boolean>(Boolean(botId && enabled))
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false)
   const [isClearing, setIsClearing] = useState<boolean>(false)
+  const [isBranchMutating, setIsBranchMutating] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
 
   const [prevKey, setPrevKey] = useState<string>(`${botId ?? ''}::${String(enabled)}`)
@@ -78,10 +100,13 @@ export function useBotConversation(options?: UseBotConversationOptions): UseBotC
     setPrevKey(currentKey)
     setConversation(null)
     setSegments([])
+    setBranches([])
+    setActiveBranchId(null)
     setMessages([])
     setIsLoading(Boolean(botId && enabled))
     setIsRefreshing(false)
     setIsClearing(false)
+    setIsBranchMutating(false)
     setError(null)
   }
 
@@ -89,6 +114,7 @@ export function useBotConversation(options?: UseBotConversationOptions): UseBotC
   const requestIdRef = useRef<number>(0)
   const activeBotIdRef = useRef<string | null>(botId)
   const activeConversationIdRef = useRef<string | null>(conversation?.id ?? null)
+  const activeBranchIdRef = useRef<string | null>(activeBranchId)
   const segmentsRef = useRef<readonly ConversationSegmentDto[]>(segments)
 
   useEffect(() => {
@@ -98,6 +124,10 @@ export function useBotConversation(options?: UseBotConversationOptions): UseBotC
   useEffect(() => {
     activeConversationIdRef.current = conversation?.id ?? null
   }, [conversation?.id])
+
+  useEffect(() => {
+    activeBranchIdRef.current = activeBranchId
+  }, [activeBranchId])
 
   useEffect(() => {
     segmentsRef.current = segments
@@ -169,6 +199,9 @@ export function useBotConversation(options?: UseBotConversationOptions): UseBotC
 
         setConversation(data.conversation)
         setSegments(orderedSegments)
+        setBranches(data.branches ?? [])
+        setActiveBranchId(null)
+        activeBranchIdRef.current = null
         setMessages(orderedMessages)
         setError(null)
       } catch (err) {
@@ -208,12 +241,35 @@ export function useBotConversation(options?: UseBotConversationOptions): UseBotC
     }
 
     const requestedBotId = botId
+    const targetBranchId = activeBranchIdRef.current
+    const targetConvId = activeConversationIdRef.current
     const currentReq = ++requestIdRef.current
     setIsRefreshing(true)
     setError(null)
 
     try {
       const api = getEffectiveApi()
+      if (targetBranchId && targetConvId && typeof api.openBranch === 'function') {
+        const workspace = await api.openBranch({
+          conversationId: targetConvId,
+          branchId: targetBranchId
+        })
+        if (
+          !mountedRef.current ||
+          currentReq !== requestIdRef.current ||
+          activeBotIdRef.current !== requestedBotId
+        ) {
+          return
+        }
+        setConversation(workspace.conversation)
+        setBranches(workspace.branches ?? [])
+        setActiveBranchId(workspace.activeBranch?.id ?? null)
+        activeBranchIdRef.current = workspace.activeBranch?.id ?? null
+        setMessages([...workspace.messages])
+        setError(null)
+        return
+      }
+
       const data = await api.getConversationForBot({ botId: requestedBotId })
 
       if (
@@ -237,6 +293,7 @@ export function useBotConversation(options?: UseBotConversationOptions): UseBotC
 
       setConversation(data.conversation)
       setSegments(orderedSegments)
+      setBranches(data.branches ?? [])
       setMessages(orderedMessages)
       setError(null)
     } catch (err) {
@@ -287,6 +344,9 @@ export function useBotConversation(options?: UseBotConversationOptions): UseBotC
 
       setConversation(result.conversation)
       setSegments(result.activeSegment ? [result.activeSegment] : [])
+      setBranches([])
+      setActiveBranchId(null)
+      activeBranchIdRef.current = null
       setMessages([])
       setError(null)
       return result
@@ -316,7 +376,11 @@ export function useBotConversation(options?: UseBotConversationOptions): UseBotC
     if (!mountedRef.current || !activeConvId || incoming.length === 0) {
       return
     }
-    const validIncoming = incoming.filter((m) => m.conversationId === activeConvId)
+    const validIncoming = incoming.filter(
+      (m) =>
+        m.conversationId === activeConvId &&
+        (m.branchId ?? null) === (activeBranchIdRef.current ?? null)
+    )
     if (validIncoming.length === 0) {
       return
     }
@@ -330,9 +394,200 @@ export function useBotConversation(options?: UseBotConversationOptions): UseBotC
       if (toAdd.length === 0) {
         return prev
       }
+      if (activeBranchIdRef.current !== null) {
+        return [...prev, ...toAdd]
+      }
       return orderMessagesRespectingSegments([...prev, ...toAdd], segmentsRef.current)
     })
   }, [])
+
+  const openBranch = useCallback(
+    async (branchId: string | null): Promise<void> => {
+      const targetConvId = activeConversationIdRef.current
+      const targetBotId = activeBotIdRef.current
+      if (!targetConvId || !targetBotId) {
+        throw new ConversationBridgeError(
+          'Cannot switch branch without an active conversation.',
+          'NO_CONVERSATION'
+        )
+      }
+
+      const currentReq = ++requestIdRef.current
+      setIsRefreshing(true)
+      setError(null)
+
+      try {
+        const api = getEffectiveApi()
+        if (!api.openBranch) {
+          throw new ConversationBridgeError('Branch API is not available.', 'API_UNAVAILABLE')
+        }
+        const workspace = await api.openBranch({ conversationId: targetConvId, branchId })
+        if (
+          !mountedRef.current ||
+          currentReq !== requestIdRef.current ||
+          activeBotIdRef.current !== targetBotId ||
+          activeConversationIdRef.current !== targetConvId
+        ) {
+          return
+        }
+        setConversation(workspace.conversation)
+        setBranches(workspace.branches ?? [])
+        const resolvedId = workspace.activeBranch?.id ?? null
+        setActiveBranchId(resolvedId)
+        activeBranchIdRef.current = resolvedId
+        setMessages([...workspace.messages])
+      } catch (err) {
+        if (
+          mountedRef.current &&
+          currentReq === requestIdRef.current &&
+          activeBotIdRef.current === targetBotId
+        ) {
+          setError(sanitizeConversationError(err))
+        }
+        throw err
+      } finally {
+        if (
+          mountedRef.current &&
+          currentReq === requestIdRef.current &&
+          activeBotIdRef.current === targetBotId
+        ) {
+          setIsRefreshing(false)
+        }
+      }
+    },
+    [getEffectiveApi]
+  )
+
+  const createBranch = useCallback(
+    async (input: {
+      forkMessageId: string
+      title: string
+      parentBranchId?: string | null
+    }): Promise<ConversationBranchDto> => {
+      const targetConvId = activeConversationIdRef.current
+      const targetBotId = activeBotIdRef.current
+      if (!targetConvId || !targetBotId) {
+        throw new ConversationBridgeError(
+          'Cannot create branch without an active conversation.',
+          'NO_CONVERSATION'
+        )
+      }
+      setIsBranchMutating(true)
+      setError(null)
+      try {
+        const api = getEffectiveApi()
+        if (!api.createBranch) {
+          throw new ConversationBridgeError('Branch API is not available.', 'API_UNAVAILABLE')
+        }
+        const parentBranchId =
+          input.parentBranchId !== undefined ? input.parentBranchId : activeBranchIdRef.current
+        const created = await api.createBranch({
+          conversationId: targetConvId,
+          parentBranchId,
+          forkMessageId: input.forkMessageId,
+          title: input.title
+        })
+        await openBranch(created.id)
+        return created
+      } finally {
+        if (mountedRef.current) {
+          setIsBranchMutating(false)
+        }
+      }
+    },
+    [getEffectiveApi, openBranch]
+  )
+
+  const renameBranch = useCallback(
+    async (input: { branchId: string; title: string }): Promise<ConversationBranchDto> => {
+      const targetConvId = activeConversationIdRef.current
+      if (!targetConvId) {
+        throw new ConversationBridgeError(
+          'Cannot rename branch without an active conversation.',
+          'NO_CONVERSATION'
+        )
+      }
+      setIsBranchMutating(true)
+      setError(null)
+      try {
+        const api = getEffectiveApi()
+        if (!api.renameBranch) {
+          throw new ConversationBridgeError('Branch API is not available.', 'API_UNAVAILABLE')
+        }
+        const updated = await api.renameBranch({
+          conversationId: targetConvId,
+          branchId: input.branchId,
+          title: input.title
+        })
+        if (mountedRef.current && activeConversationIdRef.current === targetConvId) {
+          setBranches((prev) => prev.map((b) => (b.id === updated.id ? updated : b)))
+        }
+        return updated
+      } finally {
+        if (mountedRef.current) {
+          setIsBranchMutating(false)
+        }
+      }
+    },
+    [getEffectiveApi]
+  )
+
+  const getBranchDeletionPreview = useCallback(
+    async (branchId: string): Promise<DeleteBranchPreviewDto> => {
+      const targetConvId = activeConversationIdRef.current
+      if (!targetConvId) {
+        throw new ConversationBridgeError(
+          'Cannot inspect branch deletion without an active conversation.',
+          'NO_CONVERSATION'
+        )
+      }
+      const api = getEffectiveApi()
+      if (!api.getBranchDeletionPreview) {
+        throw new ConversationBridgeError('Branch API is not available.', 'API_UNAVAILABLE')
+      }
+      return api.getBranchDeletionPreview({ conversationId: targetConvId, branchId })
+    },
+    [getEffectiveApi]
+  )
+
+  const deleteBranch = useCallback(
+    async (branchId: string): Promise<DeleteBranchResultDto> => {
+      const targetConvId = activeConversationIdRef.current
+      if (!targetConvId) {
+        throw new ConversationBridgeError(
+          'Cannot delete branch without an active conversation.',
+          'NO_CONVERSATION'
+        )
+      }
+      setIsBranchMutating(true)
+      setError(null)
+      try {
+        const api = getEffectiveApi()
+        if (!api.deleteBranch) {
+          throw new ConversationBridgeError('Branch API is not available.', 'API_UNAVAILABLE')
+        }
+        const deletedParent = branches.find((b) => b.id === branchId)?.parentBranchId ?? null
+        const result = await api.deleteBranch({
+          conversationId: targetConvId,
+          branchId
+        })
+        if (mountedRef.current && activeConversationIdRef.current === targetConvId) {
+          const deletedSet = new Set(result.deletedBranchIds)
+          const wasActiveDeleted = Boolean(
+            activeBranchIdRef.current && deletedSet.has(activeBranchIdRef.current)
+          )
+          const nextBranchId = wasActiveDeleted ? deletedParent : activeBranchIdRef.current
+          await openBranch(nextBranchId)
+        }
+        return result
+      } finally {
+        if (mountedRef.current) {
+          setIsBranchMutating(false)
+        }
+      }
+    },
+    [getEffectiveApi, branches, openBranch]
+  )
 
   const appendMessage = useCallback(
     (message: MessageDto): void => {
@@ -345,16 +600,28 @@ export function useBotConversation(options?: UseBotConversationOptions): UseBotC
     setError(null)
   }, [])
 
+  const activeBranch =
+    activeBranchId !== null ? (branches.find((b) => b.id === activeBranchId) ?? null) : null
+
   return {
     conversation,
     segments,
+    branches,
+    activeBranchId,
+    activeBranch,
     messages,
     isLoading,
     isRefreshing,
     isClearing,
+    isBranchMutating,
     error,
     refresh,
     clearConversation,
+    openBranch,
+    createBranch,
+    renameBranch,
+    getBranchDeletionPreview,
+    deleteBranch,
     appendMessage,
     appendMessages,
     clearError

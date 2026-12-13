@@ -5,6 +5,7 @@ import {
   type MigratedTestDatabaseContext
 } from '../../database/testing/test-database'
 import { KnowledgeSourceRepository } from '../../database/repositories/knowledge-source-repository'
+import { BotFileConnectionRepository } from '../../database/repositories/bot-file-connection-repository'
 import { BotRagService } from '../../services/bot-rag-service'
 import { ToolRegistry } from '../tool-registry'
 import {
@@ -306,5 +307,62 @@ describe('SearchKnowledgeBaseTool (Phase 8 Step 8.2)', () => {
     expect(data.status).toBe('EMPTY_QUERY')
     expect(data.totalResults).toBe(0)
     expect(data.excerpts).toEqual([])
+  })
+
+  it('9. enforces selected_documents mode by hiding unconnected sources while keeping connected sources searchable', async () => {
+    const connRepo = new BotFileConnectionRepository(testContext.db)
+    const privateSourceId = randomUUID()
+    sourceRepo.create({
+      id: privateSourceId,
+      knowledge_base_id: kbAId,
+      file_name: 'private-roadmap.md',
+      original_file_name: 'private-roadmap.md',
+      relative_file_path: `originals/${privateSourceId}.md`,
+      file_type: 'md',
+      mime_type: 'text/markdown',
+      file_size: 1024,
+      content_hash: createHash('sha256').update('private-roadmap').digest('hex'),
+      indexing_status: 'completed'
+    })
+    sourceRepo.insertChunks([
+      {
+        id: randomUUID(),
+        knowledge_base_id: kbAId,
+        source_id: privateSourceId,
+        chunk_index: 0,
+        content: 'Top secret nebula protocol codename phoenix.',
+        page_number: null,
+        token_count: 10,
+        metadata_json: '{}'
+      }
+    ])
+
+    testContext.botRepo.update(botAId, kbAId, { fileAccessMode: 'selected_documents' })
+    connRepo.connect({
+      botId: botAId,
+      knowledgeBaseId: kbAId,
+      sourceId: sourceAId,
+      connectionRole: 'standard'
+    })
+
+    // Connected source remains searchable
+    const allowedRes = await registry.execute({
+      toolName: 'search_knowledge_base',
+      botId: botAId,
+      rawArguments: { query: 'Zero-trust architecture' }
+    })
+    const allowedData = allowedRes.result as SearchKnowledgeBaseResult
+    expect(allowedData.status).toBe('SUCCESS')
+    expect(allowedData.excerpts.every((e) => e.sourceId === sourceAId)).toBe(true)
+
+    // Unconnected source never appears in search
+    const blockedRes = await registry.execute({
+      toolName: 'search_knowledge_base',
+      botId: botAId,
+      rawArguments: { query: 'nebula protocol phoenix' }
+    })
+    const blockedData = blockedRes.result as SearchKnowledgeBaseResult
+    expect(blockedData.status).toBe('NO_RESULTS')
+    expect(blockedData.totalResults).toBe(0)
   })
 })

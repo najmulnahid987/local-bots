@@ -5,6 +5,7 @@ import type {
   KnowledgeBaseApi,
   KnowledgeDocumentApi,
   BotApi,
+  BotFileApi,
   ConversationApi,
   BotMemoryApi,
   DiagnosticsApi,
@@ -22,6 +23,7 @@ export interface AppApi {
   knowledgeBases: KnowledgeBaseApi
   knowledgeDocuments?: KnowledgeDocumentApi
   bots?: BotApi
+  botFiles?: BotFileApi
   botMemories?: BotMemoryApi
   memories?: BotMemoryApi
   conversation?: ConversationApi

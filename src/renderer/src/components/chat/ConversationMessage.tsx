@@ -12,7 +12,8 @@ import {
   Globe,
   ExternalLink,
   Copy,
-  Check
+  Check,
+  GitBranch
 } from 'lucide-react'
 import {
   isSafeHttpUrl,
@@ -33,6 +34,7 @@ export interface ConversationMessageProps {
   readonly botName?: string
   readonly onCitationClick?: (citation: CitationDto, messageId?: string) => void
   readonly onSaveAsMemory?: (content: string) => void
+  readonly onBranchFromMessage?: (message: MessageDto) => void
 }
 
 interface WorkspaceEvidenceItem {
@@ -186,7 +188,8 @@ export const ConversationMessage = memo(function ConversationMessage({
   message,
   botName = 'Assistant',
   onCitationClick,
-  onSaveAsMemory
+  onSaveAsMemory,
+  onBranchFromMessage
 }: ConversationMessageProps): ReactElement {
   const [showTaskActivity, setShowTaskActivity] = useState<boolean>(false)
   const [showClaimProvenance, setShowClaimProvenance] = useState<boolean>(false)
@@ -194,13 +197,14 @@ export const ConversationMessage = memo(function ConversationMessage({
 
   const handleCopy = (): void => {
     if (!message.content) return
-    void navigator.clipboard?.writeText(message.content).catch(() => {})
+    void navigator.clipboard?.writeText(message.content).catch(() => { })
     setCopied(true)
     window.setTimeout(() => setCopied(false), 1500)
   }
 
   const isUser = message.role === 'user'
   const isAssistant = message.role === 'assistant'
+  const isPersistedMessage = !message.id.startsWith('pending-')
   const citations = message.metadata?.citations ?? []
   const webSources = (message.metadata?.webSources ?? []).filter((ws) => isSafeHttpUrl(ws.url))
   const claims = message.metadata?.claims ?? []
@@ -253,26 +257,26 @@ export const ConversationMessage = memo(function ConversationMessage({
             {formattedTime && <span>• {formattedTime}</span>}
             {(message.metadata?.executionMode === 'agent' ||
               Boolean(message.metadata?.agentRunId)) && (
-              <span
-                className="chat-execution-mode-pill"
-                data-testid={`message-execution-mode-${message.id}`}
-                title="Executed via explicit Agent Task mode"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '3px',
-                  padding: '1px 6px',
-                  borderRadius: '999px',
-                  fontSize: '10px',
-                  fontWeight: 500,
-                  backgroundColor: '#f1f5f9',
-                  color: '#475569',
-                  border: '1px solid #cbd5e1'
-                }}
-              >
-                <span>Agent Task</span>
-              </span>
-            )}
+                <span
+                  className="chat-execution-mode-pill"
+                  data-testid={`message-execution-mode-${message.id}`}
+                  title="Executed via explicit Agent Task mode"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    padding: '1px 6px',
+                    borderRadius: '999px',
+                    fontSize: '10px',
+                    fontWeight: 500,
+                    backgroundColor: '#f1f5f9',
+                    color: '#475569',
+                    border: '1px solid #cbd5e1'
+                  }}
+                >
+                  <span>Agent Task</span>
+                </span>
+              )}
             {(() => {
               const badge = getGroundingBadgeMeta(message.metadata?.groundingMode)
               if (!badge) return null
@@ -397,10 +401,16 @@ export const ConversationMessage = memo(function ConversationMessage({
                   cursor: onCitationClick ? 'pointer' : 'default',
                   transition: 'background-color 120ms ease, border-color 120ms ease'
                 }}
-                title={`View excerpt from ${c.fileName}`}
+                title={`View excerpt from ${c.fileName}${c.locationLabel ? ` (${c.locationLabel})` : ''}`}
               >
                 <strong>[{c.citationNumber}]</strong> {c.fileName}
-                {c.pageNumber ? ` p.${c.pageNumber}` : ''}
+                {c.locationLabel
+                  ? ` · ${c.locationLabel}`
+                  : c.pageNumber
+                    ? c.fileType === 'pptx'
+                      ? ` · Slide ${c.pageNumber}`
+                      : ` p.${c.pageNumber}`
+                    : ''}
               </button>
             ))}
           </div>
@@ -793,6 +803,64 @@ export const ConversationMessage = memo(function ConversationMessage({
                 <span>Save as Memory</span>
               </button>
             )}
+
+            {isPersistedMessage && onBranchFromMessage && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                data-testid={`branch-from-message-btn-${message.id}`}
+                onClick={() => onBranchFromMessage(message)}
+                title="Create a new conversation branch from this message"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  fontSize: '11px',
+                  color: '#64748b',
+                  padding: '2px 6px',
+                  borderRadius: '4px',
+                  border: '1px solid transparent',
+                  cursor: 'pointer'
+                }}
+              >
+                <GitBranch size={12} aria-hidden="true" />
+                <span>Branch from here</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* User Message Branch Action */}
+        {isUser && isPersistedMessage && onBranchFromMessage && (
+          <div
+            style={{
+              marginTop: '6px',
+              display: 'flex',
+              justifyContent: 'flex-end'
+            }}
+          >
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              data-testid={`branch-from-message-btn-${message.id}`}
+              onClick={() => onBranchFromMessage(message)}
+              title="Create a new conversation branch from this message"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+                fontSize: '10.5px',
+                color: 'rgba(255, 255, 255, 0.9)',
+                padding: '1px 6px',
+                borderRadius: '4px',
+                border: '1px solid rgba(255, 255, 255, 0.28)',
+                backgroundColor: 'rgba(255, 255, 255, 0.1)',
+                cursor: 'pointer'
+              }}
+            >
+              <GitBranch size={11} aria-hidden="true" />
+              <span>Branch from here</span>
+            </button>
           </div>
         )}
       </div>

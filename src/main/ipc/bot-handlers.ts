@@ -8,6 +8,7 @@ import {
   validateBotIpcPayload,
   botByIdIpcSchema,
   botCreateIpcSchema,
+  botBranchIpcSchema,
   botUpdateIpcSchema,
   botListIpcSchema,
   workspaceActivateIpcSchema
@@ -185,6 +186,24 @@ export function registerBotIpcHandlers(options: BotIpcHandlerOptions): void {
     }
   })
 
+  // 3b. Branch Bot (Create independent child Bot from parent Bot)
+  ipcMain.removeHandler(BOT_IPC_CHANNELS.BRANCH)
+  ipcMain.handle(BOT_IPC_CHANNELS.BRANCH, async (event, rawPayload: unknown): Promise<BotDto> => {
+    try {
+      const { sessionId } = assertAuthorizedSender(event)
+      const payload = validateBotIpcPayload(botBranchIpcSchema, rawPayload)
+      if (providerManager) {
+        const parentConnId = botManager.getBot(sessionId, payload.parentBotId)?.providerConnectionId
+        if (parentConnId) {
+          await providerManager.refreshOllamaModelsIfConnected(parentConnId)
+        }
+      }
+      return botManager.branchBot(sessionId, payload)
+    } catch (err) {
+      throw formatBotIpcError(err)
+    }
+  })
+
   // 4. Update Bot
   ipcMain.removeHandler(BOT_IPC_CHANNELS.UPDATE)
   ipcMain.handle(BOT_IPC_CHANNELS.UPDATE, async (event, rawPayload: unknown): Promise<BotDto> => {
@@ -318,6 +337,7 @@ export function registerFailingBotIpcHandlers(
     BOT_IPC_CHANNELS.LIST,
     BOT_IPC_CHANNELS.GET,
     BOT_IPC_CHANNELS.CREATE,
+    BOT_IPC_CHANNELS.BRANCH,
     BOT_IPC_CHANNELS.UPDATE,
     BOT_IPC_CHANNELS.ARCHIVE,
     BOT_IPC_CHANNELS.UNARCHIVE,

@@ -210,6 +210,25 @@ export class UtilityProcessExecutionBoundary implements IParserExecutionBoundary
       return this.executeInWorker(request, context, 'EXTRACT_PDF_OCR')
     }
 
+    // Fail-closed enforcement for heavy/DOM/AST Priority 1 extractors inside UtilityProcess
+    if (
+      extractor.metadata.id === 'html-extractor' ||
+      extractor.metadata.id === 'json-extractor' ||
+      extractor.metadata.id === 'xml-extractor' ||
+      extractor.metadata.id === 'yaml-extractor' ||
+      extractor.metadata.id === 'toml-extractor' ||
+      extractor.metadata.id === 'js-ts-extractor' ||
+      extractor.metadata.id === 'email-extractor'
+    ) {
+      if (!fs.existsSync(this.workerPath)) {
+        throw DocumentErrors.extractionWorkerUnavailable(
+          { workerPath: this.workerPath },
+          `The isolated parser worker bundle is unavailable for '${extractor.metadata.id}'. In-process fallback is blocked for security.`
+        )
+      }
+      return this.executeInWorker(request, context, 'EXTRACT_STRUCTURED', extractor.metadata.id)
+    }
+
     // Any other extractor requiring utilityProcess without an approved worker fails closed
     throw DocumentErrors.extractionWorkerUnavailable(
       { extractorId: extractor.metadata.id },
@@ -224,7 +243,13 @@ export class UtilityProcessExecutionBoundary implements IParserExecutionBoundary
   private async executeInWorker(
     request: DocumentExtractionRequest,
     context: DocumentExtractionContext,
-    jobType: 'EXTRACT_DOCX' | 'EXTRACT_XLSX' | 'EXTRACT_PPTX' | 'EXTRACT_PDF_OCR' = 'EXTRACT_DOCX'
+    jobType:
+      | 'EXTRACT_DOCX'
+      | 'EXTRACT_XLSX'
+      | 'EXTRACT_PPTX'
+      | 'EXTRACT_PDF_OCR'
+      | 'EXTRACT_STRUCTURED' = 'EXTRACT_DOCX',
+    extractorId?: string
   ): Promise<DocumentExtractionResult> {
     const { signal, limits } = context
     const timeoutMs = limits.timeoutMs
@@ -379,19 +404,39 @@ export class UtilityProcessExecutionBoundary implements IParserExecutionBoundary
       }
 
       // 5. Send payload
-      const requestMsg: WorkerRequestMessage = {
-        protocolVersion: WORKER_PROTOCOL_VERSION,
-        jobId,
-        type: jobType,
-        payload: {
-          bytes: request.bytes instanceof Uint8Array ? Buffer.from(request.bytes) : request.bytes,
-          limits: {
-            timeoutMs: limits.timeoutMs,
-            maxInputSizeBytes: limits.maxInputSizeBytes,
-            maxOutputSizeBytes: limits.maxOutputSizeBytes
-          }
-        }
+      const rawBytes =
+        request.bytes instanceof Uint8Array ? Buffer.from(request.bytes) : request.bytes
+      const commonLimits = {
+        timeoutMs: limits.timeoutMs,
+        maxInputSizeBytes: limits.maxInputSizeBytes,
+        maxOutputSizeBytes: limits.maxOutputSizeBytes
       }
+
+      const requestMsg: WorkerRequestMessage =
+        jobType === 'EXTRACT_STRUCTURED'
+          ? {
+              protocolVersion: WORKER_PROTOCOL_VERSION,
+              jobId,
+              type: 'EXTRACT_STRUCTURED',
+              payload: {
+                extractorId: extractorId ?? '',
+                bytes: rawBytes,
+                filenameHint: request.filenameHint,
+                mimeTypeHint: request.mimeTypeHint,
+                formatHint: request.formatHint,
+                options: request.options,
+                limits: commonLimits
+              }
+            }
+          : {
+              protocolVersion: WORKER_PROTOCOL_VERSION,
+              jobId,
+              type: jobType,
+              payload: {
+                bytes: rawBytes,
+                limits: commonLimits
+              }
+            }
 
       if (isElectronUtility) {
         child.postMessage(requestMsg)

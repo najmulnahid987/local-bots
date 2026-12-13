@@ -298,4 +298,102 @@ describe('Renderer: useBotConversation Hook (Phase 12 Step 12.2)', () => {
     expect(result.current.conversation).toBeNull()
     expect(result.current.error).toContain('Canonical conversation could not be loaded')
   })
+
+  it('7. manages branches (createBranch, openBranch, renameBranch, deleteBranch) and filters incoming messages by active branch', async () => {
+    const branchA = {
+      id: 'branch-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+      conversationId: convId,
+      botId,
+      knowledgeBaseId: kbId,
+      parentBranchId: null,
+      forkMessageId: msgSeg1EarlyTs.id,
+      forkMessageCreatedAt: msgSeg1EarlyTs.createdAt,
+      title: 'Branch A',
+      messageCount: 1,
+      createdAt: 1700000020000,
+      updatedAt: 1700000020000
+    }
+    const branchMsg: MessageDto = {
+      ...msgSeg1EarlyTs,
+      id: 'msg-branch-a-1',
+      branchId: branchA.id,
+      content: 'Inside Branch A'
+    }
+
+    const { api } = createMockApi({
+      getConversationForBot: vi.fn(async () => ({
+        conversation: sampleConv,
+        segments: [seg0, seg1],
+        messages: [msgSeg0LateTs, msgSeg1EarlyTs],
+        branches: []
+      })),
+      createBranch: vi.fn(async () => branchA),
+      openBranch: vi.fn(async (req) => ({
+        conversation: sampleConv,
+        segments: [seg0, seg1],
+        branches: [branchA],
+        activeBranch: req.branchId === branchA.id ? branchA : null,
+        messages:
+          req.branchId === branchA.id
+            ? [msgSeg1EarlyTs, branchMsg]
+            : [msgSeg0LateTs, msgSeg1EarlyTs]
+      })),
+      renameBranch: vi.fn(async (req) => ({ ...branchA, title: req.title })),
+      deleteBranch: vi.fn(async () => ({
+        success: true,
+        branchId: branchA.id,
+        conversationId: convId,
+        deletedBranchIds: [branchA.id],
+        deletedMessagesCount: 1,
+        detachedAgentRunsCount: 0
+      }))
+    })
+
+    const { result } = renderHook(() => useBotConversation({ botId, api }))
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(result.current.activeBranchId).toBeNull()
+
+    // Create & auto-open branchA
+    await act(async () => {
+      await result.current.createBranch({
+        forkMessageId: msgSeg1EarlyTs.id,
+        title: 'Branch A'
+      })
+    })
+    expect(result.current.activeBranchId).toBe(branchA.id)
+    expect(result.current.messages.map((m) => m.id)).toEqual([msgSeg1EarlyTs.id, branchMsg.id])
+
+    // Appending a Main Trunk message while viewing branchA must be ignored
+    act(() => {
+      result.current.appendMessage({
+        ...msgSeg1EarlyTs,
+        id: 'msg-main-ignore',
+        branchId: null,
+        content: 'Should not leak into branch A'
+      })
+    })
+    expect(result.current.messages.some((m) => m.id === 'msg-main-ignore')).toBe(false)
+
+    // Rename branchA updates branch list
+    await act(async () => {
+      await result.current.renameBranch({ branchId: branchA.id, title: 'Renamed A' })
+    })
+    expect(result.current.activeBranch?.title).toBe('Renamed A')
+
+    // Switch back to Main Trunk
+    await act(async () => {
+      await result.current.openBranch(null)
+    })
+    expect(result.current.activeBranchId).toBeNull()
+    expect(result.current.messages.map((m) => m.id)).toEqual([msgSeg0LateTs.id, msgSeg1EarlyTs.id])
+
+    // Delete branchA cleanly
+    await act(async () => {
+      await result.current.deleteBranch(branchA.id)
+    })
+    expect(result.current.activeBranchId).toBeNull()
+  })
 })

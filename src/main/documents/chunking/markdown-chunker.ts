@@ -18,7 +18,19 @@ import type {
   NonSearchableBlockDisposition,
   UniversalChunkingOptions
 } from './types'
-import { estimateTokenCount, chunkTextSlice } from './chunking-utils'
+import {
+  estimateTokenCount,
+  chunkTextSlice,
+  buildPrimarySourceSpan,
+  resolveEffectiveTokenBudget
+} from './chunking-utils'
+import { chunkPipeTableBlock } from './structured-table-chunker'
+import {
+  chunkOversizedListBlock,
+  chunkStructuredCodeBlock,
+  formatUniversalListItems,
+  renderPendingBlockText
+} from './structured-block-helpers'
 import { HeadingContextTracker } from './chunk-context-tracker'
 
 /**
@@ -40,8 +52,6 @@ export class MarkdownChunker {
   }
 
   public chunk(doc: UniversalDocument, options?: UniversalChunkingOptions): ChunkingResult {
-    const chunkerVersion = '1.0.0'
-
     if (!doc || !Array.isArray(doc.blocks)) {
       throw DocumentErrors.chunkingInvalidInput('Expected valid UniversalDocument with blocks.')
     }
@@ -53,6 +63,7 @@ export class MarkdownChunker {
     }
 
     const settings = this.settingsProvider.getSettings()
+    const chunkerVersion = settings.chunkerVersion
     const chunkTargetTokens = options?.chunkTargetTokens ?? settings.chunkTargetTokens
     const chunkOverlapTokens = options?.chunkOverlapTokens ?? settings.chunkOverlapTokens
 
@@ -89,11 +100,17 @@ export class MarkdownChunker {
     let pendingBlocks: UniversalDocumentBlock[] = []
     let pendingTokens = 0
 
+    const getContextPrefixForBudget = (): string => {
+      return headingTracker.getBoundedContextPrefix(
+        Math.max(24, Math.floor(chunkTargetTokens * 0.5))
+      )
+    }
+
     const flushPendingBlocks = (): void => {
       if (pendingBlocks.length === 0) return
 
-      const prefix = headingTracker.getContextPrefix()
-      const bodyText = pendingBlocks.map((b) => b.text).join('\n\n')
+      const prefix = getContextPrefixForBudget()
+      const bodyText = pendingBlocks.map((b) => renderPendingBlockText(b, true)).join('\n\n')
       const fullText = prefix ? `${prefix}${bodyText}` : bodyText
 
       if (bodyText.trim().length > 0) {
@@ -102,13 +119,7 @@ export class MarkdownChunker {
         const orderIndexes = pendingBlocks.map((b) => b.orderIndex)
         const path = headingTracker.getHeadingPath()
 
-        const sourceSpans = pendingBlocks.map((b) => ({
-          blockId: b.id,
-          startOffset: 0,
-          endOffset: b.text.length,
-          offsetConvention: 'utf16_code_units' as const,
-          isPrimary: true
-        }))
+        const sourceSpans = pendingBlocks.map((b) => buildPrimarySourceSpan(b.id, b.text.length))
 
         chunks.push({
           chunkIndex: currentIndex++,
@@ -138,448 +149,135 @@ export class MarkdownChunker {
       pendingTokens = 0
     }
 
-    // Helper to format a table block to markdown
+    // Helper to format a table block using shared structured table chunker
     const chunkTableBlock = (table: UniversalTableBlock): void => {
       flushPendingBlocks()
 
-      const prefix = headingTracker.getContextPrefix()
-      const prefixTokens = estimateTokenCount(prefix)
-      const availableTokens = Math.max(50, chunkTargetTokens - prefixTokens)
+      const prefix = getContextPrefixForBudget()
+      const path = headingTracker.getHeadingPath()
+      const tableRes = chunkPipeTableBlock({
+        table,
+        format: 'md',
+        chunkTargetTokens,
+        chunkOverlapTokens,
+        startChunkIndex: currentIndex,
+        chunkerVersion,
+        contextPrefix: prefix,
+        heading: headingTracker.getCurrentHeading() ?? null,
+        headingLevel: headingTracker.getCurrentLevel() ?? null,
+        headingPath: path.length > 0 ? path : null,
+        headingContext: path.length > 0 ? path.join(' > ') : null
+      })
 
-      const headers = table.headers
-      const rows = table.rows
-
-      if (rows.length === 0 && headers.length === 0) {
+      if (tableRes.emptyReason) {
         nonSearchableBlocks.push({
           blockId: table.id,
           blockType: 'table',
-          reason: 'empty table without headers or rows',
+          reason: tableRes.emptyReason,
           orderIndex: table.orderIndex,
           location: table.location
         })
         return
       }
 
-      const headerLine = headers.length > 0 ? `| ${headers.join(' | ')} |` : ''
-      const delimiterLine = headers.length > 0 ? `| ${headers.map(() => '---').join(' | ')} |` : ''
-      const tableHeaderPrefix = headerLine && delimiterLine ? `${headerLine}\n${delimiterLine}` : ''
-      const tableHeaderTokens = estimateTokenCount(tableHeaderPrefix)
-
-      // Test if whole table fits in one chunk
-      const fullTableText = [tableHeaderPrefix, ...rows.map((r) => `| ${r.join(' | ')} |`)]
-        .filter(Boolean)
-        .join('\n')
-
-      const fullChunkText = prefix ? `${prefix}${fullTableText}` : fullTableText
-      const fullTokens = estimateTokenCount(fullChunkText)
-
-      if (fullTokens <= chunkTargetTokens) {
-        const path = headingTracker.getHeadingPath()
-        chunks.push({
-          chunkIndex: currentIndex++,
-          content: fullChunkText,
-          tokenCount: fullTokens,
-          pageNumber: null,
-          metadata: {
-            format: 'md',
-            sourceBlockIds: [table.id],
-            primaryOrderIndexes: [table.orderIndex],
-            sourceSpans: [
-              {
-                blockId: table.id,
-                startOffset: 0,
-                endOffset: fullTableText.length,
-                offsetConvention: 'utf16_code_units' as const,
-                isPrimary: true,
-                rowIndex: 0
-              }
-            ],
-            contentRole: 'table',
-            hasTable: true,
-            rowStart: 0,
-            rowEnd: rows.length > 0 ? rows.length - 1 : 0,
-            heading: headingTracker.getCurrentHeading() ?? null,
-            headingLevel: headingTracker.getCurrentLevel() ?? null,
-            headingPath: path.length > 0 ? path : null,
-            headingContext: path.length > 0 ? path.join(' > ') : null,
-            contextPrefix: prefix || undefined,
-            chunkingStrategy: 'format-aware-universal-v1',
-            sourceLocation: table.location
-          },
-          chunkerVersion
-        })
-        return
-      }
-
-      // Large table exceeding chunkTargetTokens: split across row boundaries
-      let currentRowBatch: string[] = []
-      let batchStartRow = 0
-      let batchTokens = tableHeaderTokens
-
-      for (let rIdx = 0; rIdx < rows.length; rIdx++) {
-        const rowLine = `| ${rows[rIdx].join(' | ')} |`
-        const rowTokens = estimateTokenCount(rowLine)
-
-        if (currentRowBatch.length > 0 && batchTokens + rowTokens > availableTokens) {
-          // Emit current batch
-          const batchTableText = [tableHeaderPrefix, ...currentRowBatch].filter(Boolean).join('\n')
-          const chunkContent = prefix ? `${prefix}${batchTableText}` : batchTableText
-          const path = headingTracker.getHeadingPath()
-          const hasOverlap = batchStartRow > 0 && tableHeaderTokens > 0
-
-          chunks.push({
-            chunkIndex: currentIndex++,
-            content: chunkContent,
-            tokenCount: estimateTokenCount(chunkContent),
-            pageNumber: null,
-            metadata: {
-              format: 'md',
-              sourceBlockIds: [table.id],
-              primaryOrderIndexes: [table.orderIndex],
-              sourceSpans: [
-                {
-                  blockId: table.id,
-                  startOffset: 0,
-                  endOffset: batchTableText.length,
-                  offsetConvention: 'utf16_code_units' as const,
-                  isPrimary: true,
-                  isRepeatedOverlap: hasOverlap ? true : undefined,
-                  rowIndex: batchStartRow
-                }
-              ],
-              hasOverlap: hasOverlap || undefined,
-              overlapTokens: hasOverlap ? tableHeaderTokens : undefined,
-              contentRole: 'table',
-              hasTable: true,
-              rowStart: batchStartRow,
-              rowEnd: rIdx - 1,
-              isContextual: batchStartRow > 0 ? true : undefined,
-              contextPrefix: prefix || undefined,
-              heading: headingTracker.getCurrentHeading() ?? null,
-              headingLevel: headingTracker.getCurrentLevel() ?? null,
-              headingPath: path.length > 0 ? path : null,
-              headingContext: path.length > 0 ? path.join(' > ') : null,
-              chunkingStrategy: 'format-aware-universal-v1',
-              sourceLocation: table.location
-            },
-            chunkerVersion
-          })
-
-          currentRowBatch = [rowLine]
-          batchStartRow = rIdx
-          batchTokens = tableHeaderTokens + rowTokens
-        } else {
-          currentRowBatch.push(rowLine)
-          batchTokens += rowTokens
-        }
-      }
-
-      if (currentRowBatch.length > 0) {
-        const batchTableText = [tableHeaderPrefix, ...currentRowBatch].filter(Boolean).join('\n')
-        const chunkContent = prefix ? `${prefix}${batchTableText}` : batchTableText
-        const path = headingTracker.getHeadingPath()
-        const hasOverlap = batchStartRow > 0 && tableHeaderTokens > 0
-
-        chunks.push({
-          chunkIndex: currentIndex++,
-          content: chunkContent,
-          tokenCount: estimateTokenCount(chunkContent),
-          pageNumber: null,
-          metadata: {
-            format: 'md',
-            sourceBlockIds: [table.id],
-            primaryOrderIndexes: [table.orderIndex],
-            sourceSpans: [
-              {
-                blockId: table.id,
-                startOffset: 0,
-                endOffset: batchTableText.length,
-                offsetConvention: 'utf16_code_units' as const,
-                isPrimary: true,
-                isRepeatedOverlap: hasOverlap ? true : undefined,
-                rowIndex: batchStartRow
-              }
-            ],
-            hasOverlap: hasOverlap || undefined,
-            overlapTokens: hasOverlap ? tableHeaderTokens : undefined,
-            contentRole: 'table',
-            hasTable: true,
-            rowStart: batchStartRow,
-            rowEnd: rows.length - 1,
-            isContextual: batchStartRow > 0 ? true : undefined,
-            contextPrefix: prefix || undefined,
-            heading: headingTracker.getCurrentHeading() ?? null,
-            headingLevel: headingTracker.getCurrentLevel() ?? null,
-            headingPath: path.length > 0 ? path : null,
-            headingContext: path.length > 0 ? path.join(' > ') : null,
-            chunkingStrategy: 'format-aware-universal-v1',
-            sourceLocation: table.location
-          },
-          chunkerVersion
-        })
-      }
+      chunks.push(...tableRes.chunks)
+      currentIndex = tableRes.nextChunkIndex
     }
 
     // Helper to format a list block
     const chunkListBlock = (list: UniversalListBlock): void => {
-      const formattedItems = list.items.map((it) => {
-        const indent = '  '.repeat(it.depth)
-        let bullet: string
-        if (list.ordered) {
-          bullet = `${it.itemNumber ?? it.orderIndex + 1}. `
-        } else {
-          bullet = it.checked !== undefined ? `* [${it.checked ? 'x' : ' '}] ` : '* '
-        }
-        return `${indent}${bullet}${it.text}`
-      })
+      const formattedItems = formatUniversalListItems(list, true)
+      const displayText = list.text.trim().length > 0 ? list.text : formattedItems.join('\n')
+      const prefix = getContextPrefixForBudget()
+      const { effectiveTargetTokens } = resolveEffectiveTokenBudget(chunkTargetTokens, prefix, 24)
+      const listTokens = estimateTokenCount(displayText)
 
-      const fullListText = formattedItems.join('\n')
-      const prefix = headingTracker.getContextPrefix()
-      const prefixTokens = estimateTokenCount(prefix)
-      const listTokens = estimateTokenCount(fullListText)
-
-      if (prefixTokens + listTokens <= chunkTargetTokens) {
-        if (pendingBlocks.length > 0 && pendingTokens + listTokens > chunkTargetTokens) {
-          flushPendingBlocks()
-        }
-        pendingBlocks.push(list)
-        pendingTokens += listTokens
+      if (displayText.trim().length === 0) {
+        nonSearchableBlocks.push({
+          blockId: list.id,
+          blockType: 'list',
+          reason: 'empty list block',
+          orderIndex: list.orderIndex,
+          location: list.location
+        })
         return
       }
 
-      // Oversized list: flush pending and slice by list items
-      flushPendingBlocks()
-
-      let currentItemBatch: string[] = []
-      let batchTokens = prefixTokens
-      let batchStartIdx = 0
-
-      for (let i = 0; i < formattedItems.length; i++) {
-        const itemText = formattedItems[i]
-        const itemTokens = estimateTokenCount(itemText)
-
-        if (currentItemBatch.length > 0 && batchTokens + itemTokens > chunkTargetTokens) {
-          const content = prefix
-            ? `${prefix}${currentItemBatch.join('\n')}`
-            : currentItemBatch.join('\n')
-          const path = headingTracker.getHeadingPath()
-
-          chunks.push({
-            chunkIndex: currentIndex++,
-            content,
-            tokenCount: estimateTokenCount(content),
-            pageNumber: null,
-            metadata: {
-              format: 'md',
-              sourceBlockIds: [list.id],
-              primaryOrderIndexes: [list.orderIndex],
-              sourceSpans: [
-                {
-                  blockId: list.id,
-                  startOffset: 0,
-                  endOffset: content.length,
-                  offsetConvention: 'utf16_code_units' as const,
-                  isPrimary: true,
-                  listItemIndex: batchStartIdx
-                }
-              ],
-              contentRole: 'list',
-              itemStart: batchStartIdx,
-              itemEnd: i - 1,
-              heading: headingTracker.getCurrentHeading() ?? null,
-              headingLevel: headingTracker.getCurrentLevel() ?? null,
-              headingPath: path.length > 0 ? path : null,
-              headingContext: path.length > 0 ? path.join(' > ') : null,
-              contextPrefix: prefix || undefined,
-              chunkingStrategy: 'format-aware-universal-v1',
-              sourceLocation: list.location
-            },
-            chunkerVersion
-          })
-
-          currentItemBatch = [itemText]
-          batchStartIdx = i
-          batchTokens = prefixTokens + itemTokens
-        } else {
-          currentItemBatch.push(itemText)
-          batchTokens += itemTokens
+      if (listTokens <= effectiveTargetTokens) {
+        const joinOverhead = pendingBlocks.length > 0 ? 1 : 0
+        if (
+          pendingBlocks.length > 0 &&
+          pendingTokens + listTokens + joinOverhead > effectiveTargetTokens
+        ) {
+          flushPendingBlocks()
         }
+        pendingBlocks.push(list)
+        pendingTokens += listTokens + (pendingBlocks.length > 1 ? 1 : 0)
+        return
       }
 
-      if (currentItemBatch.length > 0) {
-        const content = prefix
-          ? `${prefix}${currentItemBatch.join('\n')}`
-          : currentItemBatch.join('\n')
-        const path = headingTracker.getHeadingPath()
-
-        chunks.push({
-          chunkIndex: currentIndex++,
-          content,
-          tokenCount: estimateTokenCount(content),
-          pageNumber: null,
-          metadata: {
-            format: 'md',
-            sourceBlockIds: [list.id],
-            primaryOrderIndexes: [list.orderIndex],
-            sourceSpans: [
-              {
-                blockId: list.id,
-                startOffset: 0,
-                endOffset: content.length,
-                offsetConvention: 'utf16_code_units' as const,
-                isPrimary: true,
-                listItemIndex: batchStartIdx
-              }
-            ],
-            contentRole: 'list',
-            itemStart: batchStartIdx,
-            itemEnd: formattedItems.length - 1,
-            heading: headingTracker.getCurrentHeading() ?? null,
-            headingLevel: headingTracker.getCurrentLevel() ?? null,
-            headingPath: path.length > 0 ? path : null,
-            headingContext: path.length > 0 ? path.join(' > ') : null,
-            contextPrefix: prefix || undefined,
-            chunkingStrategy: 'format-aware-universal-v1',
-            sourceLocation: list.location
-          },
-          chunkerVersion
+      // Oversized list: flush pending and slice cleanly by list items with valid sourceSpans
+      flushPendingBlocks()
+      const path = headingTracker.getHeadingPath()
+      const listRes = chunkOversizedListBlock({
+        list,
+        format: 'md',
+        chunkTargetTokens,
+        chunkOverlapTokens,
+        startChunkIndex: currentIndex,
+        chunkerVersion,
+        supportTaskCheckboxes: true,
+        contextPrefix: prefix,
+        heading: headingTracker.getCurrentHeading() ?? null,
+        headingLevel: headingTracker.getCurrentLevel() ?? null,
+        headingPath: path.length > 0 ? path : null,
+        headingContext: path.length > 0 ? path.join(' > ') : null
+      })
+      if (listRes.emptyReason) {
+        nonSearchableBlocks.push({
+          blockId: list.id,
+          blockType: 'list',
+          reason: listRes.emptyReason,
+          orderIndex: list.orderIndex,
+          location: list.location
         })
+        return
       }
+      chunks.push(...listRes.chunks)
+      currentIndex = listRes.nextChunkIndex
     }
 
     // Helper to format code block
     const chunkCodeBlock = (code: UniversalCodeBlock): void => {
       flushPendingBlocks()
-      const prefix = headingTracker.getContextPrefix()
-      const lang = code.language || ''
-      const codeFence = `\`\`\`${lang}\n${code.text}\n\`\`\``
-      const fullText = prefix ? `${prefix}${codeFence}` : codeFence
-      const tokens = estimateTokenCount(fullText)
-
-      if (tokens <= chunkTargetTokens) {
-        const path = headingTracker.getHeadingPath()
-        chunks.push({
-          chunkIndex: currentIndex++,
-          content: fullText,
-          tokenCount: tokens,
-          pageNumber: null,
-          metadata: {
-            format: 'md',
-            sourceBlockIds: [code.id],
-            primaryOrderIndexes: [code.orderIndex],
-            sourceSpans: [
-              {
-                blockId: code.id,
-                startOffset: 0,
-                endOffset: code.text.length,
-                offsetConvention: 'utf16_code_units' as const,
-                isPrimary: true
-              }
-            ],
-            contentRole: 'code',
-            language: lang || undefined,
-            heading: headingTracker.getCurrentHeading() ?? null,
-            headingLevel: headingTracker.getCurrentLevel() ?? null,
-            headingPath: path.length > 0 ? path : null,
-            headingContext: path.length > 0 ? path.join(' > ') : null,
-            contextPrefix: prefix || undefined,
-            chunkingStrategy: 'format-aware-universal-v1',
-            sourceLocation: code.location
-          },
-          chunkerVersion
+      const prefix = getContextPrefixForBudget()
+      const path = headingTracker.getHeadingPath()
+      const codeRes = chunkStructuredCodeBlock({
+        code,
+        format: 'md',
+        chunkTargetTokens,
+        chunkOverlapTokens,
+        startChunkIndex: currentIndex,
+        chunkerVersion,
+        wrapInFences: true,
+        contextPrefix: prefix,
+        heading: headingTracker.getCurrentHeading() ?? null,
+        headingLevel: headingTracker.getCurrentLevel() ?? null,
+        headingPath: path.length > 0 ? path : null,
+        headingContext: path.length > 0 ? path.join(' > ') : null
+      })
+      if (codeRes.emptyReason) {
+        nonSearchableBlocks.push({
+          blockId: code.id,
+          blockType: 'code',
+          reason: codeRes.emptyReason,
+          orderIndex: code.orderIndex,
+          location: code.location
         })
         return
       }
-
-      // Oversized code: split lines safely while preserving fences
-      const lines = code.text.split('\n')
-      let currentLines: string[] = []
-      let currentTokens = estimateTokenCount(prefix) + 10
-
-      for (const line of lines) {
-        const lineTokens = estimateTokenCount(line) + 1
-        if (currentLines.length > 0 && currentTokens + lineTokens > chunkTargetTokens) {
-          const sliceFence = `\`\`\`${lang}\n${currentLines.join('\n')}\n\`\`\``
-          const content = prefix ? `${prefix}${sliceFence}` : sliceFence
-          const path = headingTracker.getHeadingPath()
-
-          chunks.push({
-            chunkIndex: currentIndex++,
-            content,
-            tokenCount: estimateTokenCount(content),
-            pageNumber: null,
-            metadata: {
-              format: 'md',
-              sourceBlockIds: [code.id],
-              primaryOrderIndexes: [code.orderIndex],
-              sourceSpans: [
-                {
-                  blockId: code.id,
-                  startOffset: 0,
-                  endOffset: content.length,
-                  offsetConvention: 'utf16_code_units' as const,
-                  isPrimary: true
-                }
-              ],
-              contentRole: 'code',
-              language: lang || undefined,
-              isOversized: true,
-              heading: headingTracker.getCurrentHeading() ?? null,
-              headingLevel: headingTracker.getCurrentLevel() ?? null,
-              headingPath: path.length > 0 ? path : null,
-              headingContext: path.length > 0 ? path.join(' > ') : null,
-              contextPrefix: prefix || undefined,
-              chunkingStrategy: 'format-aware-universal-v1',
-              sourceLocation: code.location
-            },
-            chunkerVersion
-          })
-
-          currentLines = [line]
-          currentTokens = estimateTokenCount(prefix) + 10 + lineTokens
-        } else {
-          currentLines.push(line)
-          currentTokens += lineTokens
-        }
-      }
-
-      if (currentLines.length > 0) {
-        const sliceFence = `\`\`\`${lang}\n${currentLines.join('\n')}\n\`\`\``
-        const content = prefix ? `${prefix}${sliceFence}` : sliceFence
-        const path = headingTracker.getHeadingPath()
-
-        chunks.push({
-          chunkIndex: currentIndex++,
-          content,
-          tokenCount: estimateTokenCount(content),
-          pageNumber: null,
-          metadata: {
-            format: 'md',
-            sourceBlockIds: [code.id],
-            primaryOrderIndexes: [code.orderIndex],
-            sourceSpans: [
-              {
-                blockId: code.id,
-                startOffset: 0,
-                endOffset: content.length,
-                offsetConvention: 'utf16_code_units' as const,
-                isPrimary: true
-              }
-            ],
-            contentRole: 'code',
-            language: lang || undefined,
-            isOversized: true,
-            heading: headingTracker.getCurrentHeading() ?? null,
-            headingLevel: headingTracker.getCurrentLevel() ?? null,
-            headingPath: path.length > 0 ? path : null,
-            headingContext: path.length > 0 ? path.join(' > ') : null,
-            contextPrefix: prefix || undefined,
-            chunkingStrategy: 'format-aware-universal-v1',
-            sourceLocation: code.location
-          },
-          chunkerVersion
-        })
-      }
+      chunks.push(...codeRes.chunks)
+      currentIndex = codeRes.nextChunkIndex
     }
 
     // Process all document blocks
@@ -617,21 +315,31 @@ export class MarkdownChunker {
             })
             return
           }
-          const text = b.isQuote ? `> ${b.text}` : b.text
-          const blockTokens = estimateTokenCount(text)
-          const prefix = headingTracker.getContextPrefix()
-          const prefixTokens = estimateTokenCount(prefix)
+          const displayText =
+            b.isQuote && !b.text.trimStart().startsWith('>') ? `> ${b.text}` : b.text
+          const quotePrefixLen = displayText.length - b.text.length
+          const blockTokens = estimateTokenCount(displayText)
+          const prefix = getContextPrefixForBudget()
+          const { effectiveTargetTokens } = resolveEffectiveTokenBudget(
+            chunkTargetTokens,
+            prefix,
+            24
+          )
 
           // If single paragraph is oversized
-          if (prefixTokens + blockTokens > chunkTargetTokens) {
+          if (blockTokens > effectiveTargetTokens) {
             flushPendingBlocks()
-            const slices = chunkTextSlice(
-              text,
-              chunkTargetTokens - prefixTokens,
-              chunkOverlapTokens
+            const rawSlices = chunkTextSlice(
+              b.text,
+              Math.max(16, effectiveTargetTokens - (quotePrefixLen > 0 ? 1 : 0)),
+              Math.min(chunkOverlapTokens, Math.floor(effectiveTargetTokens / 3))
             )
-            for (const slice of slices) {
-              const fullContent = prefix ? `${prefix}${slice.content}` : slice.content
+            for (const slice of rawSlices) {
+              const sliceDisplay =
+                quotePrefixLen > 0 && !slice.content.trimStart().startsWith('>')
+                  ? `> ${slice.content}`
+                  : slice.content
+              const fullContent = prefix ? `${prefix}${sliceDisplay}` : sliceDisplay
               const path = headingTracker.getHeadingPath()
               const hasOverlap = slice.startIndex > 0 && chunkOverlapTokens > 0
               const overlapTokens = hasOverlap ? chunkOverlapTokens : undefined
@@ -675,15 +383,12 @@ export class MarkdownChunker {
             return
           }
 
-          if (
-            pendingBlocks.length > 0 &&
-            prefixTokens + pendingTokens + blockTokens > chunkTargetTokens
-          ) {
+          if (pendingBlocks.length > 0 && pendingTokens + blockTokens + 1 > effectiveTargetTokens) {
             flushPendingBlocks()
           }
 
           pendingBlocks.push(b)
-          pendingTokens += blockTokens
+          pendingTokens += blockTokens + (pendingBlocks.length > 1 ? 1 : 0)
         },
         list: (b) => {
           chunkListBlock(b)
@@ -724,7 +429,7 @@ export class MarkdownChunker {
         image_reference: (b) => {
           if (b.altText || b.caption) {
             flushPendingBlocks()
-            const prefix = headingTracker.getContextPrefix()
+            const prefix = getContextPrefixForBudget()
             const desc = `[Image: ${b.caption || b.altText}]`
             const fullContent = prefix ? `${prefix}${desc}` : desc
             const path = headingTracker.getHeadingPath()
@@ -738,6 +443,7 @@ export class MarkdownChunker {
                 format: 'md',
                 sourceBlockIds: [b.id],
                 primaryOrderIndexes: [b.orderIndex],
+                sourceSpans: [buildPrimarySourceSpan(b.id, b.text.length)],
                 contentRole: 'image',
                 heading: headingTracker.getCurrentHeading() ?? null,
                 headingLevel: headingTracker.getCurrentLevel() ?? null,
@@ -762,30 +468,49 @@ export class MarkdownChunker {
         unknown: (b) => {
           if (b.text && b.text.trim().length > 0) {
             flushPendingBlocks()
-            const prefix = headingTracker.getContextPrefix()
-            const fullContent = prefix ? `${prefix}${b.text}` : b.text
+            const prefix = getContextPrefixForBudget()
+            const { effectiveTargetTokens } = resolveEffectiveTokenBudget(
+              chunkTargetTokens,
+              prefix,
+              24
+            )
             const path = headingTracker.getHeadingPath()
+            const slices =
+              estimateTokenCount(b.text) > effectiveTargetTokens
+                ? chunkTextSlice(
+                    b.text,
+                    effectiveTargetTokens,
+                    Math.min(chunkOverlapTokens, Math.floor(effectiveTargetTokens / 3))
+                  )
+                : [{ content: b.text, startIndex: 0, endIndex: b.text.length }]
 
-            chunks.push({
-              chunkIndex: currentIndex++,
-              content: fullContent,
-              tokenCount: estimateTokenCount(fullContent),
-              pageNumber: null,
-              metadata: {
-                format: 'md',
-                sourceBlockIds: [b.id],
-                primaryOrderIndexes: [b.orderIndex],
-                contentRole: 'unknown',
-                heading: headingTracker.getCurrentHeading() ?? null,
-                headingLevel: headingTracker.getCurrentLevel() ?? null,
-                headingPath: path.length > 0 ? path : null,
-                headingContext: path.length > 0 ? path.join(' > ') : null,
-                contextPrefix: prefix || undefined,
-                chunkingStrategy: 'format-aware-universal-v1',
-                sourceLocation: b.location
-              },
-              chunkerVersion
-            })
+            for (const slice of slices) {
+              const fullContent = prefix ? `${prefix}${slice.content}` : slice.content
+              chunks.push({
+                chunkIndex: currentIndex++,
+                content: fullContent,
+                tokenCount: estimateTokenCount(fullContent),
+                pageNumber: null,
+                metadata: {
+                  format: 'md',
+                  sourceBlockIds: [b.id],
+                  primaryOrderIndexes: [b.orderIndex],
+                  sourceSpans: [
+                    buildPrimarySourceSpan(b.id, b.text.length, slice.startIndex, slice.endIndex)
+                  ],
+                  contentRole: 'unknown',
+                  ...(slices.length > 1 ? { isOversized: true } : {}),
+                  heading: headingTracker.getCurrentHeading() ?? null,
+                  headingLevel: headingTracker.getCurrentLevel() ?? null,
+                  headingPath: path.length > 0 ? path : null,
+                  headingContext: path.length > 0 ? path.join(' > ') : null,
+                  contextPrefix: prefix || undefined,
+                  chunkingStrategy: 'format-aware-universal-v1',
+                  sourceLocation: b.location
+                },
+                chunkerVersion
+              })
+            }
           } else {
             nonSearchableBlocks.push({
               blockId: b.id,

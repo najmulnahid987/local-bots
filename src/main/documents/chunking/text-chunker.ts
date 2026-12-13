@@ -12,7 +12,15 @@ import type {
   NonSearchableBlockDisposition,
   UniversalChunkingOptions
 } from './types'
-import { estimateTokenCount, chunkTextSlice } from './chunking-utils'
+import {
+  estimateTokenCount,
+  chunkTextSlice,
+  chunkCodeBlockLines,
+  buildPrimarySourceSpan,
+  partitionBlockTextOffsets
+} from './chunking-utils'
+import { chunkPipeTableBlock } from './structured-table-chunker'
+import { renderPendingBlockText } from './structured-block-helpers'
 
 /**
  * TextChunker implements format-aware chunking for plain text (.txt) documents
@@ -33,8 +41,6 @@ export class TextChunker {
   }
 
   public chunk(doc: UniversalDocument, options?: UniversalChunkingOptions): ChunkingResult {
-    const chunkerVersion = '1.0.0'
-
     if (!doc || !Array.isArray(doc.blocks)) {
       throw DocumentErrors.chunkingInvalidInput('Expected valid UniversalDocument with blocks.')
     }
@@ -46,6 +52,7 @@ export class TextChunker {
     }
 
     const settings = this.settingsProvider.getSettings()
+    const chunkerVersion = settings.chunkerVersion
     const chunkTargetTokens = options?.chunkTargetTokens ?? settings.chunkTargetTokens
     const chunkOverlapTokens = options?.chunkOverlapTokens ?? settings.chunkOverlapTokens
 
@@ -83,7 +90,7 @@ export class TextChunker {
     const flushAccumulation = (): void => {
       if (currentAccumulation.length === 0) return
 
-      const text = currentAccumulation.map((b) => b.text).join('\n\n')
+      const text = currentAccumulation.map((b) => renderPendingBlockText(b, true)).join('\n\n')
       if (text.trim().length > 0) {
         const tokenCount = estimateTokenCount(text)
         const blockIds = currentAccumulation.map((b) => b.id)
@@ -91,13 +98,9 @@ export class TextChunker {
         const firstLoc = currentAccumulation[0].location
         const lastLoc = currentAccumulation[currentAccumulation.length - 1].location
 
-        const sourceSpans = currentAccumulation.map((b) => ({
-          blockId: b.id,
-          startOffset: 0,
-          endOffset: b.text.length,
-          offsetConvention: 'utf16_code_units' as const,
-          isPrimary: true
-        }))
+        const sourceSpans = currentAccumulation.map((b) =>
+          buildPrimarySourceSpan(b.id, b.text.length)
+        )
 
         chunks.push({
           chunkIndex: currentIndex++,
@@ -224,8 +227,56 @@ export class TextChunker {
           currentAccumulationTokens += blockTokens
         },
         list: (b) => {
-          const listText = b.items.map((it) => `- ${it.text}`).join('\n')
+          const listText =
+            b.text.trim().length > 0 ? b.text : b.items.map((it) => `- ${it.text}`).join('\n')
+          if (listText.trim().length === 0) {
+            nonSearchableBlocks.push({
+              blockId: b.id,
+              blockType: 'list',
+              reason: 'empty list block',
+              orderIndex: b.orderIndex,
+              location: b.location
+            })
+            return
+          }
           const blockTokens = estimateTokenCount(listText)
+          if (blockTokens > chunkTargetTokens) {
+            flushAccumulation()
+            const slices = chunkCodeBlockLines(listText, chunkTargetTokens, chunkOverlapTokens)
+            const intervals = partitionBlockTextOffsets(
+              b.text.length,
+              slices.map((s) => s.content.length)
+            )
+            for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+              const slice = slices[sIdx]
+              const interval = intervals[sIdx]
+              chunks.push({
+                chunkIndex: currentIndex++,
+                content: slice.content,
+                tokenCount: estimateTokenCount(slice.content),
+                pageNumber: null,
+                metadata: {
+                  format: 'txt',
+                  sourceBlockIds: [b.id],
+                  primaryOrderIndexes: [b.orderIndex],
+                  sourceSpans: [
+                    buildPrimarySourceSpan(
+                      b.id,
+                      b.text.length,
+                      interval.startOffset,
+                      interval.endOffset
+                    )
+                  ],
+                  contentRole: 'list',
+                  isOversized: true,
+                  chunkingStrategy: 'format-aware-universal-v1',
+                  sourceLocation: b.location
+                },
+                chunkerVersion
+              })
+            }
+            return
+          }
           if (
             currentAccumulation.length > 0 &&
             currentAccumulationTokens + blockTokens > chunkTargetTokens
@@ -237,59 +288,61 @@ export class TextChunker {
         },
         table: (b) => {
           flushAccumulation()
-          const tableText = b.rows.map((r) => r.join(' | ')).join('\n')
-          chunks.push({
-            chunkIndex: currentIndex++,
-            content: tableText,
-            tokenCount: estimateTokenCount(tableText),
-            pageNumber: null,
-            metadata: {
-              format: 'txt',
-              sourceBlockIds: [b.id],
-              primaryOrderIndexes: [b.orderIndex],
-              sourceSpans: [
-                {
-                  blockId: b.id,
-                  startOffset: 0,
-                  endOffset: tableText.length,
-                  offsetConvention: 'utf16_code_units' as const,
-                  isPrimary: true
-                }
-              ],
-              contentRole: 'table',
-              hasTable: true,
-              chunkingStrategy: 'format-aware-universal-v1',
-              sourceLocation: b.location
-            },
+          const tableRes = chunkPipeTableBlock({
+            table: b,
+            format: 'txt',
+            chunkTargetTokens,
+            chunkOverlapTokens,
+            startChunkIndex: currentIndex,
             chunkerVersion
           })
+          if (tableRes.emptyReason) {
+            nonSearchableBlocks.push({
+              blockId: b.id,
+              blockType: 'table',
+              reason: tableRes.emptyReason,
+              orderIndex: b.orderIndex,
+              location: b.location
+            })
+            return
+          }
+          chunks.push(...tableRes.chunks)
+          currentIndex = tableRes.nextChunkIndex
         },
         code: (b) => {
           flushAccumulation()
-          chunks.push({
-            chunkIndex: currentIndex++,
-            content: b.text,
-            tokenCount: estimateTokenCount(b.text),
-            pageNumber: null,
-            metadata: {
-              format: 'txt',
-              sourceBlockIds: [b.id],
-              primaryOrderIndexes: [b.orderIndex],
-              sourceSpans: [
-                {
-                  blockId: b.id,
-                  startOffset: 0,
-                  endOffset: b.text.length,
-                  offsetConvention: 'utf16_code_units' as const,
-                  isPrimary: true
-                }
-              ],
-              contentRole: 'code',
-              chunkingStrategy: 'format-aware-universal-v1',
-              sourceLocation: b.location
-            },
-            chunkerVersion
-          })
+          if (b.text.trim().length === 0) {
+            nonSearchableBlocks.push({
+              blockId: b.id,
+              blockType: 'code',
+              reason: 'empty code block',
+              orderIndex: b.orderIndex,
+              location: b.location
+            })
+            return
+          }
+          const codeSlices = chunkCodeBlockLines(b.text, chunkTargetTokens, 0)
+          for (const slice of codeSlices) {
+            chunks.push({
+              chunkIndex: currentIndex++,
+              content: slice.content,
+              tokenCount: estimateTokenCount(slice.content),
+              pageNumber: null,
+              metadata: {
+                format: 'txt',
+                sourceBlockIds: [b.id],
+                primaryOrderIndexes: [b.orderIndex],
+                sourceSpans: [
+                  buildPrimarySourceSpan(b.id, b.text.length, slice.startIndex, slice.endIndex)
+                ],
+                contentRole: 'code',
+                ...(codeSlices.length > 1 ? { isOversized: true } : {}),
+                chunkingStrategy: 'format-aware-universal-v1',
+                sourceLocation: b.location
+              },
+              chunkerVersion
+            })
+          }
         },
         page_boundary: (b) => {
           nonSearchableBlocks.push({
@@ -320,6 +373,7 @@ export class TextChunker {
         },
         image_reference: (b) => {
           if (b.altText || b.caption) {
+            flushAccumulation()
             const desc = `[Image: ${b.caption || b.altText}]`
             chunks.push({
               chunkIndex: currentIndex++,
@@ -330,6 +384,7 @@ export class TextChunker {
                 format: 'txt',
                 sourceBlockIds: [b.id],
                 primaryOrderIndexes: [b.orderIndex],
+                sourceSpans: [buildPrimarySourceSpan(b.id, b.text.length)],
                 contentRole: 'image',
                 chunkingStrategy: 'format-aware-universal-v1',
                 sourceLocation: b.location
@@ -348,21 +403,32 @@ export class TextChunker {
         },
         unknown: (b) => {
           if (b.text && b.text.trim().length > 0) {
-            chunks.push({
-              chunkIndex: currentIndex++,
-              content: b.text,
-              tokenCount: estimateTokenCount(b.text),
-              pageNumber: null,
-              metadata: {
-                format: 'txt',
-                sourceBlockIds: [b.id],
-                primaryOrderIndexes: [b.orderIndex],
-                contentRole: 'unknown',
-                chunkingStrategy: 'format-aware-universal-v1',
-                sourceLocation: b.location
-              },
-              chunkerVersion
-            })
+            flushAccumulation()
+            const slices =
+              estimateTokenCount(b.text) > chunkTargetTokens
+                ? chunkTextSlice(b.text, chunkTargetTokens, chunkOverlapTokens)
+                : [{ content: b.text, startIndex: 0, endIndex: b.text.length }]
+            for (const slice of slices) {
+              chunks.push({
+                chunkIndex: currentIndex++,
+                content: slice.content,
+                tokenCount: estimateTokenCount(slice.content),
+                pageNumber: null,
+                metadata: {
+                  format: 'txt',
+                  sourceBlockIds: [b.id],
+                  primaryOrderIndexes: [b.orderIndex],
+                  sourceSpans: [
+                    buildPrimarySourceSpan(b.id, b.text.length, slice.startIndex, slice.endIndex)
+                  ],
+                  contentRole: 'unknown',
+                  ...(slices.length > 1 ? { isOversized: true } : {}),
+                  chunkingStrategy: 'format-aware-universal-v1',
+                  sourceLocation: b.location
+                },
+                chunkerVersion
+              })
+            }
           } else {
             nonSearchableBlocks.push({
               blockId: b.id,

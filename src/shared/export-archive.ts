@@ -1,13 +1,20 @@
 import { z } from 'zod'
 import { knowledgeBaseIdSchema } from './knowledge-bases'
-import { botResponsePolicySchema, type BotResponsePolicy } from './bots'
+import {
+  botFileAccessModeSchema,
+  botFileConnectionRoleSchema,
+  botResponsePolicySchema,
+  type BotFileAccessMode,
+  type BotFileConnectionRole,
+  type BotResponsePolicy
+} from './bots'
 
 /**
  * Format identifier and schema version for Voyaro Knowledge Base export archives.
  */
 export const EXPORT_ARCHIVE_FORMAT = 'voyaro-knowledge-base-export' as const
-export const EXPORT_ARCHIVE_SCHEMA_VERSION = '1.2.0' as const
-export const SUPPORTED_EXPORT_SCHEMA_VERSIONS = ['1.0.0', '1.1.0', '1.2.0'] as const
+export const EXPORT_ARCHIVE_SCHEMA_VERSION = '1.3.0' as const
+export const SUPPORTED_EXPORT_SCHEMA_VERSIONS = ['1.0.0', '1.1.0', '1.2.0', '1.3.0'] as const
 export type ExportArchiveSchemaVersion = (typeof SUPPORTED_EXPORT_SCHEMA_VERSIONS)[number]
 export const DEFAULT_EXPORT_EXTENSION = '.voyaro-kb.zip' as const
 
@@ -38,8 +45,10 @@ export interface ExportCountsDto {
   readonly bots: number
   readonly memories: number
   readonly sources: number
+  readonly botFileConnections?: number
   readonly conversations: number
   readonly segments?: number
+  readonly conversationBranches?: number
   readonly messages: number
   readonly agentRuns?: number
   readonly toolEvents?: number
@@ -90,9 +99,25 @@ export interface ExportBotDto {
   readonly modelId: string
   readonly status: 'active' | 'archived'
   readonly responsePolicy?: BotResponsePolicy
+  readonly fileAccessMode?: BotFileAccessMode
+  readonly parentBotId?: string | null
+  readonly parentBotNameSnapshot?: string | null
+  readonly branchedAt?: number | null
   readonly toolPermissions: readonly string[]
   readonly createdAt: number
   readonly updatedAt: number
+}
+
+/**
+ * Serialized Bot-to-File connection stored in `bot-file-connections.json` (schema 1.3.0+).
+ */
+export interface ExportBotFileConnectionDto {
+  readonly id: string
+  readonly botId: string
+  readonly knowledgeBaseId: string
+  readonly sourceId: string
+  readonly connectionRole: BotFileConnectionRole
+  readonly createdAt: number
 }
 
 /**
@@ -164,12 +189,29 @@ export interface ExportMessageDto {
   readonly id: string
   readonly conversationId: string
   readonly segmentId?: string | null
+  readonly branchId?: string | null
   readonly role: 'user' | 'assistant' | 'system' | 'tool'
   readonly content: string
   readonly contentFormat: 'text' | 'markdown' | 'json'
   readonly metadata?: Record<string, unknown> | null
   readonly tokenUsage?: Record<string, unknown> | null
   readonly createdAt: number
+}
+
+/**
+ * Serialized conversation branch stored in `conversation-branches.json` (schema 1.3.0+).
+ */
+export interface ExportConversationBranchDto {
+  readonly id: string
+  readonly conversationId: string
+  readonly botId: string
+  readonly knowledgeBaseId: string
+  readonly parentBranchId: string | null
+  readonly forkMessageId: string
+  readonly forkMessageCreatedAt: number
+  readonly title: string
+  readonly createdAt: number
+  readonly updatedAt: number
 }
 
 /**
@@ -188,6 +230,7 @@ export interface ExportAgentRunDto {
   readonly id: string
   readonly botId: string
   readonly conversationId: string | null
+  readonly branchId?: string | null
   readonly status: 'queued' | 'running' | 'waiting_approval' | 'completed' | 'failed' | 'cancelled'
   readonly selectedModel: string
   readonly iterationCount: number
@@ -258,8 +301,10 @@ export const exportCountsDtoSchema = z
     bots: z.number().int().nonnegative(),
     memories: z.number().int().nonnegative(),
     sources: z.number().int().nonnegative(),
+    botFileConnections: z.number().int().nonnegative().optional(),
     conversations: z.number().int().nonnegative(),
     segments: z.number().int().nonnegative().optional(),
+    conversationBranches: z.number().int().nonnegative().optional(),
     messages: z.number().int().nonnegative(),
     agentRuns: z.number().int().nonnegative().optional(),
     toolEvents: z.number().int().nonnegative().optional(),
@@ -307,9 +352,30 @@ export const exportBotDtoSchema = z
     modelId: z.string().min(1),
     status: z.enum(['active', 'archived']),
     responsePolicy: botResponsePolicySchema.optional(),
+    fileAccessMode: botFileAccessModeSchema.optional(),
+    parentBotId: z.string().uuid().nullable().optional(),
+    parentBotNameSnapshot: z.string().min(1).nullable().optional(),
+    branchedAt: z.number().int().positive().nullable().optional(),
     toolPermissions: z.array(z.string()),
     createdAt: z.number().int().positive(),
     updatedAt: z.number().int().positive()
+  })
+  .strict()
+
+export const exportBotFileConnectionDtoSchema = z
+  .object({
+    id: z.string().uuid(),
+    botId: z.string().uuid(),
+    knowledgeBaseId: knowledgeBaseIdSchema,
+    sourceId: z.string().uuid(),
+    connectionRole: botFileConnectionRoleSchema,
+    createdAt: z.number().int().positive()
+  })
+  .strict()
+
+export const exportBotFileConnectionsFileSchema = z
+  .object({
+    botFileConnections: z.array(exportBotFileConnectionDtoSchema)
   })
   .strict()
 
@@ -374,12 +440,34 @@ export const exportMessageDtoSchema = z
     id: z.string().uuid(),
     conversationId: z.string().uuid(),
     segmentId: z.string().uuid().nullable().optional(),
+    branchId: z.string().uuid().nullable().optional(),
     role: z.enum(['user', 'assistant', 'system', 'tool']),
     content: z.string(),
     contentFormat: z.enum(['text', 'markdown', 'json']),
     metadata: z.record(z.string(), z.unknown()).nullable().optional(),
     tokenUsage: z.record(z.string(), z.unknown()).nullable().optional(),
     createdAt: z.number().int().positive()
+  })
+  .strict()
+
+export const exportConversationBranchDtoSchema = z
+  .object({
+    id: z.string().uuid(),
+    conversationId: z.string().uuid(),
+    botId: z.string().uuid(),
+    knowledgeBaseId: knowledgeBaseIdSchema,
+    parentBranchId: z.string().uuid().nullable(),
+    forkMessageId: z.string().uuid(),
+    forkMessageCreatedAt: z.number().int().positive(),
+    title: z.string().trim().min(1).max(160),
+    createdAt: z.number().int().positive(),
+    updatedAt: z.number().int().positive()
+  })
+  .strict()
+
+export const exportConversationBranchesFileSchema = z
+  .object({
+    branches: z.array(exportConversationBranchDtoSchema)
   })
   .strict()
 
@@ -396,6 +484,7 @@ export const exportAgentRunDtoSchema = z
     id: z.string().uuid(),
     botId: z.string().uuid(),
     conversationId: z.string().uuid().nullable(),
+    branchId: z.string().uuid().nullable().optional(),
     status: z.enum(['queued', 'running', 'waiting_approval', 'completed', 'failed', 'cancelled']),
     selectedModel: z.string().min(1),
     iterationCount: z.number().int().nonnegative(),
@@ -511,6 +600,8 @@ export interface ExecuteImportResultDto {
     readonly sources: number
     readonly conversations: number
     readonly messages: number
+    readonly botFileConnections?: number
+    readonly conversationBranches?: number
     readonly indexedSources: number
     readonly failedSources: number
   }
@@ -605,6 +696,8 @@ export const executeImportResultDtoSchema = z
         sources: z.number().int().nonnegative(),
         conversations: z.number().int().nonnegative(),
         messages: z.number().int().nonnegative(),
+        botFileConnections: z.number().int().nonnegative().optional(),
+        conversationBranches: z.number().int().nonnegative().optional(),
         indexedSources: z.number().int().nonnegative(),
         failedSources: z.number().int().nonnegative()
       })

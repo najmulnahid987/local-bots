@@ -1,12 +1,32 @@
 import { z } from 'zod'
 import {
+  SUPPORTED_DOCUMENT_FORMATS,
+  type SupportedDocumentFormat
+} from '../../../shared/knowledge-documents'
+import {
+  BOT_FILE_ACCESS_MODES,
+  BOT_FILE_CONNECTION_ROLES,
   BOT_RESPONSE_POLICIES,
+  DEFAULT_BOT_FILE_ACCESS_MODE,
+  DEFAULT_BOT_FILE_CONNECTION_ROLE,
   DEFAULT_BOT_RESPONSE_POLICY,
+  type BotFileAccessMode,
+  type BotFileConnectionRole,
   type BotResponsePolicy
 } from '../../../shared/bots'
 import { type CredentialRef, isValidCredentialRef } from '../../security/credential-vault'
 export type { CredentialRef }
-export { BOT_RESPONSE_POLICIES, DEFAULT_BOT_RESPONSE_POLICY, type BotResponsePolicy }
+export {
+  BOT_FILE_ACCESS_MODES,
+  BOT_FILE_CONNECTION_ROLES,
+  BOT_RESPONSE_POLICIES,
+  DEFAULT_BOT_FILE_ACCESS_MODE,
+  DEFAULT_BOT_FILE_CONNECTION_ROLE,
+  DEFAULT_BOT_RESPONSE_POLICY,
+  type BotFileAccessMode,
+  type BotFileConnectionRole,
+  type BotResponsePolicy
+}
 
 /**
  * Domain entity representing an isolated Knowledge Base.
@@ -72,12 +92,16 @@ export interface Bot {
   readonly id: string
   readonly knowledgeBaseId: string
   readonly providerConnectionId: string | null
+  readonly parentBotId: string | null
+  readonly parentBotNameSnapshot: string | null
+  readonly branchedAt: number | null
   readonly name: string
   readonly description: string
   readonly systemPrompt: string
   readonly modelId: string
   readonly status: 'active' | 'archived'
   readonly responsePolicy: BotResponsePolicy
+  readonly fileAccessMode: BotFileAccessMode
   readonly toolPermissions: readonly ToolPermission[]
   readonly createdAt: number
   readonly updatedAt: number
@@ -94,8 +118,12 @@ export interface CreateBotInput {
   systemPrompt?: string
   status?: 'active' | 'archived'
   responsePolicy?: BotResponsePolicy
+  fileAccessMode?: BotFileAccessMode
   providerConnectionId?: string | null
   toolPermissions?: readonly ToolPermission[]
+  parentBotId?: string | null
+  parentBotNameSnapshot?: string | null
+  branchedAt?: number | null
 }
 
 /**
@@ -109,6 +137,7 @@ export interface UpdateBotInput {
   modelId?: string
   status?: 'active' | 'archived'
   responsePolicy?: BotResponsePolicy
+  fileAccessMode?: BotFileAccessMode
   providerConnectionId?: string | null
   toolPermissions?: readonly ToolPermission[]
 }
@@ -216,9 +245,41 @@ export const createBotSchema = z
       .optional()
       .default(null),
     responsePolicy: z.enum(BOT_RESPONSE_POLICIES).optional().default(DEFAULT_BOT_RESPONSE_POLICY),
-    toolPermissions: toolPermissionsSchema.optional().default([])
+    fileAccessMode: z.enum(BOT_FILE_ACCESS_MODES).optional().default(DEFAULT_BOT_FILE_ACCESS_MODE),
+    toolPermissions: toolPermissionsSchema.optional().default([]),
+    parentBotId: z
+      .string()
+      .uuid({ message: 'parentBotId must be a valid UUIDv4 string.' })
+      .nullable()
+      .optional()
+      .default(null),
+    parentBotNameSnapshot: z
+      .string()
+      .trim()
+      .min(1, { message: 'parentBotNameSnapshot cannot be blank.' })
+      .max(100, { message: 'parentBotNameSnapshot cannot exceed 100 characters.' })
+      .nullable()
+      .optional()
+      .default(null),
+    branchedAt: z
+      .number()
+      .int({ message: 'branchedAt must be an integer timestamp.' })
+      .positive({ message: 'branchedAt must be a positive timestamp.' })
+      .nullable()
+      .optional()
+      .default(null)
   })
   .strict()
+  .refine(
+    (data) =>
+      (data.parentBotId === null ||
+        (data.parentBotNameSnapshot !== null && data.branchedAt !== null)) &&
+      (data.branchedAt === null) === (data.parentBotNameSnapshot === null),
+    {
+      message:
+        'Lineage fields parentBotNameSnapshot and branchedAt must both be provided when branching a Bot, and must both be null for non-branched Bots.'
+    }
+  )
 
 export const updateBotSchema = z
   .object({
@@ -252,6 +313,7 @@ export const updateBotSchema = z
       .nullable()
       .optional(),
     responsePolicy: z.enum(BOT_RESPONSE_POLICIES).optional(),
+    fileAccessMode: z.enum(BOT_FILE_ACCESS_MODES).optional(),
     toolPermissions: toolPermissionsSchema.optional()
   })
   .strict()
@@ -263,6 +325,7 @@ export const updateBotSchema = z
       data.modelId !== undefined ||
       data.status !== undefined ||
       data.responsePolicy !== undefined ||
+      data.fileAccessMode !== undefined ||
       data.providerConnectionId !== undefined ||
       data.toolPermissions !== undefined,
     { message: 'At least one editable Bot field must be provided for update.' }
@@ -528,7 +591,7 @@ export interface KnowledgeSource {
   readonly file_name: string
   readonly original_file_name: string
   readonly relative_file_path: string
-  readonly file_type: 'txt' | 'md' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'csv'
+  readonly file_type: SupportedDocumentFormat
   readonly mime_type: string
   readonly file_size: number
   readonly content_hash: string
@@ -554,7 +617,7 @@ export interface SearchChunkMatchRow {
   readonly source_id: string
   readonly knowledge_base_id: string
   readonly original_file_name: string
-  readonly file_type: 'txt' | 'md' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'csv'
+  readonly file_type: SupportedDocumentFormat
   readonly chunk_index: number
   readonly content: string
   readonly page_number: number | null
@@ -572,7 +635,7 @@ export interface CreateKnowledgeSourceInput {
   readonly file_name: string
   readonly original_file_name: string
   readonly relative_file_path: string
-  readonly file_type: 'txt' | 'md' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'csv'
+  readonly file_type: SupportedDocumentFormat
   readonly mime_type: string
   readonly file_size: number
   readonly content_hash: string
@@ -628,8 +691,8 @@ export const createKnowledgeSourceSchema = z
       .string()
       .trim()
       .min(1, { message: 'relative_file_path cannot be blank.' }),
-    file_type: z.enum(['txt', 'md', 'pdf', 'docx', 'xlsx', 'pptx', 'csv'], {
-      message: "file_type must be 'txt', 'md', 'pdf', 'docx', 'xlsx', 'pptx', or 'csv'."
+    file_type: z.enum(SUPPORTED_DOCUMENT_FORMATS, {
+      message: `file_type must be one of the supported canonical formats (${SUPPORTED_DOCUMENT_FORMATS.join(', ')}).`
     }),
     mime_type: z.string().trim().min(1, { message: 'mime_type cannot be blank.' }),
     file_size: z
@@ -725,6 +788,7 @@ export interface CreateMessageRepositoryInput {
   botId: string
   knowledgeBaseId: string
   segmentId?: string | null
+  branchId?: string | null
   role: MessageRole
   content: string
   contentFormat?: MessageContentFormat
@@ -733,6 +797,7 @@ export interface CreateMessageRepositoryInput {
 }
 
 export interface ListMessagesRepositoryOptions {
+  branchId?: string | null
   limit?: number
   offset?: number
 }
@@ -767,11 +832,14 @@ export interface CreateAgentRunRepositoryInput {
   readonly id?: string
   readonly botId: string
   readonly conversationId?: string | null
+  readonly branchId?: string | null
   readonly selectedModel: string
   readonly initialStatus?: AgentRunStatus
 }
 
 export interface ListAgentRunsRepositoryOptions {
+  readonly branchId?: string | null
+  readonly includeAllBranches?: boolean
   readonly limit?: number
   readonly offset?: number
 }
@@ -961,3 +1029,49 @@ export interface DocumentValidationVerificationResult {
   readonly computedHash?: string
   readonly reasons: readonly string[]
 }
+
+/**
+ * Domain entity representing an explicit Bot-to-Source relationship within a Knowledge Base.
+ */
+export interface BotFileConnection {
+  readonly id: string
+  readonly botId: string
+  readonly knowledgeBaseId: string
+  readonly sourceId: string
+  readonly connectionRole: BotFileConnectionRole
+  readonly createdAt: number
+}
+
+/**
+ * Joined Bot-File connection with non-path Knowledge Source metadata.
+ */
+export interface BotFileConnectionWithSource extends BotFileConnection {
+  readonly source: {
+    readonly id: string
+    readonly originalFileName: string
+    readonly fileType: string
+    readonly indexingStatus: string
+    readonly chunkCount: number
+  }
+}
+
+export interface CreateBotFileConnectionInput {
+  readonly botId: string
+  readonly knowledgeBaseId: string
+  readonly sourceId: string
+  readonly connectionRole?: BotFileConnectionRole
+}
+
+export const createBotFileConnectionSchema = z
+  .object({
+    botId: z.string().uuid({ message: 'botId must be a valid RFC 4122 UUIDv4.' }),
+    knowledgeBaseId: z
+      .string()
+      .uuid({ message: 'knowledgeBaseId must be a valid RFC 4122 UUIDv4.' }),
+    sourceId: z.string().uuid({ message: 'sourceId must be a valid RFC 4122 UUIDv4.' }),
+    connectionRole: z
+      .enum(BOT_FILE_CONNECTION_ROLES)
+      .optional()
+      .default(DEFAULT_BOT_FILE_CONNECTION_ROLE)
+  })
+  .strict()

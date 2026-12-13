@@ -26,6 +26,10 @@ import { ToolError, type ToolExecutionResult } from '../tools/agent-tool'
 import type { ApprovalController } from './approval-controller'
 import { KnowledgeBaseOnlyPolicy } from './knowledge-base-only-policy'
 import { buildSystemInstruction } from './rag-prompt-builder'
+import {
+  formatMemoryContextBlock,
+  type BotMemoryContextSelectionResult
+} from './bot-memory-service'
 import type { WorkspaceFolderService } from './workspace-folder-service'
 
 // ============================================================================
@@ -100,10 +104,12 @@ export interface BoundedAgentRunRequest {
   readonly botId: string
   readonly task: string
   readonly conversationId?: string | null
+  readonly branchId?: string | null
   readonly selectedModel?: string
   readonly maxIterations?: number
   readonly signal?: AbortSignal
   readonly initialHistory?: readonly AgentMessage[]
+  readonly memoryContext?: BotMemoryContextSelectionResult | string
 }
 
 export type AgentRuntimeEvent =
@@ -374,6 +380,7 @@ export class BoundedAgentRuntime {
       id: request.id,
       botId: bot.id,
       conversationId: request.conversationId ?? null,
+      branchId: request.conversationId ? (request.branchId ?? null) : null,
       selectedModel,
       initialStatus: 'queued'
     })
@@ -501,7 +508,17 @@ export class BoundedAgentRuntime {
     }))
 
     // 9. Initialize agent message history & provenance
-    const systemPromptContent = buildSystemInstruction(bot.name, bot.systemPrompt, 'SUCCESS')
+    const baseSystemPrompt = buildSystemInstruction(bot.name, bot.systemPrompt, 'SUCCESS')
+    const formattedMemoryBlock =
+      typeof request.memoryContext === 'string'
+        ? request.memoryContext
+        : request.memoryContext
+          ? request.memoryContext.formattedText ||
+            formatMemoryContextBlock(request.memoryContext.items ?? [])
+          : ''
+    const systemPromptContent = formattedMemoryBlock
+      ? `${baseSystemPrompt}\n\n${formattedMemoryBlock}`
+      : baseSystemPrompt
 
     const initialMessages: AgentMessage[] = []
     if (request.initialHistory && request.initialHistory.length > 0) {

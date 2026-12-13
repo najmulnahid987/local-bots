@@ -10,12 +10,14 @@ import {
   getBotResponsePolicyMeta,
   toBotDto,
   createBotRequestSchema,
+  branchBotRequestSchema,
   updateBotRequestSchema,
   botIdSchema,
   listBotsRequestSchema,
   BotBridgeError,
   type BotDto,
   type CreateBotRequest,
+  type BranchBotRequest,
   type UpdateBotRequest
 } from './bots'
 
@@ -46,12 +48,16 @@ describe('Shared Bot Contracts (Step 6.1)', () => {
         id: validBotId,
         knowledgeBaseId: validKbId,
         providerConnectionId: validProviderConnectionId,
+        parentBotId: null,
+        parentBotNameSnapshot: null,
+        branchedAt: null,
         name: 'Research Assistant',
         description: 'Analyzes technical specifications',
         systemPrompt: 'You are an analytical assistant.',
         modelId: 'gpt-6-luna',
         status: 'active',
         responsePolicy: 'balanced_kb_first',
+        fileAccessMode: 'all_kb_documents',
         enabledTools: ['search_knowledge_base', 'read_project_file'],
         createdAt: 1700000000000,
         updatedAt: 1700000050000
@@ -101,6 +107,7 @@ describe('Shared Bot Contracts (Step 6.1)', () => {
         description: 'Specialized in TypeScript security',
         systemPrompt: 'Focus on defensive programming.',
         responsePolicy: 'strict_kb_only',
+        fileAccessMode: 'all_kb_documents',
         providerConnectionId: validProviderConnectionId,
         enabledTools: ['read_project_file', 'search_project_files']
       }
@@ -121,6 +128,7 @@ describe('Shared Bot Contracts (Step 6.1)', () => {
       expect(parsed.description).toBe('')
       expect(parsed.systemPrompt).toBe('')
       expect(parsed.responsePolicy).toBe('balanced_kb_first')
+      expect(parsed.fileAccessMode).toBe('all_kb_documents')
       expect(parsed.providerConnectionId).toBeNull()
       expect(parsed.enabledTools).toEqual([])
     })
@@ -384,6 +392,70 @@ describe('Shared Bot Contracts (Step 6.1)', () => {
           responsePolicy: 'unrestricted'
         })
       ).toThrow()
+    })
+
+    it('28. validates branchBotRequestSchema strictly and maps lineage fields in toBotDto', () => {
+      const req: BranchBotRequest = {
+        parentBotId: validBotId,
+        name: 'Child Assistant'
+      }
+      expect(branchBotRequestSchema.parse(req)).toEqual(req)
+
+      // Rejects knowledgeBaseId or unexpected fields
+      expect(() =>
+        branchBotRequestSchema.parse({
+          parentBotId: validBotId,
+          name: 'Child Assistant',
+          knowledgeBaseId: validKbId
+        })
+      ).toThrow()
+
+      expect(() =>
+        branchBotRequestSchema.parse({
+          parentBotId: 'not-a-uuid',
+          name: 'Child Assistant'
+        })
+      ).toThrow()
+
+      expect(() =>
+        branchBotRequestSchema.parse({
+          parentBotId: validBotId,
+          name: '   '
+        })
+      ).toThrow()
+
+      // Rejects parentBotId in updateBotRequestSchema (no reparenting)
+      expect(() =>
+        updateBotRequestSchema.parse({
+          parentBotId: validBotId
+        })
+      ).toThrow()
+
+      const branchedDto = toBotDto({
+        id: '44444444-4444-4444-8444-444444444444',
+        knowledge_base_id: validKbId,
+        parent_bot_id: validBotId,
+        parent_bot_name_snapshot: 'Research Assistant',
+        branched_at: 1700000090000,
+        name: 'Child Assistant',
+        model_id: 'gpt-6-luna'
+      })
+      expect(branchedDto.parentBotId).toBe(validBotId)
+      expect(branchedDto.parentBotNameSnapshot).toBe('Research Assistant')
+      expect(branchedDto.branchedAt).toBe(1700000090000)
+      expect(branchedDto.fileAccessMode).toBe('all_kb_documents')
+
+      const branchWithCopy = branchBotRequestSchema.parse({
+        parentBotId: validBotId,
+        name: 'Child Copy Docs',
+        copyFileConnections: false
+      })
+      expect(branchWithCopy.copyFileConnections).toBe(false)
+
+      const modeUpdate = updateBotRequestSchema.parse({
+        fileAccessMode: 'selected_documents'
+      })
+      expect(modeUpdate.fileAccessMode).toBe('selected_documents')
     })
   })
 })

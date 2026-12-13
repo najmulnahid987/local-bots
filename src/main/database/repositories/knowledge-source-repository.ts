@@ -5,6 +5,7 @@ import type {
   SupportedDocumentFormat,
   KnowledgeDocumentStatus
 } from '../../../shared/knowledge-documents'
+import { extractChunkLocationMetadata } from '../../../shared/citation-location'
 import {
   type KnowledgeSource,
   type KnowledgeSourceWithChunkCount,
@@ -35,6 +36,10 @@ export class KnowledgeSourceRepository {
     }
     this.db = db
     this.extractedDocRepo = new ExtractedDocumentRepository(db)
+  }
+
+  public getDatabase(): Database.Database {
+    return this.db
   }
 
   /**
@@ -358,7 +363,7 @@ export class KnowledgeSourceRepository {
       throw new ValidationError('sourceId and knowledgeBaseId must be valid UUID strings')
     }
 
-    const boundedMax = Math.min(Math.max(1, maxChunks), 10)
+    const boundedMax = Math.min(Math.max(1, maxChunks), 50)
 
     try {
       const sourceStmt = this.db.prepare(`
@@ -407,6 +412,16 @@ export class KnowledgeSourceRepository {
           parsedMeta = {}
         }
 
+        const headingPath = Array.isArray(parsedMeta.headingPath)
+          ? (parsedMeta.headingPath as string[])
+          : null
+        const locMeta = extractChunkLocationMetadata(
+          sourceRow.file_type,
+          parsedMeta,
+          row.page_number,
+          headingPath
+        )
+
         return {
           chunkId: row.id,
           chunkIndex: row.chunk_index,
@@ -416,9 +431,9 @@ export class KnowledgeSourceRepository {
           heading: typeof parsedMeta.heading === 'string' ? parsedMeta.heading : null,
           headingLevel:
             typeof parsedMeta.headingLevel === 'number' ? parsedMeta.headingLevel : null,
-          headingPath: Array.isArray(parsedMeta.headingPath)
-            ? (parsedMeta.headingPath as string[])
-            : null
+          headingPath,
+          ...(locMeta.lineRange ? { lineRange: locMeta.lineRange } : {}),
+          ...(locMeta.locationLabel ? { locationLabel: locMeta.locationLabel } : {})
         }
       })
 
@@ -594,11 +609,29 @@ export class KnowledgeSourceRepository {
   }
 
   /**
-   * Lists all knowledge sources in a Knowledge Base ordered by created_at DESC,
+   * Lists knowledge sources in a Knowledge Base ordered by created_at DESC,
    * including aggregated chunk count in a single query (avoiding N+1 queries).
+   * When allowedSourceIds is an array, scopes results strictly to those source IDs.
    */
-  public listWithChunkCounts(knowledgeBaseId: string): KnowledgeSourceWithChunkCount[] {
+  public listWithChunkCounts(
+    knowledgeBaseId: string,
+    allowedSourceIds?: readonly string[] | null
+  ): KnowledgeSourceWithChunkCount[] {
+    const normalizedAllowed = this.normalizeAllowedSourceIds(allowedSourceIds)
+    if (normalizedAllowed !== null && normalizedAllowed.length === 0) {
+      return []
+    }
+
     try {
+      const sourceFilterSql =
+        normalizedAllowed !== null
+          ? ` AND s.id IN (${normalizedAllowed.map(() => '?').join(', ')})`
+          : ''
+      const params: unknown[] =
+        normalizedAllowed !== null
+          ? [knowledgeBaseId, knowledgeBaseId, ...normalizedAllowed]
+          : [knowledgeBaseId, knowledgeBaseId]
+
       const stmt = this.db.prepare(`
         SELECT 
           s.id,
@@ -620,13 +653,13 @@ export class KnowledgeSourceRepository {
         LEFT JOIN (
           SELECT source_id, count(*) AS chunk_count
           FROM knowledge_chunks
-          WHERE knowledge_base_id = @knowledge_base_id
+          WHERE knowledge_base_id = ?
           GROUP BY source_id
         ) c ON c.source_id = s.id
-        WHERE s.knowledge_base_id = @knowledge_base_id
+        WHERE s.knowledge_base_id = ?${sourceFilterSql}
         ORDER BY s.created_at DESC
       `)
-      return stmt.all({ knowledge_base_id: knowledgeBaseId }) as KnowledgeSourceWithChunkCount[]
+      return stmt.all(...params) as KnowledgeSourceWithChunkCount[]
     } catch (err) {
       throw new RepositoryError(
         `Failed to list Knowledge Sources with chunk counts: ${err instanceof Error ? err.message : String(err)}`
@@ -637,19 +670,38 @@ export class KnowledgeSourceRepository {
   /**
    * Returns searchable readiness statistics for a single Knowledge Base
    * (counts only sources in 'completed' or 'ready' state and their indexed chunks).
+   * When allowedSourceIds is an array, counts only authorized source IDs.
    */
-  public getSearchableStats(knowledgeBaseId: string): {
+  public getSearchableStats(
+    knowledgeBaseId: string,
+    allowedSourceIds?: readonly string[] | null
+  ): {
     readySourceCount: number
     chunkCount: number
   } {
+    const normalizedAllowed = this.normalizeAllowedSourceIds(allowedSourceIds)
+    if (normalizedAllowed !== null && normalizedAllowed.length === 0) {
+      return { readySourceCount: 0, chunkCount: 0 }
+    }
+
     try {
+      const placeholders =
+        normalizedAllowed !== null ? normalizedAllowed.map(() => '?').join(', ') : ''
+      const sourceIdFilter = normalizedAllowed !== null ? ` AND id IN (${placeholders})` : ''
+      const chunkSourceFilter =
+        normalizedAllowed !== null ? ` AND c.source_id IN (${placeholders})` : ''
+      const params: unknown[] =
+        normalizedAllowed !== null
+          ? [knowledgeBaseId, ...normalizedAllowed, knowledgeBaseId, ...normalizedAllowed]
+          : [knowledgeBaseId, knowledgeBaseId]
+
       const stmt = this.db.prepare(`
         SELECT
           (
             SELECT count(*)
             FROM knowledge_sources
-            WHERE knowledge_base_id = @knowledge_base_id
-              AND indexing_status IN ('completed', 'ready')
+            WHERE knowledge_base_id = ?
+              AND indexing_status IN ('completed', 'ready')${sourceIdFilter}
           ) AS ready_source_count,
           (
             SELECT count(*)
@@ -657,12 +709,13 @@ export class KnowledgeSourceRepository {
             INNER JOIN knowledge_sources s
               ON s.id = c.source_id
              AND s.knowledge_base_id = c.knowledge_base_id
-            WHERE c.knowledge_base_id = @knowledge_base_id
-              AND s.indexing_status IN ('completed', 'ready')
+            WHERE c.knowledge_base_id = ?
+              AND s.indexing_status IN ('completed', 'ready')${chunkSourceFilter}
           ) AS chunk_count
       `)
-      const row = stmt.get({ knowledge_base_id: knowledgeBaseId }) as
-        { ready_source_count: number; chunk_count: number } | undefined
+      const row = stmt.get(...params) as
+        | { ready_source_count: number; chunk_count: number }
+        | undefined
       return {
         readySourceCount: row?.ready_source_count ?? 0,
         chunkCount: row?.chunk_count ?? 0
@@ -798,9 +851,24 @@ export class KnowledgeSourceRepository {
   public searchChunks(
     knowledgeBaseId: string,
     sanitizedQuery: string,
-    limit = 10
+    limit = 10,
+    allowedSourceIds?: readonly string[] | null
   ): SearchChunkMatchRow[] {
+    const normalizedAllowed = this.normalizeAllowedSourceIds(allowedSourceIds)
+    if (normalizedAllowed !== null && normalizedAllowed.length === 0) {
+      return []
+    }
+
     try {
+      const sourceFilterSql =
+        normalizedAllowed !== null
+          ? ` AND f.source_id IN (${normalizedAllowed.map(() => '?').join(', ')})`
+          : ''
+      const params: unknown[] =
+        normalizedAllowed !== null
+          ? [sanitizedQuery, knowledgeBaseId, ...normalizedAllowed, limit]
+          : [sanitizedQuery, knowledgeBaseId, limit]
+
       const stmt = this.db.prepare(`
         SELECT 
           f.chunk_id,
@@ -819,16 +887,27 @@ export class KnowledgeSourceRepository {
         JOIN knowledge_sources s ON s.id = f.source_id AND s.knowledge_base_id = f.knowledge_base_id
         WHERE knowledge_fts MATCH ?
           AND f.knowledge_base_id = ?
-          AND s.indexing_status IN ('completed', 'ready')
+          AND s.indexing_status IN ('completed', 'ready')${sourceFilterSql}
         ORDER BY rank_score ASC, c.chunk_index ASC, c.id ASC
         LIMIT ?
       `)
-      return stmt.all(sanitizedQuery, knowledgeBaseId, limit) as SearchChunkMatchRow[]
+      return stmt.all(...params) as SearchChunkMatchRow[]
     } catch (err) {
       throw new RepositoryError(
         `Failed to search knowledge chunks: ${err instanceof Error ? err.message : String(err)}`
       )
     }
+  }
+
+  private normalizeAllowedSourceIds(
+    allowedSourceIds?: readonly string[] | null
+  ): readonly string[] | null {
+    if (allowedSourceIds === undefined || allowedSourceIds === null) {
+      return null
+    }
+    return Array.from(
+      new Set(allowedSourceIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
+    )
   }
 
   /**

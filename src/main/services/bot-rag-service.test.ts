@@ -9,6 +9,7 @@ import { migrations } from '../database/migrations'
 import { KnowledgeBaseRepository } from '../database/repositories/knowledge-base-repository'
 import { KnowledgeSourceRepository } from '../database/repositories/knowledge-source-repository'
 import { BotRepository } from '../database/repositories/bot-repository'
+import { BotFileConnectionRepository } from '../database/repositories/bot-file-connection-repository'
 import type { KnowledgeSourceStatus } from '../database/repositories/types'
 import {
   BotRagService,
@@ -1236,5 +1237,137 @@ describe('BotRagService (Phase 7 Step 7.3)', () => {
     expect(result.chunks).toHaveLength(6)
     const distinctFiles = new Set(result.chunks.map((c) => c.fileName))
     expect(distinctFiles.size).toBe(6)
+  })
+
+  it('47. enforces selected_documents mode: filters search, availableDocuments, and returns no_usable_kb on zero connections', () => {
+    const connRepo = new BotFileConnectionRepository(db)
+
+    const connectedDocId = createTestDoc(kbAId, {
+      fileName: 'connected.md',
+      originalFileName: 'Connected Spec.md',
+      fileType: 'md',
+      status: 'completed',
+      chunks: [{ content: 'Orion deployment uses zero-trust encrypted tunnels.' }]
+    })
+    const unconnectedDocId = createTestDoc(kbAId, {
+      fileName: 'unconnected.md',
+      originalFileName: 'Private Financial Ledger.md',
+      fileType: 'md',
+      status: 'completed',
+      chunks: [{ content: 'Orion deployment uses confidential treasury numbers.' }]
+    })
+
+    // Switch Bot A to selected_documents with 0 connections => NEVER fall back to all KB documents
+    botRepo.update(botAId, kbAId, { fileAccessMode: 'selected_documents' })
+
+    const emptyResult = ragService.retrieve({
+      botId: botAId,
+      query: 'Orion deployment zero-trust treasury',
+      enablePartialFallback: true
+    })
+    expect(emptyResult.status).toBe('NO_RESULTS')
+    expect(emptyResult.assessment?.outcome).toBe('no_usable_kb')
+    expect(emptyResult.availableDocuments).toBeUndefined()
+    expect(emptyResult.chunks).toHaveLength(0)
+
+    // Connect only connectedDocId
+    connRepo.connect({
+      botId: botAId,
+      knowledgeBaseId: kbAId,
+      sourceId: connectedDocId,
+      connectionRole: 'standard'
+    })
+
+    const scopedResult = ragService.retrieve({
+      botId: botAId,
+      query: 'Orion deployment',
+      topK: 5,
+      enablePartialFallback: true
+    })
+    expect(scopedResult.status).toBe('SUCCESS')
+    expect(scopedResult.availableDocuments?.map((d) => d.fileName)).toEqual(['Connected Spec.md'])
+    expect(scopedResult.chunks.every((c) => c.sourceId === connectedDocId)).toBe(true)
+    expect(scopedResult.chunks.some((c) => c.sourceId === unconnectedDocId)).toBe(false)
+    expect(scopedResult.citations.every((c) => c.sourceId === connectedDocId)).toBe(true)
+
+    // Reading the exact query for the unconnected document also yields NO_RESULTS
+    const blockedUnconnected = ragService.retrieve({
+      botId: botAId,
+      query: 'confidential treasury numbers',
+      enablePartialFallback: true
+    })
+    expect(blockedUnconnected.status).toBe('NO_RESULTS')
+    expect(blockedUnconnected.availableDocuments?.map((d) => d.fileName)).toEqual([
+      'Connected Spec.md'
+    ])
+  })
+
+  it('48. gives prioritized connections a deterministic bounded ranking advantage without overwhelming strong relevance or duplicating chunks', () => {
+    const connRepo = new BotFileConnectionRepository(db)
+
+    // Standard document with equal single match
+    const standardDocId = createTestDoc(kbAId, {
+      fileName: 'standard.md',
+      originalFileName: 'Standard Notes.md',
+      fileType: 'md',
+      status: 'completed',
+      chunks: [
+        { content: 'Quantum thruster calibration procedure version one.' },
+        {
+          content:
+            'Hyperdrive plasma injector sequence alpha beta gamma delta hyperdrive plasma injector sequence.'
+        }
+      ]
+    })
+
+    // Prioritized document with comparable match on quantum thruster, zero hyperdrive match
+    const prioritizedDocId = createTestDoc(kbAId, {
+      fileName: 'prioritized.md',
+      originalFileName: 'Prioritized Runbook.md',
+      fileType: 'md',
+      status: 'completed',
+      chunks: [{ content: 'Quantum thruster calibration procedure handbook.' }]
+    })
+
+    // Connect both in all_kb_documents mode; prioritizedDoc has 'prioritized' role
+    connRepo.connect({
+      botId: botAId,
+      knowledgeBaseId: kbAId,
+      sourceId: standardDocId,
+      connectionRole: 'standard'
+    })
+    connRepo.connect({
+      botId: botAId,
+      knowledgeBaseId: kbAId,
+      sourceId: prioritizedDocId,
+      connectionRole: 'prioritized'
+    })
+
+    const tiedResult = ragService.retrieve({
+      botId: botAId,
+      query: 'quantum thruster calibration procedure',
+      topK: 1
+    })
+    expect(tiedResult.status).toBe('SUCCESS')
+    expect(tiedResult.chunks).toHaveLength(1)
+    expect(tiedResult.chunks[0].sourceId).toBe(prioritizedDocId)
+
+    // Verify no duplicate chunk IDs even with multi-chunk query
+    const multiResult = ragService.retrieve({
+      botId: botAId,
+      query: 'quantum thruster calibration',
+      topK: 5
+    })
+    const seenIds = new Set(multiResult.chunks.map((c) => c.chunkId))
+    expect(seenIds.size).toBe(multiResult.chunks.length)
+
+    // Verify strongly relevant non-prioritized document is still retrieved when prioritized doc has no match
+    const specificResult = ragService.retrieve({
+      botId: botAId,
+      query: 'hyperdrive plasma injector sequence',
+      topK: 5
+    })
+    expect(specificResult.status).toBe('SUCCESS')
+    expect(specificResult.chunks[0].sourceId).toBe(standardDocId)
   })
 })

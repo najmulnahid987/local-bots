@@ -15,9 +15,9 @@ export const KNOWLEDGE_DOCUMENT_STATUSES = [
 export type KnowledgeDocumentStatus = (typeof KNOWLEDGE_DOCUMENT_STATUSES)[number]
 
 /**
- * Approved document format extensions.
+ * Existing Phase 11 canonical document formats.
  */
-export const SUPPORTED_DOCUMENT_FORMATS = [
+export const EXISTING_DOCUMENT_FORMATS = [
   'txt',
   'md',
   'pdf',
@@ -26,7 +26,152 @@ export const SUPPORTED_DOCUMENT_FORMATS = [
   'pptx',
   'csv'
 ] as const
+
+/**
+ * Canonical Phase 16 Priority 1 document formats.
+ */
+export const PRIORITY_1_DOCUMENT_FORMATS = [
+  'html',
+  'json',
+  'jsonl',
+  'xml',
+  'yaml',
+  'toml',
+  'ini',
+  'tsv',
+  'js',
+  'jsx',
+  'ts',
+  'tsx',
+  'py',
+  'sql',
+  'log',
+  'eml'
+] as const
+
+/**
+ * Approved canonical Knowledge Base document formats (23 canonical identifiers).
+ */
+export const SUPPORTED_DOCUMENT_FORMATS = [
+  ...EXISTING_DOCUMENT_FORMATS,
+  ...PRIORITY_1_DOCUMENT_FORMATS
+] as const
 export type SupportedDocumentFormat = (typeof SUPPORTED_DOCUMENT_FORMATS)[number]
+
+/**
+ * Extension alias normalization table mapping alternate spellings to canonical formats.
+ */
+export const DOCUMENT_EXTENSION_ALIASES = {
+  text: 'txt',
+  markdown: 'md',
+  htm: 'html',
+  yml: 'yaml'
+} as const satisfies Record<string, SupportedDocumentFormat>
+
+export type DocumentExtensionAlias = keyof typeof DOCUMENT_EXTENSION_ALIASES
+
+/**
+ * All accepted raw Knowledge Base file extension spellings (27 extensions, lowercase, no leading dot).
+ */
+export const SUPPORTED_DOCUMENT_EXTENSIONS = [
+  'txt',
+  'text',
+  'md',
+  'markdown',
+  'pdf',
+  'docx',
+  'xlsx',
+  'pptx',
+  'csv',
+  'tsv',
+  'html',
+  'htm',
+  'json',
+  'jsonl',
+  'xml',
+  'yaml',
+  'yml',
+  'toml',
+  'ini',
+  'js',
+  'jsx',
+  'ts',
+  'tsx',
+  'py',
+  'sql',
+  'log',
+  'eml'
+] as const
+export type SupportedDocumentExtension = (typeof SUPPORTED_DOCUMENT_EXTENSIONS)[number]
+
+/**
+ * Canonical MIME types for the 23 supported Knowledge Base document formats.
+ */
+export const DOCUMENT_FORMAT_MIME_TYPES: Record<SupportedDocumentFormat, string> = {
+  txt: 'text/plain',
+  md: 'text/markdown',
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  csv: 'text/csv',
+  tsv: 'text/tab-separated-values',
+  html: 'text/html',
+  json: 'application/json',
+  jsonl: 'application/x-ndjson',
+  xml: 'application/xml',
+  yaml: 'application/yaml',
+  toml: 'application/toml',
+  ini: 'text/x-ini',
+  js: 'text/javascript',
+  jsx: 'text/jsx',
+  ts: 'application/typescript',
+  tsx: 'text/tsx',
+  py: 'text/x-python',
+  sql: 'application/sql',
+  log: 'text/x-log',
+  eml: 'message/rfc822'
+} as const
+
+export type SupportedDocumentMimeType = (typeof DOCUMENT_FORMAT_MIME_TYPES)[SupportedDocumentFormat]
+
+const CANONICAL_FORMAT_SET = new Set<string>(SUPPORTED_DOCUMENT_FORMATS)
+const SUPPORTED_EXTENSION_SET = new Set<string>(SUPPORTED_DOCUMENT_EXTENSIONS)
+
+/**
+ * Type guard checking whether a string is a canonical Knowledge Base document format.
+ */
+export function isSupportedDocumentFormat(value: string): value is SupportedDocumentFormat {
+  return CANONICAL_FORMAT_SET.has(value)
+}
+
+/**
+ * Type guard checking whether a string (without leading dot) is an accepted extension spelling.
+ */
+export function isSupportedDocumentExtension(value: string): value is SupportedDocumentExtension {
+  return SUPPORTED_EXTENSION_SET.has(value)
+}
+
+/**
+ * Normalizes any supported raw extension spelling (case-insensitive, optional leading dot)
+ * to its canonical Knowledge Base format identifier, or null if unsupported.
+ */
+export function normalizeDocumentFormat(extensionOrFormat: string): SupportedDocumentFormat | null {
+  if (!extensionOrFormat || typeof extensionOrFormat !== 'string') {
+    return null
+  }
+  const cleaned = extensionOrFormat.trim().toLowerCase().replace(/^\.+/, '')
+  if (!cleaned) {
+    return null
+  }
+  if (Object.prototype.hasOwnProperty.call(DOCUMENT_EXTENSION_ALIASES, cleaned)) {
+    return DOCUMENT_EXTENSION_ALIASES[cleaned as DocumentExtensionAlias]
+  }
+  if (CANONICAL_FORMAT_SET.has(cleaned)) {
+    return cleaned as SupportedDocumentFormat
+  }
+  return null
+}
 
 /**
  * Public, renderer-safe Data Transfer Object representing a document in a Knowledge Base.
@@ -296,6 +441,8 @@ export interface DocumentPreviewChunkDto {
   readonly heading: string | null
   readonly headingLevel: number | null
   readonly headingPath: readonly string[] | null
+  readonly lineRange?: { readonly start: number; readonly end: number } | null
+  readonly locationLabel?: string | null
 }
 
 /**
@@ -322,12 +469,49 @@ export interface PreviewBlockDto {
     readonly slideNumber?: number
     readonly shapeIndex?: number
     readonly slideTitle?: string
+    readonly headingPath?: readonly string[]
+    readonly documentTitle?: string
+    readonly jsonPath?: string
+    readonly recordIndex?: number
+    readonly recordStart?: number
+    readonly recordEnd?: number
+    readonly xpath?: string
+    readonly xmlTag?: string
+    readonly xmlNamespace?: string
+    readonly configPath?: string
+    readonly sectionName?: string
+    readonly keyPath?: string
+    readonly tablePath?: string
+    readonly language?: string
+    readonly symbolName?: string
+    readonly symbolKind?: string
+    readonly scopePath?: string
+    readonly qualifiedName?: string
+    readonly declarationLineStart?: number
+    readonly declarationLineEnd?: number
+    readonly timestamp?: string
+    readonly logLevel?: string
+    readonly logger?: string
+    readonly traceId?: string
+    readonly correlationId?: string
+    readonly eventIndex?: number
+    readonly mimePartId?: string
+    readonly mimeContentType?: string
+    readonly emailHeaderField?: string
+    readonly emailSubject?: string
+    readonly emailFrom?: string
+    readonly emailDate?: string
+    readonly htmlTag?: string
+    readonly htmlElementId?: string
+    readonly semanticRole?: string
   }
   readonly metadata?: Readonly<Record<string, unknown>>
   readonly level?: number
   readonly language?: string
   readonly headers?: readonly string[]
   readonly rows?: ReadonlyArray<readonly string[]>
+  readonly items?: readonly string[]
+  readonly ordered?: boolean
   readonly sheetName?: string
   readonly sheetIndex?: number
   readonly slideNumber?: number

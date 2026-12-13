@@ -3,6 +3,10 @@ import type { BotRepository } from '../database/repositories/bot-repository'
 import type { KnowledgeBaseRepository } from '../database/repositories/knowledge-base-repository'
 import type { KnowledgeSourceRepository } from '../database/repositories/knowledge-source-repository'
 import type { BotRagService } from '../services/bot-rag-service'
+import {
+  type BotFileAccessService,
+  createBotFileAccessServiceFromSourceRepo
+} from '../services/bot-file-access-service'
 import type {
   WorkspaceFolderService,
   BrowserWindowLike
@@ -28,6 +32,7 @@ export interface CreateToolRegistryOptions {
   readonly knowledgeBaseRepository: KnowledgeBaseRepository
   readonly knowledgeSourceRepository: KnowledgeSourceRepository
   readonly botRagService: BotRagService
+  readonly botFileAccessService?: BotFileAccessService
   readonly workspaceFolderService?: WorkspaceFolderService
   readonly approvalController?: ApprovalController
   readonly saveReportDialogOps?: SaveReportDialogOperations
@@ -53,10 +58,19 @@ export function createDefaultToolRegistry(options: CreateToolRegistryOptions): T
     knowledgeBaseRepository: options.knowledgeBaseRepository
   })
 
+  const fileAccessService =
+    options.botFileAccessService ??
+    createBotFileAccessServiceFromSourceRepo(options.knowledgeSourceRepository) ??
+    undefined
+
   // 1. Knowledge Base Scoped Tools (Phase 8 Step 8.2)
   registry.register(new SearchKnowledgeBaseTool(options.botRagService))
-  registry.register(new ReadKnowledgeSourceTool(options.knowledgeSourceRepository))
-  registry.register(new ListKnowledgeSourcesTool(options.knowledgeSourceRepository))
+  registry.register(
+    new ReadKnowledgeSourceTool(options.knowledgeSourceRepository, fileAccessService)
+  )
+  registry.register(
+    new ListKnowledgeSourcesTool(options.knowledgeSourceRepository, fileAccessService)
+  )
 
   // 2. Workspace Filesystem Tools (Phase 8 Step 8.3)
   if (options.workspaceFolderService) {

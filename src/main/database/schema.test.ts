@@ -55,8 +55,10 @@ describe('Core SQLite Schema Migration (001_initial_schema)', () => {
     const expectedTables = [
       'agent_runs',
       'app_settings',
+      'bot_file_connections',
       'bot_memories',
       'bots',
+      'conversation_branches',
       'conversation_segments',
       'conversations',
       'deletion_recovery_journal',
@@ -82,18 +84,27 @@ describe('Core SQLite Schema Migration (001_initial_schema)', () => {
     expect(actualTables).toEqual(expectedTables)
   })
 
-  // Test C — Verify all 32 indexes exist
-  it('Test C: creates all 32 explicit performance indexes', () => {
+  // Test C — Verify all 42 indexes exist
+  it('Test C: creates all 42 explicit performance indexes', () => {
     runMigrations(db, migrations)
 
     const expectedIndexes = [
       'idx_agent_runs_bot',
+      'idx_agent_runs_conv_branch',
       'idx_agent_runs_conversation',
       'idx_agent_runs_status',
+      'idx_bot_file_conn_bot',
+      'idx_bot_file_conn_kb',
+      'idx_bot_file_conn_source',
       'idx_bot_memories_bot',
       'idx_bot_memories_kb',
       'idx_bots_kb',
+      'idx_bots_kb_parent',
+      'idx_bots_parent',
       'idx_bots_provider',
+      'idx_conversation_branches_conv_updated',
+      'idx_conversation_branches_fork',
+      'idx_conversation_branches_parent',
       'idx_conversation_segments_conv',
       'idx_conversation_segments_orig',
       'idx_conversations_bot',
@@ -114,6 +125,7 @@ describe('Core SQLite Schema Migration (001_initial_schema)', () => {
       'idx_knowledge_sources_hash',
       'idx_knowledge_sources_kb',
       'idx_knowledge_sources_status',
+      'idx_messages_conv_branch',
       'idx_messages_conversation',
       'idx_messages_segment',
       'idx_provider_connections_provider',
@@ -956,13 +968,13 @@ describe('Core SQLite Schema Migration (001_initial_schema)', () => {
       expect(setting).toBeDefined()
       expect(setting.value).toBe('My Persistent Workspace')
 
-      // Verify all 16 tables still exist
+      // Verify all 18 tables still exist
       const tableCount = db2
         .prepare(
           "SELECT count(*) as c FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'schema_migrations' AND name NOT LIKE 'knowledge_fts%'"
         )
         .get() as { c: number }
-      expect(tableCount.c).toBe(16)
+      expect(tableCount.c).toBe(18)
 
       manager.close()
     } finally {

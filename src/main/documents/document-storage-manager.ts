@@ -2,8 +2,12 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { pipeline } from 'node:stream/promises'
+import {
+  normalizeDocumentFormat,
+  type SupportedDocumentExtension
+} from '../../shared/knowledge-documents'
 import { DocumentErrors } from './document-errors'
-import { SUPPORTED_EXTENSIONS, type SupportedExtension } from './document-file-validator'
+import type { SupportedExtension } from './document-file-validator'
 
 /**
  * Regex validating standard RFC 4122 UUIDv4 identifiers.
@@ -55,7 +59,7 @@ export interface DocumentStorageManagerOptions {
 export interface StoreOriginalRequest {
   readonly knowledgeBaseId: string
   readonly sourceId: string
-  readonly extension: SupportedExtension
+  readonly extension: SupportedExtension | SupportedDocumentExtension
   readonly sourcePath: string
   readonly expectedSize: number
   readonly expectedHash: string
@@ -165,13 +169,13 @@ export class DocumentStorageManager {
       throw DocumentErrors.invalidSourceId(sourceId || '(none)')
     }
 
-    const normalizedExt = extension.toLowerCase().replace(/^\./, '')
-    if (!SUPPORTED_EXTENSIONS.includes(normalizedExt as SupportedExtension)) {
+    const canonicalExt = normalizeDocumentFormat(extension)
+    if (!canonicalExt) {
       throw DocumentErrors.unsupportedFileType(extension)
     }
 
     const originalsDir = this.resolveOriginalsDirectory(knowledgeBaseId)
-    const fileName = `${sourceId}.${normalizedExt}`
+    const fileName = `${sourceId}.${canonicalExt}`
     const targetPath = path.resolve(originalsDir, fileName)
     const rel = path.relative(originalsDir, targetPath)
 
@@ -232,8 +236,12 @@ export class DocumentStorageManager {
       expectedMtimeMs
     } = request
 
-    // 1. Validate destination path
-    const finalPath = this.resolveOriginalPath(knowledgeBaseId, sourceId, extension)
+    // 1. Validate destination path and canonical extension
+    const canonicalExt = normalizeDocumentFormat(extension)
+    if (!canonicalExt) {
+      throw DocumentErrors.unsupportedFileType(extension)
+    }
+    const finalPath = this.resolveOriginalPath(knowledgeBaseId, sourceId, canonicalExt)
     const originalsDir = await this.ensureOriginalsDirectory(knowledgeBaseId)
 
     // 2. Prevent overwriting existing managed target
@@ -293,8 +301,8 @@ export class DocumentStorageManager {
       await this.fsOps.rename(tempPath, finalPath)
       tempFileCreated = false
 
-      // 8. Return relative path formatted with standard forward slash
-      const relativeFilePath = `originals/${sourceId}.${extension}`
+      // 8. Return relative path formatted with standard forward slash using canonical extension
+      const relativeFilePath = `originals/${sourceId}.${canonicalExt}`
 
       return {
         storagePath: finalPath,

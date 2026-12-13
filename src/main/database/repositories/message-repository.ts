@@ -23,6 +23,7 @@ interface MessageRow {
   id: string
   conversation_id: string
   segment_id?: string | null
+  branch_id?: string | null
   role: string
   content: string
   content_format: string
@@ -98,6 +99,11 @@ export class MessageRepository {
       this.validateUuid(segmentId, 'Conversation Segment')
     }
 
+    const branchId: string | null = input.branchId ?? null
+    if (branchId) {
+      this.validateUuid(branchId, 'Branch')
+    }
+
     const id = randomUUID()
     const now = Date.now()
     const metadataJson = serializeMessageMetadata(input.metadata)
@@ -121,6 +127,20 @@ export class MessageRepository {
         throw new ValidationError(
           `Conversation with ID '${input.conversationId}' does not exist under Bot '${input.botId}' in Knowledge Base '${input.knowledgeBaseId}'.`
         )
+      }
+
+      if (branchId) {
+        const branchRow = this.db
+          .prepare(
+            'SELECT id, updated_at, created_at FROM conversation_branches WHERE id = ? AND conversation_id = ?'
+          )
+          .get(branchId, input.conversationId) as
+          { id: string; updated_at: number; created_at: number } | undefined
+        if (!branchRow) {
+          throw new ValidationError(
+            `Conversation branch '${branchId}' does not exist in conversation '${input.conversationId}'.`
+          )
+        }
       }
 
       // If no segmentId was provided, look up the latest active segment for the conversation
@@ -169,13 +189,21 @@ export class MessageRepository {
           .run(effectiveCreatedAt, effectiveCreatedAt, segmentId)
       }
 
+      if (branchId) {
+        this.db
+          .prepare(
+            'UPDATE conversation_branches SET updated_at = MAX(updated_at, ?) WHERE id = ? AND conversation_id = ?'
+          )
+          .run(effectiveCreatedAt, branchId, input.conversationId)
+      }
+
       this.db
         .prepare(
           `
           INSERT INTO messages (
-            id, conversation_id, segment_id, role, content, content_format, metadata_json, token_usage_json, created_at
+            id, conversation_id, segment_id, branch_id, role, content, content_format, metadata_json, token_usage_json, created_at
           ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
           )
         `
         )
@@ -183,6 +211,7 @@ export class MessageRepository {
           id,
           input.conversationId,
           segmentId,
+          branchId,
           role,
           input.content,
           contentFormat,
@@ -207,6 +236,7 @@ export class MessageRepository {
       id,
       conversationId: input.conversationId,
       segmentId,
+      branchId,
       role,
       content: input.content,
       contentFormat,
@@ -233,7 +263,7 @@ export class MessageRepository {
 
     try {
       const stmt = this.db.prepare(`
-        SELECT m.id, m.conversation_id, m.segment_id, m.role, m.content, m.content_format,
+        SELECT m.id, m.conversation_id, m.segment_id, m.branch_id, m.role, m.content, m.content_format,
                m.metadata_json, m.token_usage_json, m.created_at
         FROM messages m
         JOIN conversations c ON c.id = m.conversation_id
@@ -283,20 +313,30 @@ export class MessageRepository {
       )
     }
 
+    if (options?.branchId !== undefined && options.branchId !== null) {
+      this.validateUuid(options.branchId, 'Branch')
+    }
+
     const limit = options?.limit !== undefined ? Math.max(1, Math.min(options.limit, 10000)) : 10000
     const offset = Math.max(0, options?.offset ?? 0)
 
     try {
+      const targetBranchId = options?.branchId ?? null
+      const branchClause = targetBranchId ? 'm.branch_id = ?' : 'm.branch_id IS NULL'
+      const params = targetBranchId
+        ? [conversationId, targetBranchId, limit, offset]
+        : [conversationId, limit, offset]
+
       const stmt = this.db.prepare(`
-        SELECT m.id, m.conversation_id, m.segment_id, m.role, m.content, m.content_format,
+        SELECT m.id, m.conversation_id, m.segment_id, m.branch_id, m.role, m.content, m.content_format,
                m.metadata_json, m.token_usage_json, m.created_at
         FROM messages m
         LEFT JOIN conversation_segments cs ON cs.id = m.segment_id
-        WHERE m.conversation_id = ?
+        WHERE m.conversation_id = ? AND ${branchClause}
         ORDER BY COALESCE(cs.segment_order, 2147483647) ASC, m.created_at ASC, m.id ASC
         LIMIT ? OFFSET ?
       `)
-      const rows = stmt.all(conversationId, limit, offset) as MessageRow[]
+      const rows = stmt.all(...params) as MessageRow[]
       return rows.map(toMessageDto)
     } catch (err) {
       if (err instanceof RepositoryError) throw err

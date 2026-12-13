@@ -13,7 +13,13 @@ import type {
   StructuredSourceSpan,
   UniversalChunkingOptions
 } from './types'
-import { estimateTokenCount } from './chunking-utils'
+import {
+  estimateTokenCount,
+  chunkTextSlice,
+  buildPrimarySourceSpan,
+  buildRepeatedOverlapSourceSpan,
+  partitionBlockTextOffsets
+} from './chunking-utils'
 
 /**
  * CsvChunker implements format-aware, record-preserving chunking for CSV (.csv) documents
@@ -34,20 +40,23 @@ export class CsvChunker {
   }
 
   public chunk(doc: UniversalDocument, options?: UniversalChunkingOptions): ChunkingResult {
-    const chunkerVersion = '1.0.0'
-
     if (!doc || !Array.isArray(doc.blocks)) {
       throw DocumentErrors.chunkingInvalidInput('Expected valid UniversalDocument with blocks.')
     }
 
-    if (doc.format !== 'csv') {
+    if (doc.format !== 'csv' && doc.format !== 'tsv') {
       throw DocumentErrors.chunkingInvalidInput(
-        `CsvChunker expected 'csv' format, got '${doc.format}'`
+        `CsvChunker expected 'csv' or 'tsv' format, got '${doc.format}'`
       )
     }
 
+    const activeFormat = doc.format
+    const tabularLabel = activeFormat.toUpperCase()
+
     const settings = this.settingsProvider.getSettings()
+    const chunkerVersion = settings.chunkerVersion
     const chunkTargetTokens = options?.chunkTargetTokens ?? settings.chunkTargetTokens
+    const chunkOverlapTokens = options?.chunkOverlapTokens ?? settings.chunkOverlapTokens
 
     if (
       chunkTargetTokens < DOCUMENT_SETTING_BOUNDS.CHUNK_TARGET_TOKENS.min ||
@@ -55,6 +64,21 @@ export class CsvChunker {
     ) {
       throw DocumentErrors.configurationError(
         `chunkTargetTokens (${chunkTargetTokens}) must be between ${DOCUMENT_SETTING_BOUNDS.CHUNK_TARGET_TOKENS.min} and ${DOCUMENT_SETTING_BOUNDS.CHUNK_TARGET_TOKENS.max}.`
+      )
+    }
+
+    if (
+      chunkOverlapTokens < DOCUMENT_SETTING_BOUNDS.CHUNK_OVERLAP_TOKENS.min ||
+      chunkOverlapTokens > DOCUMENT_SETTING_BOUNDS.CHUNK_OVERLAP_TOKENS.max
+    ) {
+      throw DocumentErrors.configurationError(
+        `chunkOverlapTokens (${chunkOverlapTokens}) must be between ${DOCUMENT_SETTING_BOUNDS.CHUNK_OVERLAP_TOKENS.min} and ${DOCUMENT_SETTING_BOUNDS.CHUNK_OVERLAP_TOKENS.max}.`
+      )
+    }
+
+    if (chunkOverlapTokens >= chunkTargetTokens) {
+      throw DocumentErrors.configurationError(
+        `chunkOverlapTokens (${chunkOverlapTokens}) must be strictly less than chunkTargetTokens (${chunkTargetTokens}).`
       )
     }
 
@@ -68,11 +92,16 @@ export class CsvChunker {
         table: (t: UniversalTableBlock) => {
           const headerState =
             (t.metadata?.headerState as string) ??
-            (t.metadata?.hasExplicitHeader === true || t.headers.length > 0
+            (t.metadata?.hasExplicitHeader === true ||
+            t.metadata?.hasHeader === true ||
+            t.headers.length > 0
               ? 'explicit_header'
               : 'no_header')
           const hasExplicitHeader =
-            (headerState === 'explicit_header' || t.metadata?.hasExplicitHeader === true) &&
+            (headerState === 'explicit_header' ||
+              headerState === 'known' ||
+              t.metadata?.hasExplicitHeader === true ||
+              t.metadata?.hasHeader === true) &&
             t.headers.length > 0
           const rows = t.rows
 
@@ -80,12 +109,19 @@ export class CsvChunker {
             nonSearchableBlocks.push({
               blockId: t.id,
               blockType: 'table',
-              reason: 'empty CSV without records or headers',
+              reason: `empty ${tabularLabel} without records or headers`,
               orderIndex: t.orderIndex,
               location: t.location
             })
             return
           }
+
+          const delimiter =
+            typeof t.metadata?.delimiter === 'string'
+              ? t.metadata.delimiter
+              : activeFormat === 'tsv'
+                ? '\t'
+                : ','
 
           // Format header line if explicit
           let headerLine = ''
@@ -94,273 +130,281 @@ export class CsvChunker {
           }
 
           const headerTokens = headerLine ? estimateTokenCount(headerLine) : 0
-          const availableTokens = Math.max(50, chunkTargetTokens - headerTokens)
+          const includeHeaderOnChunks =
+            hasExplicitHeader && headerTokens <= Math.floor(chunkTargetTokens * 0.5)
+          const effectiveHeaderLine = includeHeaderOnChunks ? headerLine : ''
+          const effectiveHeaderTokens = includeHeaderOnChunks ? headerTokens : 0
 
-          // Format rows into record strings
-          // Note: In UniversalTableBlock from CSV, if hasExplicitHeader is true, rows start from row index 1.
-          // If hasExplicitHeader is false or unknown, rows contain ALL records starting from record 1.
+          interface PendingCsvBatch {
+            readonly kind: 'batch'
+            readonly chunkContent: string
+            readonly hasOverlap: boolean
+            readonly rowStart: number
+            readonly rowEnd: number
+            readonly rowsMeta: readonly { readonly rowNumber: number; readonly weight: number }[]
+          }
+
+          interface PendingCsvWidePart {
+            readonly kind: 'wide_part'
+            readonly chunkContent: string
+            readonly rowNumber: number
+            readonly weight: number
+          }
+
+          type PendingCsvChunk = PendingCsvBatch | PendingCsvWidePart
+          const pendingChunks: PendingCsvChunk[] = []
+
           let currentBatch: string[] = []
-          let batchStartRecord = 1
-          let batchTokens = headerTokens
+          let currentBatchRowsMeta: Array<{ rowNumber: number; weight: number }> = []
+          let batchStartRecord = hasExplicitHeader ? 2 : 1
+          let batchTokens = effectiveHeaderTokens
+
+          const flushBatch = (endRecordInclusive: number): void => {
+            if (currentBatch.length === 0) return
+            const chunkLines = effectiveHeaderLine
+              ? [effectiveHeaderLine, ...currentBatch]
+              : currentBatch
+            const chunkContent = chunkLines.join('\n')
+            const firstRecordNumber = hasExplicitHeader ? 2 : 1
+            const hasOverlap = Boolean(effectiveHeaderLine && batchStartRecord > firstRecordNumber)
+            pendingChunks.push({
+              kind: 'batch',
+              chunkContent,
+              hasOverlap,
+              rowStart: batchStartRecord,
+              rowEnd: endRecordInclusive,
+              rowsMeta: [...currentBatchRowsMeta]
+            })
+            currentBatch = []
+            currentBatchRowsMeta = []
+            batchTokens = effectiveHeaderTokens
+          }
 
           for (let rIdx = 0; rIdx < rows.length; rIdx++) {
             const row = rows[rIdx]
             const recordNum = hasExplicitHeader ? rIdx + 2 : rIdx + 1
-            const fieldsText = row
-              .map((val, cIdx) => {
-                const label =
-                  hasExplicitHeader && t.headers && t.headers[cIdx]
-                    ? t.headers[cIdx]
-                    : `Col ${cIdx + 1}`
-                return `${label}: ${val}`
-              })
-              .join(' | ')
-            const recordLine = `Record ${recordNum} | ${fieldsText}`
+            const fieldParts = row.map((val, cIdx) => {
+              const label =
+                hasExplicitHeader && t.headers && t.headers[cIdx]
+                  ? t.headers[cIdx]
+                  : `Col ${cIdx + 1}`
+              return `${label}: ${val}`
+            })
+            const recordLine = `Record ${recordNum} | ${fieldParts.join(' | ')}`
             const recordTokens = estimateTokenCount(recordLine)
 
-            // If a single record is oversized (exceeds available tokens)
-            if (recordTokens > availableTokens) {
-              // Flush any prior batch
-              if (currentBatch.length > 0) {
-                const chunkLines =
-                  hasExplicitHeader && batchStartRecord > (hasExplicitHeader ? 2 : 1)
-                    ? [headerLine, ...currentBatch]
-                    : hasExplicitHeader
-                      ? [headerLine, ...currentBatch]
-                      : currentBatch
-                const chunkContent = chunkLines.join('\n')
+            // Oversized single record exceeding available budget
+            if (effectiveHeaderTokens + recordTokens > chunkTargetTokens) {
+              flushBatch(recordNum - 1)
 
-                chunks.push({
-                  chunkIndex: currentIndex++,
-                  content: chunkContent,
-                  tokenCount: estimateTokenCount(chunkContent),
-                  pageNumber: null,
-                  metadata: {
-                    format: 'csv',
-                    sourceBlockIds: [t.id],
-                    primaryOrderIndexes: [t.orderIndex],
-                    contentRole: 'table',
-                    hasTable: true,
-                    headerState,
-                    rowStart: batchStartRecord,
-                    rowEnd: hasExplicitHeader ? rIdx + 1 : rIdx,
-                    chunkingStrategy: 'format-aware-universal-v1',
-                    sourceLocation: t.location
-                  },
-                  chunkerVersion
-                })
-
-                currentBatch = []
-                batchTokens = headerTokens
-              }
-
-              // Slice wide record across parts
-              const fieldParts = row.map((val, cIdx) => {
-                const label =
-                  hasExplicitHeader && t.headers && t.headers[cIdx]
-                    ? t.headers[cIdx]
-                    : `Col ${cIdx + 1}`
-                return `${label}: ${val}`
-              })
+              const partOverhead = estimateTokenCount(`Record ${recordNum} (Part 1) | `)
+              const fieldBudget = Math.max(16, chunkTargetTokens - partOverhead)
               let currentPartFields: string[] = []
-              let partTokens = estimateTokenCount(`Record ${recordNum}`)
+              let partTokens = 0
               let partNum = 1
+
+              const flushWidePart = (): void => {
+                if (currentPartFields.length === 0) return
+                const partText = `Record ${recordNum} (Part ${partNum}) | ${currentPartFields.join(' | ')}`
+                pendingChunks.push({
+                  kind: 'wide_part',
+                  chunkContent: partText,
+                  rowNumber: recordNum,
+                  weight: Math.max(1, currentPartFields.join(' ').length)
+                })
+                partNum++
+                currentPartFields = []
+                partTokens = 0
+              }
 
               for (const f of fieldParts) {
                 const fTokens = estimateTokenCount(f) + 1
-                if (currentPartFields.length > 0 && partTokens + fTokens > chunkTargetTokens) {
-                  const partText = `Record ${recordNum} (Part ${partNum}) | ${currentPartFields.join(' | ')}`
-                  chunks.push({
-                    chunkIndex: currentIndex++,
-                    content: partText,
-                    tokenCount: estimateTokenCount(partText),
-                    pageNumber: null,
-                    metadata: {
-                      format: 'csv',
-                      sourceBlockIds: [t.id],
-                      primaryOrderIndexes: [t.orderIndex],
-                      contentRole: 'table',
-                      hasTable: true,
-                      headerState,
-                      rowStart: recordNum,
-                      rowEnd: recordNum,
-                      isOversized: true,
-                      chunkingStrategy: 'format-aware-universal-v1',
-                      sourceLocation: t.location
-                    },
-                    chunkerVersion
-                  })
-                  partNum++
-                  currentPartFields = [f]
-                  partTokens = estimateTokenCount(`Record ${recordNum}`) + fTokens
-                } else {
-                  currentPartFields.push(f)
-                  partTokens += fTokens
+                if (fTokens > fieldBudget) {
+                  flushWidePart()
+                  const fieldSlices = chunkTextSlice(
+                    f,
+                    fieldBudget,
+                    Math.min(chunkOverlapTokens, Math.floor(fieldBudget / 3))
+                  )
+                  for (const slice of fieldSlices) {
+                    const partText = `Record ${recordNum} (Part ${partNum}) | ${slice.content}`
+                    pendingChunks.push({
+                      kind: 'wide_part',
+                      chunkContent: partText,
+                      rowNumber: recordNum,
+                      weight: Math.max(1, slice.content.length)
+                    })
+                    partNum++
+                  }
+                  continue
                 }
+
+                if (currentPartFields.length > 0 && partTokens + fTokens > fieldBudget) {
+                  flushWidePart()
+                }
+                currentPartFields.push(f)
+                partTokens += fTokens
               }
 
-              if (currentPartFields.length > 0) {
-                const partText = `Record ${recordNum} (Part ${partNum}) | ${currentPartFields.join(' | ')}`
-                chunks.push({
-                  chunkIndex: currentIndex++,
-                  content: partText,
-                  tokenCount: estimateTokenCount(partText),
-                  pageNumber: null,
-                  metadata: {
-                    format: 'csv',
-                    sourceBlockIds: [t.id],
-                    primaryOrderIndexes: [t.orderIndex],
-                    contentRole: 'table',
-                    hasTable: true,
-                    headerState,
-                    rowStart: recordNum,
-                    rowEnd: recordNum,
-                    isOversized: true,
-                    chunkingStrategy: 'format-aware-universal-v1',
-                    sourceLocation: t.location
-                  },
-                  chunkerVersion
-                })
-              }
-
+              flushWidePart()
               batchStartRecord = recordNum + 1
               continue
             }
 
-            if (currentBatch.length > 0 && batchTokens + recordTokens > chunkTargetTokens) {
-              const chunkLines = hasExplicitHeader ? [headerLine, ...currentBatch] : currentBatch
-              const chunkContent = chunkLines.join('\n')
-              const hasOverlap = Boolean(hasExplicitHeader && batchStartRecord > 2)
-              const overlapTokens = hasOverlap ? headerTokens : undefined
+            if (currentBatch.length > 0 && batchTokens + recordTokens + 1 > chunkTargetTokens) {
+              flushBatch(recordNum - 1)
+              currentBatch = [recordLine]
+              currentBatchRowsMeta = [
+                { rowNumber: recordNum, weight: Math.max(1, recordLine.length) }
+              ]
+              batchStartRecord = recordNum
+              batchTokens = effectiveHeaderTokens + recordTokens
+            } else {
+              if (currentBatch.length === 0) {
+                batchStartRecord = recordNum
+              }
+              currentBatch.push(recordLine)
+              currentBatchRowsMeta.push({
+                rowNumber: recordNum,
+                weight: Math.max(1, recordLine.length)
+              })
+              batchTokens += recordTokens + (currentBatch.length > 1 ? 1 : 0)
+            }
+          }
 
-              const sourceSpans: StructuredSourceSpan[] = currentBatch.map((line, idx) => ({
-                blockId: t.id,
-                startOffset: 0,
-                endOffset: line.length,
-                offsetConvention: 'utf16_code_units' as const,
-                isPrimary: true,
-                rowIndex: batchStartRecord + idx
-              }))
+          flushBatch(hasExplicitHeader ? rows.length + 1 : rows.length)
 
-              if (hasOverlap && headerLine) {
-                sourceSpans.unshift({
-                  blockId: t.id,
-                  startOffset: 0,
-                  endOffset: headerLine.length,
-                  offsetConvention: 'utf16_code_units' as const,
-                  isPrimary: false,
-                  isRepeatedOverlap: true,
-                  rowIndex: 0
+          if (pendingChunks.length === 0 && effectiveHeaderLine) {
+            pendingChunks.push({
+              kind: 'batch',
+              chunkContent: effectiveHeaderLine,
+              hasOverlap: false,
+              rowStart: 1,
+              rowEnd: 1,
+              rowsMeta: [{ rowNumber: 1, weight: Math.max(1, effectiveHeaderLine.length) }]
+            })
+          }
+
+          // Partition t.text monotonically across every row / wide-part item
+          const allItemWeights: number[] = []
+          for (const pc of pendingChunks) {
+            if (pc.kind === 'batch') {
+              for (const rm of pc.rowsMeta) {
+                allItemWeights.push(rm.weight)
+              }
+            } else {
+              allItemWeights.push(pc.weight)
+            }
+          }
+
+          const intervals = partitionBlockTextOffsets(t.text.length, allItemWeights)
+          let intervalCursor = 0
+
+          for (const pc of pendingChunks) {
+            if (pc.kind === 'batch') {
+              const sourceSpans: StructuredSourceSpan[] = pc.rowsMeta.map((rm) => {
+                const iv = intervals[intervalCursor++]
+                return buildPrimarySourceSpan(t.id, t.text.length, iv.startOffset, iv.endOffset, {
+                  rowIndex: rm.rowNumber
                 })
+              })
+
+              if (pc.hasOverlap && effectiveHeaderLine) {
+                sourceSpans.unshift(
+                  buildRepeatedOverlapSourceSpan(t.id, t.text.length, effectiveHeaderLine.length, {
+                    rowIndex: 0
+                  })
+                )
               }
 
               chunks.push({
                 chunkIndex: currentIndex++,
-                content: chunkContent,
-                tokenCount: estimateTokenCount(chunkContent),
+                content: pc.chunkContent,
+                tokenCount: estimateTokenCount(pc.chunkContent),
                 pageNumber: null,
                 metadata: {
-                  format: 'csv',
+                  format: activeFormat,
                   sourceBlockIds: [t.id],
                   primaryOrderIndexes: [t.orderIndex],
                   sourceSpans,
-                  hasOverlap: hasOverlap || undefined,
-                  overlapTokens,
+                  hasOverlap: pc.hasOverlap || undefined,
+                  overlapTokens: pc.hasOverlap ? effectiveHeaderTokens : undefined,
                   contentRole: 'table',
                   hasTable: true,
                   headerState,
-                  rowStart: batchStartRecord,
-                  rowEnd: hasExplicitHeader ? rIdx + 1 : rIdx,
-                  isContextual: hasExplicitHeader && batchStartRecord > 2 ? true : undefined,
+                  delimiter,
+                  rowStart: pc.rowStart,
+                  rowEnd: pc.rowEnd,
+                  isContextual: pc.hasOverlap ? true : undefined,
                   chunkingStrategy: 'format-aware-universal-v1',
                   sourceLocation: t.location
                 },
                 chunkerVersion
               })
-
-              currentBatch = [recordLine]
-              batchStartRecord = recordNum
-              batchTokens = headerTokens + recordTokens
             } else {
-              currentBatch.push(recordLine)
-              batchTokens += recordTokens
-            }
-          }
-
-          if (currentBatch.length > 0) {
-            const chunkLines = hasExplicitHeader ? [headerLine, ...currentBatch] : currentBatch
-            const chunkContent = chunkLines.join('\n')
-            const hasOverlap = Boolean(hasExplicitHeader && batchStartRecord > 2)
-            const overlapTokens = hasOverlap ? headerTokens : undefined
-
-            const sourceSpans: StructuredSourceSpan[] = currentBatch.map((line, idx) => ({
-              blockId: t.id,
-              startOffset: 0,
-              endOffset: line.length,
-              offsetConvention: 'utf16_code_units' as const,
-              isPrimary: true,
-              rowIndex: batchStartRecord + idx
-            }))
-
-            if (hasOverlap && headerLine) {
-              sourceSpans.unshift({
-                blockId: t.id,
-                startOffset: 0,
-                endOffset: headerLine.length,
-                offsetConvention: 'utf16_code_units' as const,
-                isPrimary: false,
-                isRepeatedOverlap: true,
-                rowIndex: 0
+              const iv = intervals[intervalCursor++]
+              chunks.push({
+                chunkIndex: currentIndex++,
+                content: pc.chunkContent,
+                tokenCount: estimateTokenCount(pc.chunkContent),
+                pageNumber: null,
+                metadata: {
+                  format: activeFormat,
+                  sourceBlockIds: [t.id],
+                  primaryOrderIndexes: [t.orderIndex],
+                  sourceSpans: [
+                    buildPrimarySourceSpan(t.id, t.text.length, iv.startOffset, iv.endOffset, {
+                      rowIndex: pc.rowNumber
+                    })
+                  ],
+                  contentRole: 'table',
+                  hasTable: true,
+                  headerState,
+                  delimiter,
+                  rowStart: pc.rowNumber,
+                  rowEnd: pc.rowNumber,
+                  isOversized: true,
+                  isWideRowPart: true,
+                  chunkingStrategy: 'format-aware-universal-v1',
+                  sourceLocation: t.location
+                },
+                chunkerVersion
               })
             }
-
-            chunks.push({
-              chunkIndex: currentIndex++,
-              content: chunkContent,
-              tokenCount: estimateTokenCount(chunkContent),
-              pageNumber: null,
-              metadata: {
-                format: 'csv',
-                sourceBlockIds: [t.id],
-                primaryOrderIndexes: [t.orderIndex],
-                sourceSpans,
-                hasOverlap: hasOverlap || undefined,
-                overlapTokens,
-                contentRole: 'table',
-                hasTable: true,
-                headerState,
-                rowStart: batchStartRecord,
-                rowEnd: hasExplicitHeader ? rows.length + 1 : rows.length,
-                isContextual: hasExplicitHeader && batchStartRecord > 2 ? true : undefined,
-                chunkingStrategy: 'format-aware-universal-v1',
-                sourceLocation: t.location
-              },
-              chunkerVersion
-            })
           }
         },
         paragraph: (p) => {
           if (p.text.trim().length > 0) {
-            chunks.push({
-              chunkIndex: currentIndex++,
-              content: p.text,
-              tokenCount: estimateTokenCount(p.text),
-              pageNumber: null,
-              metadata: {
-                format: 'csv',
-                sourceBlockIds: [p.id],
-                primaryOrderIndexes: [p.orderIndex],
-                contentRole: 'body',
-                chunkingStrategy: 'format-aware-universal-v1',
-                sourceLocation: p.location
-              },
-              chunkerVersion
-            })
+            const slices =
+              estimateTokenCount(p.text) > chunkTargetTokens
+                ? chunkTextSlice(p.text, chunkTargetTokens, chunkOverlapTokens)
+                : [{ content: p.text, startIndex: 0, endIndex: p.text.length }]
+            for (const slice of slices) {
+              chunks.push({
+                chunkIndex: currentIndex++,
+                content: slice.content,
+                tokenCount: estimateTokenCount(slice.content),
+                pageNumber: null,
+                metadata: {
+                  format: activeFormat,
+                  sourceBlockIds: [p.id],
+                  primaryOrderIndexes: [p.orderIndex],
+                  sourceSpans: [
+                    buildPrimarySourceSpan(p.id, p.text.length, slice.startIndex, slice.endIndex)
+                  ],
+                  contentRole: 'body',
+                  ...(slices.length > 1 ? { isOversized: true } : {}),
+                  chunkingStrategy: 'format-aware-universal-v1',
+                  sourceLocation: p.location
+                },
+                chunkerVersion
+              })
+            }
           } else {
             nonSearchableBlocks.push({
               blockId: p.id,
               blockType: 'paragraph',
-              reason: 'empty paragraph in CSV',
+              reason: `empty paragraph in ${tabularLabel}`,
               orderIndex: p.orderIndex,
               location: p.location
             })
@@ -370,7 +414,7 @@ export class CsvChunker {
           nonSearchableBlocks.push({
             blockId: h.id,
             blockType: 'heading',
-            reason: 'heading metadata in CSV',
+            reason: `heading metadata in ${tabularLabel}`,
             orderIndex: h.orderIndex,
             location: h.location
           })
@@ -379,7 +423,7 @@ export class CsvChunker {
           nonSearchableBlocks.push({
             blockId: l.id,
             blockType: 'list',
-            reason: 'unexpected list in CSV',
+            reason: `unexpected list in ${tabularLabel}`,
             orderIndex: l.orderIndex,
             location: l.location
           })
@@ -388,7 +432,7 @@ export class CsvChunker {
           nonSearchableBlocks.push({
             blockId: c.id,
             blockType: 'code',
-            reason: 'unexpected code in CSV',
+            reason: `unexpected code in ${tabularLabel}`,
             orderIndex: c.orderIndex,
             location: c.location
           })
@@ -397,7 +441,7 @@ export class CsvChunker {
           nonSearchableBlocks.push({
             blockId: b.id,
             blockType: 'page_boundary',
-            reason: 'unexpected page boundary in CSV',
+            reason: `unexpected page boundary in ${tabularLabel}`,
             orderIndex: b.orderIndex,
             location: b.location
           })
@@ -406,7 +450,7 @@ export class CsvChunker {
           nonSearchableBlocks.push({
             blockId: b.id,
             blockType: 'sheet_boundary',
-            reason: 'unexpected sheet boundary in CSV',
+            reason: `unexpected sheet boundary in ${tabularLabel}`,
             orderIndex: b.orderIndex,
             location: b.location
           })
@@ -415,7 +459,7 @@ export class CsvChunker {
           nonSearchableBlocks.push({
             blockId: b.id,
             blockType: 'slide_boundary',
-            reason: 'unexpected slide boundary in CSV',
+            reason: `unexpected slide boundary in ${tabularLabel}`,
             orderIndex: b.orderIndex,
             location: b.location
           })
@@ -424,7 +468,7 @@ export class CsvChunker {
           nonSearchableBlocks.push({
             blockId: b.id,
             blockType: 'image_reference',
-            reason: 'unexpected image reference in CSV',
+            reason: `unexpected image reference in ${tabularLabel}`,
             orderIndex: b.orderIndex,
             location: b.location
           })
@@ -433,7 +477,7 @@ export class CsvChunker {
           nonSearchableBlocks.push({
             blockId: b.id,
             blockType: 'unknown',
-            reason: 'unsupported element in CSV',
+            reason: `unsupported element in ${tabularLabel}`,
             orderIndex: b.orderIndex,
             location: b.location
           })
@@ -443,7 +487,7 @@ export class CsvChunker {
 
     if (chunks.length === 0) {
       throw DocumentErrors.extractionEmptyContent(
-        'The CSV document contains no extractable data records to chunk.'
+        `The ${tabularLabel} document contains no extractable data records to chunk.`
       )
     }
 

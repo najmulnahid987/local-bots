@@ -133,6 +133,9 @@ export class DocumentPreviewService {
     if (block.type === 'code') {
       return { ...dto, language: block.language }
     }
+    if (block.type === 'list') {
+      return { ...dto, items: block.items.map((item) => item.text), ordered: block.ordered }
+    }
     if (block.type === 'table') {
       return { ...dto, headers: block.headers, rows: block.rows }
     }

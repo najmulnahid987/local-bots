@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import type { AgentRunDto, AgentRunStatus, DispatchAgentTaskResponse } from '../../../shared/agents'
 import {
   BotSessionStore,
+  toConversationSessionKey,
   useBotSessionStore,
   useConversationSessionSnapshot
 } from '../contexts/BotSessionContext'
@@ -9,6 +10,7 @@ import {
 export interface UseAgentTaskOptions {
   readonly botId?: string | null
   readonly conversationId?: string | null
+  readonly branchId?: string | null
   readonly onTaskAccepted?: (response: DispatchAgentTaskResponse) => void
   readonly onTaskCompleted?: (agentRunId: string) => void
   readonly onTaskCancelled?: (agentRunId: string) => void
@@ -40,6 +42,8 @@ export interface UseAgentTaskState {
 export function useAgentTask(options?: UseAgentTaskOptions): UseAgentTaskState {
   const botId = options?.botId ?? null
   const conversationId = options?.conversationId ?? null
+  const branchIdOption = options?.branchId
+  const sessionKey = toConversationSessionKey(conversationId, branchIdOption) || null
   const onTaskAccepted = options?.onTaskAccepted
   const onTaskCompleted = options?.onTaskCompleted
   const onTaskCancelled = options?.onTaskCancelled
@@ -51,19 +55,21 @@ export function useAgentTask(options?: UseAgentTaskOptions): UseAgentTaskState {
   )
   const store = ctxStore ?? fallbackStore!
 
-  const snapshot = useConversationSessionSnapshot(conversationId, store)
+  const snapshot = useConversationSessionSnapshot(conversationId, store, branchIdOption)
   const agent = snapshot.agent
 
   // Local pre-flight error for missing botId / conversationId when store has no conversation key
   const [localError, setLocalError] = useState<string | null>(null)
-  const [prevConvId, setPrevConvId] = useState<string | null>(conversationId)
-  if (conversationId !== prevConvId) {
-    setPrevConvId(conversationId)
+  const [prevConvId, setPrevConvId] = useState<string | null>(sessionKey)
+  if (sessionKey !== prevConvId) {
+    setPrevConvId(sessionKey)
     setLocalError(null)
   }
 
   const mountedRef = useRef<boolean>(true)
   const activeConvIdRef = useRef<string | null>(conversationId)
+  const activeBranchIdRef = useRef<string | null | undefined>(branchIdOption)
+  const activeSessionKeyRef = useRef<string | null>(sessionKey)
   const onAcceptedRef = useRef(onTaskAccepted)
   const onCompletedRef = useRef(onTaskCompleted)
   const onCancelledRef = useRef(onTaskCancelled)
@@ -72,13 +78,15 @@ export function useAgentTask(options?: UseAgentTaskOptions): UseAgentTaskState {
 
   useEffect(() => {
     activeConvIdRef.current = conversationId
-    if (conversationId && !handledCompletionByConvRef.current.has(conversationId)) {
+    activeBranchIdRef.current = branchIdOption
+    activeSessionKeyRef.current = sessionKey
+    if (sessionKey && !handledCompletionByConvRef.current.has(sessionKey)) {
       handledCompletionByConvRef.current.set(
-        conversationId,
-        store.getConversationSnapshot(conversationId).agent.completionVersion
+        sessionKey,
+        store.getConversationSnapshot(sessionKey).agent.completionVersion
       )
     }
-  }, [conversationId, store])
+  }, [conversationId, branchIdOption, sessionKey, store])
 
   useEffect(() => {
     onAcceptedRef.current = onTaskAccepted
@@ -111,12 +119,12 @@ export function useAgentTask(options?: UseAgentTaskOptions): UseAgentTaskState {
 
   // Deliver terminal lifecycle callbacks while this conversation is actively viewed
   useEffect(() => {
-    if (!conversationId || !agent.activeRunId) return
-    const handled = handledCompletionByConvRef.current.get(conversationId) ?? 0
+    if (!sessionKey || !agent.activeRunId) return
+    const handled = handledCompletionByConvRef.current.get(sessionKey) ?? 0
     if (agent.completionVersion <= handled) {
       return
     }
-    handledCompletionByConvRef.current.set(conversationId, agent.completionVersion)
+    handledCompletionByConvRef.current.set(sessionKey, agent.completionVersion)
 
     if (agent.lastTerminalStatus === 'completed') {
       onCompletedRef.current?.(agent.activeRunId)
@@ -129,7 +137,7 @@ export function useAgentTask(options?: UseAgentTaskOptions): UseAgentTaskState {
       )
     }
   }, [
-    conversationId,
+    sessionKey,
     agent.activeRunId,
     agent.completionVersion,
     agent.lastTerminalStatus,
@@ -140,25 +148,26 @@ export function useAgentTask(options?: UseAgentTaskOptions): UseAgentTaskState {
   const reset = useCallback((): void => {
     setLocalError(null)
     const convId = activeConvIdRef.current
-    if (convId) {
-      store.resetAgentTask(convId)
+    const currentKey = activeSessionKeyRef.current
+    if (convId && currentKey) {
+      store.resetAgentTask(convId, activeBranchIdRef.current)
       handledCompletionByConvRef.current.set(
-        convId,
-        store.getConversationSnapshot(convId).agent.completionVersion
+        currentKey,
+        store.getConversationSnapshot(currentKey).agent.completionVersion
       )
     }
   }, [store])
 
   const setStatus = useCallback(
     (nextStatus: AgentRunStatus | 'idle'): void => {
-      store.setAgentTaskStatus(activeConvIdRef.current, nextStatus)
+      store.setAgentTaskStatus(activeConvIdRef.current, nextStatus, activeBranchIdRef.current)
     },
     [store]
   )
 
   const clearError = useCallback((): void => {
     setLocalError(null)
-    store.clearAgentError(activeConvIdRef.current)
+    store.clearAgentError(activeConvIdRef.current, activeBranchIdRef.current)
   }, [store])
 
   const attachRun = useCallback(
@@ -179,47 +188,50 @@ export function useAgentTask(options?: UseAgentTaskOptions): UseAgentTaskState {
         setLocalError('No active Bot selected to execute agent task.')
         return null
       }
-      if (!conversationId) {
+      if (!conversationId || !sessionKey) {
         setLocalError('No active conversation selected to dispatch task.')
         return null
       }
 
-      const targetConvId = conversationId
+      const targetKey = sessionKey
       const response = await store.dispatchTask({
         botId,
-        conversationId: targetConvId,
+        conversationId,
+        ...(branchIdOption !== undefined ? { branchId: branchIdOption } : {}),
         taskPrompt,
         workspaceAccessRequested
       })
 
-      if (response?.accepted && mountedRef.current && activeConvIdRef.current === targetConvId) {
+      if (response?.accepted && mountedRef.current && activeSessionKeyRef.current === targetKey) {
         onAcceptedRef.current?.(response)
       }
 
       return response
     },
-    [botId, conversationId, store]
+    [botId, conversationId, branchIdOption, sessionKey, store]
   )
 
   const cancelTask = useCallback(
     async (targetRunId?: string): Promise<boolean> => {
       setLocalError(null)
       const targetConvId = activeConvIdRef.current
+      const targetKey = activeSessionKeyRef.current
+      const targetBranchId = activeBranchIdRef.current
       const runIdToCancel =
         targetRunId ??
-        (targetConvId ? store.getConversationSnapshot(targetConvId).agent.activeRunId : null)
+        (targetKey ? store.getConversationSnapshot(targetKey).agent.activeRunId : null)
 
-      const cancelled = await store.cancelTask(targetConvId, targetRunId)
+      const cancelled = await store.cancelTask(targetConvId, targetRunId, targetBranchId)
       if (
         cancelled &&
         runIdToCancel &&
-        targetConvId &&
+        targetKey &&
         mountedRef.current &&
-        activeConvIdRef.current === targetConvId
+        activeSessionKeyRef.current === targetKey
       ) {
         handledCompletionByConvRef.current.set(
-          targetConvId,
-          store.getConversationSnapshot(targetConvId).agent.completionVersion
+          targetKey,
+          store.getConversationSnapshot(targetKey).agent.completionVersion
         )
         onCancelledRef.current?.(runIdToCancel)
       }

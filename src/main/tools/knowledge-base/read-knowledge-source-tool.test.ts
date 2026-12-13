@@ -5,6 +5,7 @@ import {
   type MigratedTestDatabaseContext
 } from '../../database/testing/test-database'
 import { KnowledgeSourceRepository } from '../../database/repositories/knowledge-source-repository'
+import { BotFileConnectionRepository } from '../../database/repositories/bot-file-connection-repository'
 import { ToolRegistry } from '../tool-registry'
 import {
   ReadKnowledgeSourceTool,
@@ -339,5 +340,66 @@ describe('ReadKnowledgeSourceTool (Phase 8 Step 8.2)', () => {
     expect(serialized).not.toContain('originals/')
     expect(serialized).not.toContain('workspace.db')
     expect(serialized).not.toContain('documents/')
+  })
+
+  it('11. denies reading an unconnected source in selected_documents mode without leaking content or filename', async () => {
+    const connRepo = new BotFileConnectionRepository(testContext.db)
+    const unconnectedId = randomUUID()
+    sourceRepo.create({
+      id: unconnectedId,
+      knowledge_base_id: kbAId,
+      file_name: 'restricted.md',
+      original_file_name: 'Confidential Salaries.md',
+      relative_file_path: `originals/${unconnectedId}.md`,
+      file_type: 'md',
+      mime_type: 'text/markdown',
+      file_size: 512,
+      content_hash: createHash('sha256').update('restricted').digest('hex'),
+      indexing_status: 'completed'
+    })
+    sourceRepo.insertChunks([
+      {
+        id: randomUUID(),
+        knowledge_base_id: kbAId,
+        source_id: unconnectedId,
+        chunk_index: 0,
+        content: 'Confidential compensation figures.',
+        page_number: null,
+        token_count: 6,
+        metadata_json: '{}'
+      }
+    ])
+
+    testContext.botRepo.update(botAId, kbAId, { fileAccessMode: 'selected_documents' })
+    connRepo.connect({
+      botId: botAId,
+      knowledgeBaseId: kbAId,
+      sourceId: sourceAId,
+      connectionRole: 'standard'
+    })
+
+    // Connected source reads cleanly
+    const connectedRes = await registry.execute({
+      toolName: 'read_knowledge_source',
+      botId: botAId,
+      rawArguments: { sourceId: sourceAId }
+    })
+    expect((connectedRes.result as ReadKnowledgeSourceResult).sourceId).toBe(sourceAId)
+
+    // Unconnected same-KB source is denied without leaking filename or chunk content
+    await expect(
+      registry.execute({
+        toolName: 'read_knowledge_source',
+        botId: botAId,
+        rawArguments: { sourceId: unconnectedId }
+      })
+    ).rejects.toSatisfy((err: unknown) => {
+      expect(err).toBeInstanceOf(ToolExecutionError)
+      expect((err as ToolExecutionError).code).toBe('PERMISSION_DENIED')
+      const msg = (err as Error).message
+      expect(msg).not.toContain('Confidential Salaries.md')
+      expect(msg).not.toContain('compensation')
+      return true
+    })
   })
 })

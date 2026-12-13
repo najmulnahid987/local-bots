@@ -864,4 +864,188 @@ describe('BotRepository', () => {
       expect(() => botRepo.getById(bot.id, defaultKbId)).toThrow(RepositoryError)
     })
   })
+
+  // === Phase 15.2: Bot Branching & Lineage Tests ===
+
+  describe('Phase 15.2: Bot Lineage & Parent-Safe Deletion', () => {
+    it('53. creates non-branched Bots with null lineage and branched child Bots with valid lineage', () => {
+      const parent = botRepo.create({
+        knowledgeBaseId: defaultKbId,
+        name: 'Parent Strategist',
+        modelId: 'gpt-6-luna',
+        systemPrompt: 'Think step by step.',
+        responsePolicy: 'strict_kb_only',
+        toolPermissions: ['search_knowledge_base']
+      })
+
+      expect(parent.parentBotId).toBeNull()
+      expect(parent.parentBotNameSnapshot).toBeNull()
+      expect(parent.branchedAt).toBeNull()
+
+      const branchedAt = Date.now()
+      const child = botRepo.create({
+        knowledgeBaseId: defaultKbId,
+        name: 'Child Strategist',
+        modelId: parent.modelId,
+        systemPrompt: parent.systemPrompt,
+        responsePolicy: parent.responsePolicy,
+        toolPermissions: [...parent.toolPermissions],
+        parentBotId: parent.id,
+        parentBotNameSnapshot: parent.name,
+        branchedAt
+      })
+
+      expect(child.parentBotId).toBe(parent.id)
+      expect(child.parentBotNameSnapshot).toBe('Parent Strategist')
+      expect(child.branchedAt).toBe(branchedAt)
+
+      const fetched = botRepo.getById(child.id, defaultKbId)
+      expect(fetched).toEqual(child)
+
+      const children = botRepo.listDirectChildren(parent.id, defaultKbId)
+      expect(children).toHaveLength(1)
+      expect(children[0].id).toBe(child.id)
+    })
+
+    it('54. rejects cross-KB parent references, missing parents, invalid lineage updates, and corrupted lineage cycles', () => {
+      const kb2 = kbRepo.create({ name: 'Isolated KB 2' })
+      const foreignParent = botRepo.create({
+        knowledgeBaseId: kb2.id,
+        name: 'Foreign Parent',
+        modelId: 'gpt-6-luna'
+      })
+
+      expect(() =>
+        botRepo.create({
+          knowledgeBaseId: defaultKbId,
+          name: 'Cross-KB Child',
+          modelId: 'gpt-6-luna',
+          parentBotId: foreignParent.id,
+          parentBotNameSnapshot: foreignParent.name,
+          branchedAt: Date.now()
+        })
+      ).toThrow(ValidationError)
+
+      expect(() =>
+        botRepo.create({
+          knowledgeBaseId: defaultKbId,
+          name: 'Missing Parent Child',
+          modelId: 'gpt-6-luna',
+          parentBotId: '00000000-0000-4000-8000-000000000999',
+          parentBotNameSnapshot: 'Ghost',
+          branchedAt: Date.now()
+        })
+      ).toThrow(ValidationError)
+
+      const botA = botRepo.create({
+        knowledgeBaseId: defaultKbId,
+        name: 'Bot A',
+        modelId: 'gpt-6-luna'
+      })
+      const botB = botRepo.create({
+        knowledgeBaseId: defaultKbId,
+        name: 'Bot B',
+        modelId: 'gpt-6-luna',
+        parentBotId: botA.id,
+        parentBotNameSnapshot: botA.name,
+        branchedAt: Date.now()
+      })
+
+      // Ordinary update cannot reparent
+      expect(() =>
+        botRepo.update(botA.id, defaultKbId, {
+          parentBotId: botB.id
+        } as unknown as import('./types').UpdateBotInput)
+      ).toThrow(ValidationError)
+
+      // Simulate corrupted cycle A -> B -> A in DB and verify assertNoLineageCycle detects it
+      db.pragma('ignore_check_constraints = ON')
+      db.prepare('PRAGMA foreign_keys = OFF').run()
+      db.prepare(
+        'UPDATE bots SET parent_bot_id = ?, parent_bot_name_snapshot = ?, branched_at = ? WHERE id = ?'
+      ).run(botB.id, botB.name, Date.now(), botA.id)
+      db.prepare('PRAGMA foreign_keys = ON').run()
+      db.pragma('ignore_check_constraints = OFF')
+
+      const newBotId = '11111111-1111-4111-8111-111111111199'
+      expect(() => botRepo.assertNoLineageCycle(newBotId, botB.id, defaultKbId)).toThrow(
+        ValidationError
+      )
+    })
+
+    it('55. detaches direct children cleanly upon parent deletion while preserving snapshot and grandchildren lineage', () => {
+      const grandparent = botRepo.create({
+        knowledgeBaseId: defaultKbId,
+        name: 'Grandparent Bot',
+        modelId: 'gpt-6-luna'
+      })
+      const parent = botRepo.create({
+        knowledgeBaseId: defaultKbId,
+        name: 'Parent Bot',
+        modelId: 'gpt-6-luna',
+        parentBotId: grandparent.id,
+        parentBotNameSnapshot: grandparent.name,
+        branchedAt: 1700000001000
+      })
+      const child = botRepo.create({
+        knowledgeBaseId: defaultKbId,
+        name: 'Child Bot',
+        modelId: 'gpt-6-luna',
+        parentBotId: parent.id,
+        parentBotNameSnapshot: parent.name,
+        branchedAt: 1700000002000
+      })
+
+      const deleted = botRepo.delete(parent.id, defaultKbId)
+      expect(deleted).toBe(true)
+      expect(botRepo.getById(parent.id, defaultKbId)).toBeNull()
+
+      const survivingChild = botRepo.getById(child.id, defaultKbId)
+      expect(survivingChild).not.toBeNull()
+      expect(survivingChild?.parentBotId).toBeNull()
+      expect(survivingChild?.parentBotNameSnapshot).toBe('Parent Bot')
+      expect(survivingChild?.branchedAt).toBe(1700000002000)
+
+      // Grandparent remains intact
+      expect(botRepo.getById(grandparent.id, defaultKbId)).not.toBeNull()
+    })
+
+    it('56. rolls back child detachment if parent Bot deletion fails mid-transaction', () => {
+      const conn = createProviderConnectionFixture(db, { providerId: 'openai' })
+      const parent = botRepo.create({
+        knowledgeBaseId: defaultKbId,
+        name: 'Protected Parent Bot',
+        modelId: 'gpt-6-luna',
+        providerConnectionId: conn.id
+      })
+      const child = botRepo.create({
+        knowledgeBaseId: defaultKbId,
+        name: 'Child Bot',
+        modelId: 'gpt-6-luna',
+        parentBotId: parent.id,
+        parentBotNameSnapshot: parent.name,
+        branchedAt: 1700000003000
+      })
+
+      // Install a BEFORE DELETE trigger on bots that aborts deleting the parent Bot
+      db.exec(`
+        CREATE TRIGGER trg_abort_parent_delete
+        BEFORE DELETE ON bots
+        WHEN OLD.id = '${parent.id}'
+        BEGIN
+          SELECT RAISE(ABORT, 'Simulated parent deletion failure');
+        END;
+      `)
+
+      expect(() => botRepo.delete(parent.id, defaultKbId)).toThrow(RepositoryError)
+
+      // Transaction rollback must restore child.parentBotId back to parent.id
+      const childAfterRollback = botRepo.getById(child.id, defaultKbId)
+      expect(childAfterRollback?.parentBotId).toBe(parent.id)
+      expect(childAfterRollback?.parentBotNameSnapshot).toBe('Protected Parent Bot')
+      expect(botRepo.getById(parent.id, defaultKbId)).not.toBeNull()
+
+      db.exec('DROP TRIGGER trg_abort_parent_delete;')
+    })
+  })
 })

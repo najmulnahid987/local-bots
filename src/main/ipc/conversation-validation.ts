@@ -9,7 +9,13 @@ import {
   deleteConversationIpcRequestSchema,
   sendMessageIpcRequestSchema,
   retryTurnIpcRequestSchema,
-  cancelGenerationIpcRequestSchema
+  cancelGenerationIpcRequestSchema,
+  listBranchesRequestSchema,
+  createBranchRequestSchema,
+  openBranchRequestSchema,
+  renameBranchRequestSchema,
+  getBranchDeletionPreviewRequestSchema,
+  deleteBranchRequestSchema
 } from '../../shared/conversations'
 import { botIdSchema } from '../../shared/bots'
 
@@ -211,6 +217,16 @@ export const conversationResolveCitationIpcSchema = z
       .min(1, { message: 'citationNumber must be a positive integer.' })
   })
   .strict()
+
+/**
+ * Validates branch management IPC requests.
+ */
+export const conversationListBranchesIpcSchema = listBranchesRequestSchema
+export const conversationCreateBranchIpcSchema = createBranchRequestSchema
+export const conversationOpenBranchIpcSchema = openBranchRequestSchema
+export const conversationRenameBranchIpcSchema = renameBranchRequestSchema
+export const conversationGetBranchDeletionPreviewIpcSchema = getBranchDeletionPreviewRequestSchema
+export const conversationDeleteBranchIpcSchema = deleteBranchRequestSchema
 
 /**
  * Validates a raw IPC payload using a strict Zod schema.

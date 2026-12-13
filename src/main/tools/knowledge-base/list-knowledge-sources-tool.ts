@@ -1,6 +1,10 @@
 import { z } from 'zod'
 import type { AgentTool, ToolExecutionContext, ToolExecutionOutput } from '../agent-tool'
 import type { KnowledgeSourceRepository } from '../../database/repositories/knowledge-source-repository'
+import {
+  BotFileAccessService,
+  createBotFileAccessServiceFromSourceRepo
+} from '../../services/bot-file-access-service'
 
 // ============================================================================
 // Constants & Limits
@@ -53,20 +57,29 @@ export class ListKnowledgeSourcesTool implements AgentTool<
   public readonly requiredPermission = 'list_knowledge_sources' as const
 
   private readonly sourceRepo: KnowledgeSourceRepository
+  private readonly fileAccessService: BotFileAccessService | null
 
-  constructor(sourceRepo: KnowledgeSourceRepository) {
+  constructor(sourceRepo: KnowledgeSourceRepository, fileAccessService?: BotFileAccessService) {
     if (!sourceRepo) {
       throw new Error('KnowledgeSourceRepository is required for ListKnowledgeSourcesTool.')
     }
     this.sourceRepo = sourceRepo
+    this.fileAccessService =
+      fileAccessService ?? createBotFileAccessServiceFromSourceRepo(sourceRepo)
   }
 
   public async execute(
     _args: ListKnowledgeSourcesInput,
     context: ToolExecutionContext
   ): Promise<ToolExecutionOutput<ListKnowledgeSourcesResult>> {
-    // 1. Query sources with chunk counts strictly scoped to the authoritative Knowledge Base
-    const allSources = this.sourceRepo.listWithChunkCounts(context.knowledgeBaseId)
+    // 1. Resolve authorized source filter and query sources scoped strictly to authoritative Bot & Knowledge Base
+    const allowedSourceIds = this.fileAccessService
+      ? this.fileAccessService.resolveBotFileAccess(context.botId).allowedSourceIds
+      : null
+    const allSources = this.sourceRepo.listWithChunkCounts(
+      context.knowledgeBaseId,
+      allowedSourceIds
+    )
 
     // 2. Bound result count
     const isTruncated = allSources.length > MAX_LISTED_KNOWLEDGE_SOURCES

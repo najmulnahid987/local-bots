@@ -236,6 +236,7 @@ export interface AgentRunDto {
   readonly id: string
   readonly botId: string
   readonly conversationId: string | null
+  readonly branchId?: string | null
   readonly status: AgentRunStatus
   readonly selectedModel: string
   readonly iterationCount: number
@@ -399,6 +400,7 @@ export const DEFAULT_TOOL_EVENTS_PAGE_SIZE = 50
 export interface DispatchAgentTaskRequest {
   readonly botId: string
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly taskPrompt: string
   readonly workspaceAccessRequested?: boolean
   readonly executionMode?: 'agent'
@@ -408,6 +410,7 @@ export interface DispatchAgentTaskResponse {
   readonly accepted: boolean
   readonly agentRunId: string
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly status: 'queued' | 'running' | 'cancelled'
   readonly reason?: string
 }
@@ -431,6 +434,8 @@ export interface GetAgentRunResponse {
 
 export interface ListAgentRunsRequest {
   readonly conversationId: string
+  readonly branchId?: string | null
+  readonly includeAllBranches?: boolean
   readonly botId?: string
   readonly limit?: number
   readonly offset?: number
@@ -509,6 +514,7 @@ export type AgentStreamEventType =
 export interface AgentStreamEventBase {
   readonly agentRunId: string
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly botId: string
   readonly executionMode: 'agent'
   readonly stage: StreamLifecycleStage
@@ -620,6 +626,11 @@ export const dispatchAgentTaskRequestSchema = z
   .object({
     botId: z.string().uuid({ message: 'botId must be a valid RFC 4122 UUIDv4.' }),
     conversationId: z.string().uuid({ message: 'conversationId must be a valid RFC 4122 UUIDv4.' }),
+    branchId: z
+      .string()
+      .uuid({ message: 'branchId must be a valid RFC 4122 UUIDv4.' })
+      .nullable()
+      .optional(),
     taskPrompt: z
       .string()
       .trim()
@@ -647,6 +658,12 @@ export const getAgentRunRequestSchema = z
 export const listAgentRunsRequestSchema = z
   .object({
     conversationId: z.string().uuid({ message: 'conversationId must be a valid RFC 4122 UUIDv4.' }),
+    branchId: z
+      .string()
+      .uuid({ message: 'branchId must be a valid RFC 4122 UUIDv4.' })
+      .nullable()
+      .optional(),
+    includeAllBranches: z.boolean().optional(),
     botId: z.string().uuid({ message: 'botId must be a valid RFC 4122 UUIDv4.' }).optional(),
     limit: z
       .number()

@@ -134,6 +134,18 @@ export interface StructuredSourceSpan {
   readonly listItemIndex?: number
   readonly noteId?: string
   readonly commentId?: string
+  readonly lineStart?: number
+  readonly lineEnd?: number
+  readonly jsonPath?: string
+  readonly recordIndex?: number
+  readonly xpath?: string
+  readonly configPath?: string
+  readonly sectionName?: string
+  readonly symbolName?: string
+  readonly symbolKind?: string
+  readonly scopePath?: string
+  readonly eventIndex?: number
+  readonly mimePartId?: string
 }
 
 /**
@@ -187,4 +199,54 @@ export interface StructuredChunkMetadata extends Record<string, unknown> {
   readonly ocrConfidence?: number
   readonly chunkingStrategy?: string
   readonly chunkerVersion?: string
+
+  // Structured data provenance (JSON, JSONL, XML)
+  readonly jsonPath?: string
+  readonly recordIndex?: number
+  readonly recordStart?: number
+  readonly recordEnd?: number
+  readonly xpath?: string
+  readonly xmlTag?: string
+  readonly xmlNamespace?: string
+
+  // Configuration provenance (YAML, TOML, INI)
+  readonly configPath?: string
+  readonly sectionName?: string
+  readonly keyPath?: string
+  readonly tablePath?: string
+
+  // Source code & SQL provenance
+  readonly language?: string
+  readonly symbolName?: string
+  readonly symbolKind?: string
+  readonly scopePath?: string
+  readonly qualifiedName?: string
+  readonly declarationLineStart?: number
+  readonly declarationLineEnd?: number
+  readonly lineStart?: number
+  readonly lineEnd?: number
+
+  // Log event provenance
+  readonly timestamp?: string
+  readonly logLevel?: string
+  readonly logger?: string
+  readonly traceId?: string
+  readonly correlationId?: string
+  readonly eventIndex?: number
+  readonly hasStackTrace?: boolean
+
+  // Email provenance
+  readonly mimePartId?: string
+  readonly mimeContentType?: string
+  readonly emailHeaderField?: string
+  readonly emailSubject?: string
+  readonly emailFrom?: string
+  readonly emailDate?: string
+  readonly emailMessageId?: string
+
+  // HTML provenance
+  readonly documentTitle?: string
+  readonly htmlTag?: string
+  readonly htmlElementId?: string
+  readonly semanticRole?: string
 }

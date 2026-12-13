@@ -12,7 +12,15 @@ import type {
   NonSearchableBlockDisposition,
   UniversalChunkingOptions
 } from './types'
-import { estimateTokenCount, chunkTextSlice } from './chunking-utils'
+import {
+  estimateTokenCount,
+  chunkTextSlice,
+  chunkCodeBlockLines,
+  buildPrimarySourceSpan,
+  partitionBlockTextOffsets
+} from './chunking-utils'
+import { chunkPipeTableBlock } from './structured-table-chunker'
+import { renderPendingBlockText } from './structured-block-helpers'
 
 /**
  * PdfChunker implements format-aware, page-preserving chunking for PDF (.pdf) documents
@@ -33,8 +41,6 @@ export class PdfChunker {
   }
 
   public chunk(doc: UniversalDocument, options?: UniversalChunkingOptions): ChunkingResult {
-    const chunkerVersion = '1.0.0'
-
     if (!doc || !Array.isArray(doc.blocks)) {
       throw DocumentErrors.chunkingInvalidInput('Expected valid UniversalDocument with blocks.')
     }
@@ -46,6 +52,7 @@ export class PdfChunker {
     }
 
     const settings = this.settingsProvider.getSettings()
+    const chunkerVersion = settings.chunkerVersion
     const chunkTargetTokens = options?.chunkTargetTokens ?? settings.chunkTargetTokens
     const chunkOverlapTokens = options?.chunkOverlapTokens ?? settings.chunkOverlapTokens
 
@@ -84,7 +91,7 @@ export class PdfChunker {
     const flushPageBlocks = (): void => {
       if (pendingPageBlocks.length === 0) return
 
-      const text = pendingPageBlocks.map((b) => b.text).join('\n\n')
+      const text = pendingPageBlocks.map((b) => renderPendingBlockText(b, true)).join('\n\n')
       if (text.trim().length > 0) {
         const tokenCount = estimateTokenCount(text)
         const blockIds = pendingPageBlocks.map((b) => b.id)
@@ -105,14 +112,11 @@ export class PdfChunker {
             ? (crossPageBlock.metadata?.pageNumbers as number[])
             : undefined
 
-        const sourceSpans = pendingPageBlocks.map((b) => ({
-          blockId: b.id,
-          startOffset: 0,
-          endOffset: b.text.length,
-          offsetConvention: 'utf16_code_units' as const,
-          isPrimary: true,
-          pageNumber: b.location?.pageNumber ?? currentPageNumber
-        }))
+        const sourceSpans = pendingPageBlocks.map((b) =>
+          buildPrimarySourceSpan(b.id, b.text.length, 0, b.text.length, {
+            pageNumber: b.location?.pageNumber ?? currentPageNumber
+          })
+        )
 
         chunks.push({
           chunkIndex: currentIndex++,
@@ -267,28 +271,85 @@ export class PdfChunker {
         },
         table: (b) => {
           flushPageBlocks()
-          const tableText = b.rows.map((r) => r.join(' | ')).join('\n')
-          chunks.push({
-            chunkIndex: currentIndex++,
-            content: tableText,
-            tokenCount: estimateTokenCount(tableText),
-            pageNumber: b.location?.pageNumber ?? currentPageNumber,
-            metadata: {
-              format: 'pdf',
-              sourceBlockIds: [b.id],
-              primaryOrderIndexes: [b.orderIndex],
-              pageNumber: b.location?.pageNumber ?? currentPageNumber,
-              contentRole: 'table',
-              hasTable: true,
-              chunkingStrategy: 'format-aware-universal-v1',
-              sourceLocation: b.location
-            },
-            chunkerVersion
+          const targetPage = b.location?.pageNumber ?? currentPageNumber
+          const tableRes = chunkPipeTableBlock({
+            table: b,
+            format: 'pdf',
+            chunkTargetTokens,
+            chunkOverlapTokens,
+            startChunkIndex: currentIndex,
+            chunkerVersion,
+            pageNumber: targetPage
           })
+          if (tableRes.emptyReason) {
+            nonSearchableBlocks.push({
+              blockId: b.id,
+              blockType: 'table',
+              reason: tableRes.emptyReason,
+              orderIndex: b.orderIndex,
+              location: b.location
+            })
+            return
+          }
+          chunks.push(...tableRes.chunks)
+          currentIndex = tableRes.nextChunkIndex
         },
         list: (b) => {
-          const listText = b.items.map((it) => `- ${it.text}`).join('\n')
+          const listText =
+            b.text.trim().length > 0 ? b.text : b.items.map((it) => `- ${it.text}`).join('\n')
+          if (listText.trim().length === 0) {
+            nonSearchableBlocks.push({
+              blockId: b.id,
+              blockType: 'list',
+              reason: 'empty list in PDF',
+              orderIndex: b.orderIndex,
+              location: b.location
+            })
+            return
+          }
           const blockTokens = estimateTokenCount(listText)
+          const targetPage = b.location?.pageNumber ?? currentPageNumber
+          if (blockTokens > chunkTargetTokens) {
+            flushPageBlocks()
+            const slices = chunkCodeBlockLines(listText, chunkTargetTokens, chunkOverlapTokens)
+            const intervals = partitionBlockTextOffsets(
+              b.text.length,
+              slices.map((s) => s.content.length)
+            )
+            for (let sIdx = 0; sIdx < slices.length; sIdx++) {
+              const slice = slices[sIdx]
+              const interval = intervals[sIdx]
+              chunks.push({
+                chunkIndex: currentIndex++,
+                content: slice.content,
+                tokenCount: estimateTokenCount(slice.content),
+                pageNumber: targetPage,
+                metadata: {
+                  format: 'pdf',
+                  sourceBlockIds: [b.id],
+                  primaryOrderIndexes: [b.orderIndex],
+                  sourceSpans: [
+                    buildPrimarySourceSpan(
+                      b.id,
+                      b.text.length,
+                      interval.startOffset,
+                      interval.endOffset,
+                      {
+                        pageNumber: targetPage
+                      }
+                    )
+                  ],
+                  pageNumber: targetPage,
+                  contentRole: 'list',
+                  isOversized: true,
+                  chunkingStrategy: 'format-aware-universal-v1',
+                  sourceLocation: b.location
+                },
+                chunkerVersion
+              })
+            }
+            return
+          }
           if (pendingPageBlocks.length > 0 && pendingPageTokens + blockTokens > chunkTargetTokens) {
             flushPageBlocks()
           }
@@ -297,22 +358,42 @@ export class PdfChunker {
         },
         code: (b) => {
           flushPageBlocks()
-          chunks.push({
-            chunkIndex: currentIndex++,
-            content: b.text,
-            tokenCount: estimateTokenCount(b.text),
-            pageNumber: b.location?.pageNumber ?? currentPageNumber,
-            metadata: {
-              format: 'pdf',
-              sourceBlockIds: [b.id],
-              primaryOrderIndexes: [b.orderIndex],
-              pageNumber: b.location?.pageNumber ?? currentPageNumber,
-              contentRole: 'code',
-              chunkingStrategy: 'format-aware-universal-v1',
-              sourceLocation: b.location
-            },
-            chunkerVersion
-          })
+          if (b.text.trim().length === 0) {
+            nonSearchableBlocks.push({
+              blockId: b.id,
+              blockType: 'code',
+              reason: 'empty code block in PDF',
+              orderIndex: b.orderIndex,
+              location: b.location
+            })
+            return
+          }
+          const targetPage = b.location?.pageNumber ?? currentPageNumber
+          const codeSlices = chunkCodeBlockLines(b.text, chunkTargetTokens, 0)
+          for (const slice of codeSlices) {
+            chunks.push({
+              chunkIndex: currentIndex++,
+              content: slice.content,
+              tokenCount: estimateTokenCount(slice.content),
+              pageNumber: targetPage,
+              metadata: {
+                format: 'pdf',
+                sourceBlockIds: [b.id],
+                primaryOrderIndexes: [b.orderIndex],
+                sourceSpans: [
+                  buildPrimarySourceSpan(b.id, b.text.length, slice.startIndex, slice.endIndex, {
+                    pageNumber: targetPage
+                  })
+                ],
+                pageNumber: targetPage,
+                contentRole: 'code',
+                ...(codeSlices.length > 1 ? { isOversized: true } : {}),
+                chunkingStrategy: 'format-aware-universal-v1',
+                sourceLocation: b.location
+              },
+              chunkerVersion
+            })
+          }
         },
         sheet_boundary: (b) => {
           nonSearchableBlocks.push({
@@ -334,17 +415,24 @@ export class PdfChunker {
         },
         image_reference: (b) => {
           if (b.altText || b.caption) {
+            flushPageBlocks()
+            const targetPage = b.location?.pageNumber ?? currentPageNumber
             const desc = `[Image: ${b.caption || b.altText}]`
             chunks.push({
               chunkIndex: currentIndex++,
               content: desc,
               tokenCount: estimateTokenCount(desc),
-              pageNumber: b.location?.pageNumber ?? currentPageNumber,
+              pageNumber: targetPage,
               metadata: {
                 format: 'pdf',
                 sourceBlockIds: [b.id],
                 primaryOrderIndexes: [b.orderIndex],
-                pageNumber: b.location?.pageNumber ?? currentPageNumber,
+                sourceSpans: [
+                  buildPrimarySourceSpan(b.id, b.text.length, 0, b.text.length, {
+                    pageNumber: targetPage
+                  })
+                ],
+                pageNumber: targetPage,
                 contentRole: 'image',
                 chunkingStrategy: 'format-aware-universal-v1',
                 sourceLocation: b.location
@@ -363,22 +451,36 @@ export class PdfChunker {
         },
         unknown: (b) => {
           if (b.text && b.text.trim().length > 0) {
-            chunks.push({
-              chunkIndex: currentIndex++,
-              content: b.text,
-              tokenCount: estimateTokenCount(b.text),
-              pageNumber: b.location?.pageNumber ?? currentPageNumber,
-              metadata: {
-                format: 'pdf',
-                sourceBlockIds: [b.id],
-                primaryOrderIndexes: [b.orderIndex],
-                pageNumber: b.location?.pageNumber ?? currentPageNumber,
-                contentRole: 'unknown',
-                chunkingStrategy: 'format-aware-universal-v1',
-                sourceLocation: b.location
-              },
-              chunkerVersion
-            })
+            flushPageBlocks()
+            const targetPage = b.location?.pageNumber ?? currentPageNumber
+            const slices =
+              estimateTokenCount(b.text) > chunkTargetTokens
+                ? chunkTextSlice(b.text, chunkTargetTokens, chunkOverlapTokens)
+                : [{ content: b.text, startIndex: 0, endIndex: b.text.length }]
+            for (const slice of slices) {
+              chunks.push({
+                chunkIndex: currentIndex++,
+                content: slice.content,
+                tokenCount: estimateTokenCount(slice.content),
+                pageNumber: targetPage,
+                metadata: {
+                  format: 'pdf',
+                  sourceBlockIds: [b.id],
+                  primaryOrderIndexes: [b.orderIndex],
+                  sourceSpans: [
+                    buildPrimarySourceSpan(b.id, b.text.length, slice.startIndex, slice.endIndex, {
+                      pageNumber: targetPage
+                    })
+                  ],
+                  pageNumber: targetPage,
+                  contentRole: 'unknown',
+                  ...(slices.length > 1 ? { isOversized: true } : {}),
+                  chunkingStrategy: 'format-aware-universal-v1',
+                  sourceLocation: b.location
+                },
+                chunkerVersion
+              })
+            }
           } else {
             nonSearchableBlocks.push({
               blockId: b.id,

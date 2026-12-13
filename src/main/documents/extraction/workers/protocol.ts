@@ -3,7 +3,12 @@ import type { DocumentExtractionResult } from '../types'
 export const WORKER_PROTOCOL_VERSION = '1.0.0'
 
 export type WorkerJobType =
-  'EXTRACT_DOCX' | 'EXTRACT_XLSX' | 'EXTRACT_PPTX' | 'EXTRACT_PDF_OCR' | 'PING'
+  | 'EXTRACT_DOCX'
+  | 'EXTRACT_XLSX'
+  | 'EXTRACT_PPTX'
+  | 'EXTRACT_PDF_OCR'
+  | 'EXTRACT_STRUCTURED'
+  | 'PING'
 
 export interface WorkerExtractDocxRequest {
   readonly protocolVersion: typeof WORKER_PROTOCOL_VERSION
@@ -63,6 +68,26 @@ export interface WorkerExtractPdfOcrRequest {
   }
 }
 
+export interface WorkerExtractStructuredRequest {
+  readonly protocolVersion: typeof WORKER_PROTOCOL_VERSION
+  readonly jobId: string
+  readonly type: 'EXTRACT_STRUCTURED'
+  readonly payload: {
+    readonly extractorId: string
+    readonly bytes: Uint8Array | Buffer
+    readonly filenameHint?: string
+    readonly mimeTypeHint?: string
+    readonly formatHint?: string
+    readonly options?: Record<string, unknown>
+    readonly limits?: {
+      readonly maxInputSizeBytes?: number
+      readonly maxOutputSizeBytes?: number
+      readonly timeoutMs?: number
+      readonly maxPages?: number
+    }
+  }
+}
+
 export interface WorkerPingRequest {
   readonly protocolVersion: typeof WORKER_PROTOCOL_VERSION
   readonly jobId: string
@@ -74,6 +99,7 @@ export type WorkerRequestMessage =
   | WorkerExtractXlsxRequest
   | WorkerExtractPptxRequest
   | WorkerExtractPdfOcrRequest
+  | WorkerExtractStructuredRequest
   | WorkerPingRequest
 
 export interface WorkerSuccessResponse {

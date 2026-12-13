@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { botIdSchema, APPROVED_BOT_TOOLS, type ApprovedBotTool } from './bots'
 import { SUPPORTED_PROVIDERS, type ProviderId } from './providers'
+import { SUPPORTED_DOCUMENT_FORMATS } from './knowledge-documents'
 
 // ============================================================================
 // Core Constants
@@ -19,6 +20,12 @@ export const CONVERSATION_IPC_CHANNELS = {
   GET_CLEAR_PREVIEW: 'conversation:get-clear-preview',
   DELETE: 'conversation:delete',
   GET_DELETION_PREVIEW: 'conversation:get-deletion-preview',
+  LIST_BRANCHES: 'conversation:list-branches',
+  CREATE_BRANCH: 'conversation:create-branch',
+  OPEN_BRANCH: 'conversation:open-branch',
+  RENAME_BRANCH: 'conversation:rename-branch',
+  GET_BRANCH_DELETION_PREVIEW: 'conversation:get-branch-deletion-preview',
+  DELETE_BRANCH: 'conversation:delete-branch',
   SEND_MESSAGE: 'conversation:send-message',
   RETRY_LAST_USER_MESSAGE: 'conversation:retry-last-user-message',
   CANCEL_GENERATION: 'conversation:cancel-generation',
@@ -61,7 +68,7 @@ export type MessageContentFormat = (typeof MESSAGE_CONTENT_FORMATS)[number]
 /**
  * Supported document formats for cited knowledge sources.
  */
-export const CITATION_FILE_TYPES = ['txt', 'md', 'pdf', 'docx', 'xlsx', 'pptx', 'csv'] as const
+export const CITATION_FILE_TYPES = SUPPORTED_DOCUMENT_FORMATS
 export type CitationFileType = (typeof CITATION_FILE_TYPES)[number]
 
 /**
@@ -170,8 +177,85 @@ export interface GetSegmentsRequest {
 export interface BotConversationWorkspaceDto {
   readonly conversation: ConversationDto
   readonly segments: readonly ConversationSegmentDto[]
+  readonly branches?: readonly ConversationBranchDto[]
   readonly messages: readonly MessageDto[]
   readonly recoveredFromMissingInvariant?: boolean
+}
+
+export interface ConversationBranchDto {
+  readonly id: string
+  readonly conversationId: string
+  readonly botId: string
+  readonly knowledgeBaseId: string
+  readonly parentBranchId: string | null
+  readonly forkMessageId: string
+  readonly forkMessageCreatedAt: number
+  readonly title: string
+  readonly messageCount: number
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface ConversationBranchWorkspaceDto {
+  readonly conversation: ConversationDto
+  readonly segments: readonly ConversationSegmentDto[]
+  readonly branches: readonly ConversationBranchDto[]
+  readonly activeBranch: ConversationBranchDto | null
+  readonly messages: readonly MessageDto[]
+}
+
+export interface ListBranchesRequest {
+  readonly conversationId: string
+}
+
+export interface CreateBranchRequest {
+  readonly conversationId: string
+  readonly parentBranchId?: string | null
+  readonly forkMessageId: string
+  readonly title: string
+}
+
+export interface OpenBranchRequest {
+  readonly conversationId: string
+  readonly branchId?: string | null
+}
+
+export interface RenameBranchRequest {
+  readonly conversationId: string
+  readonly branchId: string
+  readonly title: string
+}
+
+export interface GetBranchDeletionPreviewRequest {
+  readonly conversationId: string
+  readonly branchId: string
+}
+
+export interface DeleteBranchRequest {
+  readonly conversationId: string
+  readonly branchId: string
+}
+
+export interface DeleteBranchPreviewDto {
+  readonly branchId: string
+  readonly conversationId: string
+  readonly branchTitle: string
+  readonly totalBranchCount: number
+  readonly descendantBranchCount: number
+  readonly branchMessageCount: number
+  readonly agentRunCount: number
+  readonly toolEventCount: number
+  readonly isBlocked: boolean
+  readonly blockReason?: string
+}
+
+export interface DeleteBranchResultDto {
+  readonly success: boolean
+  readonly branchId: string
+  readonly conversationId: string
+  readonly deletedBranchIds: readonly string[]
+  readonly deletedMessagesCount: number
+  readonly detachedAgentRunsCount: number
 }
 
 /**
@@ -192,6 +276,8 @@ export interface ClearConversationPreviewDto {
   readonly botName: string
   readonly messageCount: number
   readonly segmentCount: number
+  readonly branchCount?: number
+  readonly branchMessageCount?: number
   readonly agentRunCount: number
   readonly toolEventCount: number
   readonly isBlocked: boolean
@@ -206,6 +292,7 @@ export interface ClearConversationResultDto {
   readonly conversation: ConversationDto
   readonly activeSegment: ConversationSegmentDto
   readonly deletedMessagesCount: number
+  readonly deletedBranchesCount?: number
   readonly preservedAgentRunsCount: number
 }
 
@@ -243,6 +330,8 @@ export interface CitationDto {
   readonly pageNumber: number | null
   readonly headingPath: readonly string[] | null
   readonly chunkIndex: number
+  readonly lineRange?: { readonly start: number; readonly end: number } | null
+  readonly locationLabel?: string | null
 }
 
 /**
@@ -404,6 +493,7 @@ export interface MessageDto {
   readonly id: string
   readonly conversationId: string
   readonly segmentId?: string | null
+  readonly branchId?: string | null
   readonly role: MessageRole
   readonly content: string
   readonly contentFormat: MessageContentFormat
@@ -417,6 +507,7 @@ export interface MessageDto {
  */
 export interface SendMessageRequest {
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly content: string
   readonly contentFormat?: MessageContentFormat
   readonly executionMode?: ExecutionMode
@@ -427,6 +518,7 @@ export interface SendMessageRequest {
  */
 export interface ListMessagesRequest {
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly limit?: number
   readonly offset?: number
 }
@@ -452,6 +544,7 @@ export interface DeleteConversationIpcRequest {
 export interface SendMessageIpcRequest {
   readonly requestId: string
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly content: string
   readonly contentFormat?: MessageContentFormat
   readonly executionMode?: ExecutionMode
@@ -463,6 +556,7 @@ export interface SendMessageIpcRequest {
 export interface RetryTurnIpcRequest {
   readonly requestId: string
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly messageId?: string
 }
 
@@ -498,6 +592,8 @@ export interface ResolvedCitationTargetDto {
   readonly pageNumber: number | null
   readonly headingPath: readonly string[] | null
   readonly chunkIndex: number
+  readonly lineRange?: { readonly start: number; readonly end: number } | null
+  readonly locationLabel?: string | null
 }
 
 // ============================================================================
@@ -510,6 +606,7 @@ export interface PublicStageChangeEvent {
   readonly requestId: string
   readonly botId: string
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly executionMode: ExecutionMode
   readonly sequenceNumber: number
   readonly timestamp: number
@@ -521,6 +618,7 @@ export interface PublicTextDeltaEvent {
   readonly requestId: string
   readonly botId: string
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly executionMode: ExecutionMode
   readonly sequenceNumber: number
   readonly timestamp: number
@@ -538,6 +636,7 @@ export interface PublicFinishEvent {
   readonly requestId: string
   readonly botId: string
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly executionMode: ExecutionMode
   readonly sequenceNumber: number
   readonly timestamp: number
@@ -555,6 +654,7 @@ export interface PublicErrorEvent {
   readonly requestId: string
   readonly botId: string
   readonly conversationId: string
+  readonly branchId?: string | null
   readonly executionMode: ExecutionMode
   readonly sequenceNumber: number
   readonly timestamp: number
@@ -595,11 +695,24 @@ export interface ConversationApi {
     onEvent?: (event: PublicConversationTurnEvent) => void
   ): Promise<ConversationTurnResultDto>
   retryLastUserMessage(
-    request: { conversationId: string; messageId?: string; requestId?: string },
+    request: {
+      conversationId: string
+      branchId?: string | null
+      messageId?: string
+      requestId?: string
+    },
     onEvent?: (event: PublicConversationTurnEvent) => void
   ): Promise<ConversationTurnResultDto>
   cancelGeneration(request: CancelGenerationIpcRequest | string): Promise<void>
   resolveCitation(request: ResolveCitationRequest): Promise<ResolvedCitationTargetDto>
+  listBranches?(request: ListBranchesRequest | string): Promise<readonly ConversationBranchDto[]>
+  createBranch?(request: CreateBranchRequest): Promise<ConversationBranchDto>
+  openBranch?(request: OpenBranchRequest): Promise<ConversationBranchWorkspaceDto>
+  renameBranch?(request: RenameBranchRequest): Promise<ConversationBranchDto>
+  getBranchDeletionPreview?(
+    request: GetBranchDeletionPreviewRequest
+  ): Promise<DeleteBranchPreviewDto>
+  deleteBranch?(request: DeleteBranchRequest): Promise<DeleteBranchResultDto>
 }
 
 // ============================================================================
@@ -755,7 +868,7 @@ export const citationDtoSchema = z
         message: 'fileName must be a simple filename without path separators.'
       }),
     fileType: z.enum(CITATION_FILE_TYPES, {
-      message: "fileType must be 'txt', 'md', 'pdf', 'docx', 'xlsx', or 'pptx'."
+      message: `fileType must be one of the supported canonical formats (${CITATION_FILE_TYPES.join(', ')}).`
     }),
     pageNumber: z
       .number()
@@ -775,7 +888,16 @@ export const citationDtoSchema = z
     chunkIndex: z
       .number()
       .int({ message: 'chunkIndex must be an integer.' })
-      .nonnegative({ message: 'chunkIndex must be a non-negative integer.' })
+      .nonnegative({ message: 'chunkIndex must be a non-negative integer.' }),
+    lineRange: z
+      .object({
+        start: z.number().int().positive(),
+        end: z.number().int().positive()
+      })
+      .strict()
+      .nullable()
+      .optional(),
+    locationLabel: z.string().trim().min(1).max(200).nullable().optional()
   })
   .strict()
 
@@ -887,7 +1009,16 @@ export const claimEvidenceReferenceSchema = z
     chunkIndex: z
       .number()
       .int({ message: 'chunkIndex must be an integer.' })
-      .nonnegative({ message: 'chunkIndex must be a non-negative integer.' })
+      .nonnegative({ message: 'chunkIndex must be a non-negative integer.' }),
+    lineRange: z
+      .object({
+        start: z.number().int().positive(),
+        end: z.number().int().positive()
+      })
+      .strict()
+      .nullable()
+      .optional(),
+    locationLabel: z.string().trim().min(1).max(200).nullable().optional()
   })
   .strict()
 
@@ -923,9 +1054,68 @@ export const messageMetadataSchema = z
 /**
  * Validates send message requests.
  */
+export const branchIdSchema = z
+  .string()
+  .uuid({ message: 'Invalid Branch ID: must be a valid RFC 4122 UUIDv4.' })
+
+export const BRANCH_TITLE_MAX_LENGTH = 120
+
+export const branchTitleSchema = z
+  .string()
+  .trim()
+  .min(1, { message: 'Branch title cannot be blank.' })
+  .max(BRANCH_TITLE_MAX_LENGTH, {
+    message: `Branch title cannot exceed ${BRANCH_TITLE_MAX_LENGTH} characters.`
+  })
+
+export const listBranchesRequestSchema = z
+  .object({
+    conversationId: conversationIdSchema
+  })
+  .strict()
+
+export const createBranchRequestSchema = z
+  .object({
+    conversationId: conversationIdSchema,
+    parentBranchId: branchIdSchema.nullable().optional().default(null),
+    forkMessageId: messageIdSchema,
+    title: branchTitleSchema
+  })
+  .strict()
+
+export const openBranchRequestSchema = z
+  .object({
+    conversationId: conversationIdSchema,
+    branchId: branchIdSchema.nullable().optional().default(null)
+  })
+  .strict()
+
+export const renameBranchRequestSchema = z
+  .object({
+    conversationId: conversationIdSchema,
+    branchId: branchIdSchema,
+    title: branchTitleSchema
+  })
+  .strict()
+
+export const getBranchDeletionPreviewRequestSchema = z
+  .object({
+    conversationId: conversationIdSchema,
+    branchId: branchIdSchema
+  })
+  .strict()
+
+export const deleteBranchRequestSchema = z
+  .object({
+    conversationId: conversationIdSchema,
+    branchId: branchIdSchema
+  })
+  .strict()
+
 export const sendMessageRequestSchema = z
   .object({
     conversationId: conversationIdSchema,
+    branchId: branchIdSchema.nullable().optional(),
     content: z
       .string()
       .trim()
@@ -948,6 +1138,7 @@ export const sendMessageRequestSchema = z
 export const listMessagesRequestSchema = z
   .object({
     conversationId: conversationIdSchema,
+    branchId: branchIdSchema.nullable().optional(),
     limit: z.number().int().positive().max(10000).optional(),
     offset: z.number().int().nonnegative().optional()
   })
@@ -1006,6 +1197,7 @@ export const sendMessageIpcRequestSchema = z
   .object({
     requestId: z.string().uuid({ message: 'requestId must be a valid UUIDv4 string.' }),
     conversationId: conversationIdSchema,
+    branchId: branchIdSchema.nullable().optional(),
     content: z
       .string()
       .trim()
@@ -1029,6 +1221,7 @@ export const retryTurnIpcRequestSchema = z
   .object({
     requestId: z.string().uuid({ message: 'requestId must be a valid UUIDv4 string.' }),
     conversationId: conversationIdSchema,
+    branchId: branchIdSchema.nullable().optional(),
     messageId: messageIdSchema.optional()
   })
   .strict()
@@ -1095,6 +1288,7 @@ export const messageDtoSchema = z
     id: messageIdSchema,
     conversationId: conversationIdSchema,
     segmentId: z.string().uuid().nullable().optional(),
+    branchId: branchIdSchema.nullable().optional(),
     role: messageRoleSchema,
     content: z.string(),
     contentFormat: messageContentFormatSchema,
@@ -1319,12 +1513,73 @@ export function toConversationSegmentDto(
   return conversationSegmentDtoSchema.parse(dto)
 }
 
+export interface ConversationBranchEntityLike {
+  id: string
+  conversation_id?: string
+  conversationId?: string
+  bot_id?: string
+  botId?: string
+  knowledge_base_id?: string
+  knowledgeBaseId?: string
+  parent_branch_id?: string | null
+  parentBranchId?: string | null
+  fork_message_id?: string
+  forkMessageId?: string
+  fork_message_created_at?: number
+  forkMessageCreatedAt?: number
+  title: string
+  message_count?: number
+  messageCount?: number
+  created_at?: number
+  createdAt?: number
+  updated_at?: number
+  updatedAt?: number
+}
+
+export function toConversationBranchDto(source: ConversationBranchEntityLike): ConversationBranchDto {
+  const conversationId = source.conversationId ?? source.conversation_id
+  const botId = source.botId ?? source.bot_id
+  const knowledgeBaseId = source.knowledgeBaseId ?? source.knowledge_base_id
+  const forkMessageId = source.forkMessageId ?? source.fork_message_id
+  const forkMessageCreatedAt = source.forkMessageCreatedAt ?? source.fork_message_created_at
+  const createdAt = source.createdAt ?? source.created_at
+  if (
+    !conversationId ||
+    !botId ||
+    !knowledgeBaseId ||
+    !forkMessageId ||
+    forkMessageCreatedAt === undefined ||
+    createdAt === undefined
+  ) {
+    throw new Error('Required fields missing when constructing ConversationBranchDto.')
+  }
+
+  return {
+    id: source.id,
+    conversationId,
+    botId,
+    knowledgeBaseId,
+    parentBranchId:
+      source.parentBranchId !== undefined
+        ? source.parentBranchId
+        : (source.parent_branch_id ?? null),
+    forkMessageId,
+    forkMessageCreatedAt,
+    title: source.title,
+    messageCount: Number(source.messageCount ?? source.message_count ?? 0),
+    createdAt,
+    updatedAt: source.updatedAt ?? source.updated_at ?? createdAt
+  }
+}
+
 export interface MessageEntityLike {
   id: string
   conversation_id?: string
   conversationId?: string
   segment_id?: string | null
   segmentId?: string | null
+  branch_id?: string | null
+  branchId?: string | null
   role: string
   content: string
   content_format?: string
@@ -1368,11 +1623,13 @@ export function toMessageDto(source: MessageEntityLike): MessageDto {
         : deserializeMessageTokenUsage(source.token_usage_json)
 
   const segmentId = source.segmentId !== undefined ? source.segmentId : (source.segment_id ?? null)
+  const branchId = source.branchId !== undefined ? source.branchId : (source.branch_id ?? null)
 
   const dto: MessageDto = {
     id: source.id,
     conversationId,
     segmentId,
+    branchId,
     role,
     content: source.content,
     contentFormat,

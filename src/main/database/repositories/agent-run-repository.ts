@@ -21,6 +21,7 @@ interface AgentRunRow {
   id: string
   bot_id: string
   conversation_id: string | null
+  branch_id?: string | null
   knowledge_base_id: string
   status: DbAgentRunStatus
   selected_model: string
@@ -66,6 +67,12 @@ export class AgentRunRepository {
 
     if (input.conversationId !== undefined && input.conversationId !== null) {
       this.validateUuid(input.conversationId, 'Conversation')
+    }
+    if (input.branchId !== undefined && input.branchId !== null) {
+      this.validateUuid(input.branchId, 'Branch')
+      if (!input.conversationId) {
+        throw new ValidationError('conversationId is required when branchId is provided.')
+      }
     }
 
     const trimmedModel = typeof input.selectedModel === 'string' ? input.selectedModel.trim() : ''
@@ -113,17 +120,30 @@ export class AgentRunRepository {
             `Conversation '${input.conversationId}' does not belong to Bot '${input.botId}' and Knowledge Base '${authoritativeKbId}'.`
           )
         }
+
+        if (input.branchId) {
+          const branchExists = this.db
+            .prepare('SELECT 1 FROM conversation_branches WHERE id = ? AND conversation_id = ?')
+            .get(input.branchId, input.conversationId)
+          if (!branchExists) {
+            throw new ValidationError(
+              `Conversation branch '${input.branchId}' does not belong to conversation '${input.conversationId}'.`
+            )
+          }
+        }
       }
 
       const id = input.id ?? randomUUID()
       const now = Date.now()
       const dbStatus = toDbAgentRunStatus(initialAppStatus)
+      const branchId = input.conversationId ? (input.branchId ?? null) : null
 
       const stmt = this.db.prepare(`
         INSERT INTO agent_runs (
           id,
           bot_id,
           conversation_id,
+          branch_id,
           knowledge_base_id,
           status,
           selected_model,
@@ -135,6 +155,7 @@ export class AgentRunRepository {
           @id,
           @bot_id,
           @conversation_id,
+          @branch_id,
           @knowledge_base_id,
           @status,
           @selected_model,
@@ -149,6 +170,7 @@ export class AgentRunRepository {
         id,
         bot_id: input.botId,
         conversation_id: input.conversationId ?? null,
+        branch_id: branchId,
         knowledge_base_id: authoritativeKbId,
         status: dbStatus,
         selected_model: trimmedModel,
@@ -162,6 +184,7 @@ export class AgentRunRepository {
         id,
         botId: input.botId,
         conversationId: input.conversationId ?? null,
+        branchId,
         status: initialAppStatus,
         selectedModel: trimmedModel,
         iterationCount: 0,
@@ -207,14 +230,29 @@ export class AgentRunRepository {
   ): AgentRunDto[] {
     this.validateUuid(conversationId, 'Conversation')
 
+    if (options?.branchId !== undefined && options.branchId !== null) {
+      this.validateUuid(options.branchId, 'Branch')
+    }
+
     const limit = Math.max(1, Math.min(options?.limit ?? 50, 100))
     const offset = Math.max(0, options?.offset ?? 0)
 
-    const rows = this.db
-      .prepare(
-        'SELECT * FROM agent_runs WHERE conversation_id = ? ORDER BY started_at DESC LIMIT ? OFFSET ?'
-      )
-      .all(conversationId, limit, offset) as AgentRunRow[]
+    let sql = 'SELECT * FROM agent_runs WHERE conversation_id = ?'
+    const params: unknown[] = [conversationId]
+
+    if (!options?.includeAllBranches) {
+      if (options?.branchId) {
+        sql += ' AND branch_id = ?'
+        params.push(options.branchId)
+      } else {
+        sql += ' AND branch_id IS NULL'
+      }
+    }
+
+    sql += ' ORDER BY started_at DESC LIMIT ? OFFSET ?'
+    params.push(limit, offset)
+
+    const rows = this.db.prepare(sql).all(...params) as AgentRunRow[]
 
     return rows.map((r) => this.mapRowToAgentRun(r))
   }
@@ -313,6 +351,7 @@ export class AgentRunRepository {
         id: row.id,
         botId: row.bot_id,
         conversationId: row.conversation_id,
+        branchId: row.branch_id ?? null,
         status: newStatus,
         selectedModel: row.selected_model,
         iterationCount: row.iteration_count,
@@ -367,6 +406,7 @@ export class AgentRunRepository {
         id: row.id,
         botId: row.bot_id,
         conversationId: row.conversation_id,
+        branchId: row.branch_id ?? null,
         status: currentStatus,
         selectedModel: row.selected_model,
         iterationCount: count,
@@ -417,6 +457,7 @@ export class AgentRunRepository {
       id: row.id,
       botId: row.bot_id,
       conversationId: row.conversation_id,
+      branchId: row.branch_id ?? null,
       status: toAppAgentRunStatus(row.status),
       selectedModel: row.selected_model,
       iterationCount: row.iteration_count,

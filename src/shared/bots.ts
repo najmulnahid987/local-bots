@@ -8,6 +8,7 @@ export const BOT_IPC_CHANNELS = {
   LIST: 'bot:list',
   GET: 'bot:get',
   CREATE: 'bot:create',
+  BRANCH: 'bot:branch',
   UPDATE: 'bot:update',
   ARCHIVE: 'bot:archive',
   UNARCHIVE: 'bot:unarchive',
@@ -113,6 +114,34 @@ export function getBotResponsePolicyMeta(policy: BotResponsePolicy): BotResponse
   return BOT_RESPONSE_POLICY_METADATA[policy]
 }
 
+// ============================================================================
+// Bot-File Access Modes & Connection Roles
+// ============================================================================
+
+export const BOT_FILE_ACCESS_MODES = ['all_kb_documents', 'selected_documents'] as const
+export type BotFileAccessMode = (typeof BOT_FILE_ACCESS_MODES)[number]
+export const DEFAULT_BOT_FILE_ACCESS_MODE: BotFileAccessMode = 'all_kb_documents'
+
+export const botFileAccessModeSchema = z.enum(BOT_FILE_ACCESS_MODES, {
+  message: 'File access mode must be all_kb_documents or selected_documents.'
+})
+
+export function isBotFileAccessMode(value: unknown): value is BotFileAccessMode {
+  return typeof value === 'string' && (BOT_FILE_ACCESS_MODES as readonly string[]).includes(value)
+}
+
+export function resolveBotFileAccessMode(value: unknown): BotFileAccessMode {
+  return isBotFileAccessMode(value) ? value : DEFAULT_BOT_FILE_ACCESS_MODE
+}
+
+export const BOT_FILE_CONNECTION_ROLES = ['standard', 'prioritized'] as const
+export type BotFileConnectionRole = (typeof BOT_FILE_CONNECTION_ROLES)[number]
+export const DEFAULT_BOT_FILE_CONNECTION_ROLE: BotFileConnectionRole = 'standard'
+
+export const botFileConnectionRoleSchema = z.enum(BOT_FILE_CONNECTION_ROLES, {
+  message: 'Connection role must be standard or prioritized.'
+})
+
 /**
  * Public, renderer-safe Data Transfer Object representing an AI Bot.
  * Excludes internal database internals, credential references, or vault paths.
@@ -121,12 +150,16 @@ export interface BotDto {
   readonly id: string
   readonly knowledgeBaseId: string
   readonly providerConnectionId: string | null
+  readonly parentBotId?: string | null
+  readonly parentBotNameSnapshot?: string | null
+  readonly branchedAt?: number | null
   readonly name: string
   readonly description: string
   readonly systemPrompt: string
   readonly modelId: string
   readonly status: BotStatus
   readonly responsePolicy: BotResponsePolicy
+  readonly fileAccessMode?: BotFileAccessMode
   readonly enabledTools: readonly ToolPermission[]
   readonly createdAt: number
   readonly updatedAt: number
@@ -143,8 +176,20 @@ export interface CreateBotRequest {
   readonly description?: string
   readonly systemPrompt?: string
   readonly responsePolicy?: BotResponsePolicy
+  readonly fileAccessMode?: BotFileAccessMode
   readonly providerConnectionId?: string | null
   readonly enabledTools?: readonly ToolPermission[]
+}
+
+/**
+ * Caller input for creating an independent child Bot branched from an existing Bot.
+ * Note: knowledgeBaseId is deliberately omitted; the Main process resolves it
+ * authoritatively from ActiveWorkspaceContext and verifies parentBotId ownership.
+ */
+export interface BranchBotRequest {
+  readonly parentBotId: string
+  readonly name: string
+  readonly copyFileConnections?: boolean
 }
 
 /**
@@ -157,6 +202,7 @@ export interface UpdateBotRequest {
   readonly description?: string
   readonly systemPrompt?: string
   readonly responsePolicy?: BotResponsePolicy
+  readonly fileAccessMode?: BotFileAccessMode
   readonly providerConnectionId?: string | null
   readonly modelId?: string
   readonly enabledTools?: readonly ToolPermission[]
@@ -192,6 +238,7 @@ export interface BotApi {
   list(options?: ListBotsRequest): Promise<readonly BotDto[]>
   get(botId: string): Promise<BotDto | null>
   create(request: CreateBotRequest): Promise<BotDto>
+  branch?(request: BranchBotRequest): Promise<BotDto>
   update(botId: string, request: UpdateBotRequest): Promise<BotDto>
   archive(botId: string): Promise<BotDto>
   unarchive(botId: string): Promise<BotDto>
@@ -265,7 +312,25 @@ export const createBotRequestSchema = z
       .optional()
       .default(null),
     responsePolicy: botResponsePolicySchema.optional().default(DEFAULT_BOT_RESPONSE_POLICY),
+    fileAccessMode: botFileAccessModeSchema.optional().default(DEFAULT_BOT_FILE_ACCESS_MODE),
     enabledTools: enabledToolsSchema.optional().default([])
+  })
+  .strict()
+
+/**
+ * Validates Bot branching requests.
+ * Requires a valid UUIDv4 parentBotId and valid trimmed child name (1-100 characters).
+ * Strictly rejects unrecognized properties (e.g. knowledgeBaseId, id, parentBotNameSnapshot, branchedAt).
+ */
+export const branchBotRequestSchema = z
+  .object({
+    parentBotId: botIdSchema,
+    name: z
+      .string()
+      .trim()
+      .min(1, { message: 'Bot name cannot be blank.' })
+      .max(100, { message: 'Bot name cannot exceed 100 characters.' }),
+    copyFileConnections: z.boolean().optional()
   })
   .strict()
 
@@ -305,6 +370,7 @@ export const updateBotRequestSchema = z
       .nullable()
       .optional(),
     responsePolicy: botResponsePolicySchema.optional(),
+    fileAccessMode: botFileAccessModeSchema.optional(),
     enabledTools: enabledToolsSchema.optional()
   })
   .strict()
@@ -316,6 +382,7 @@ export const updateBotRequestSchema = z
       data.modelId !== undefined ||
       data.providerConnectionId !== undefined ||
       data.responsePolicy !== undefined ||
+      data.fileAccessMode !== undefined ||
       data.enabledTools !== undefined,
     { message: 'At least one editable Bot field must be provided for update.' }
   )
@@ -343,6 +410,12 @@ export function toBotDto(input: {
   knowledge_base_id?: string
   providerConnectionId?: string | null
   provider_connection_id?: string | null
+  parentBotId?: string | null
+  parent_bot_id?: string | null
+  parentBotNameSnapshot?: string | null
+  parent_bot_name_snapshot?: string | null
+  branchedAt?: number | null
+  branched_at?: number | null
   name: string
   description?: string
   systemPrompt?: string
@@ -352,6 +425,8 @@ export function toBotDto(input: {
   status?: string
   responsePolicy?: string
   response_policy?: string
+  fileAccessMode?: string
+  file_access_mode?: string
   toolPermissions?: readonly string[]
   enabledTools?: readonly string[]
   tool_permissions_json?: string
@@ -383,17 +458,22 @@ export function toBotDto(input: {
 
   const status: BotStatus = input.status === 'archived' ? 'archived' : 'active'
   const responsePolicy = resolveBotResponsePolicy(input.responsePolicy ?? input.response_policy)
+  const fileAccessMode = resolveBotFileAccessMode(input.fileAccessMode ?? input.file_access_mode)
 
   return {
     id: input.id,
     knowledgeBaseId: kbId,
     providerConnectionId: input.providerConnectionId ?? input.provider_connection_id ?? null,
+    parentBotId: input.parentBotId ?? input.parent_bot_id ?? null,
+    parentBotNameSnapshot: input.parentBotNameSnapshot ?? input.parent_bot_name_snapshot ?? null,
+    branchedAt: input.branchedAt ?? input.branched_at ?? null,
     name: input.name,
     description: input.description ?? '',
     systemPrompt: input.systemPrompt ?? input.system_prompt ?? '',
     modelId: input.modelId ?? input.model_id ?? '',
     status,
     responsePolicy,
+    fileAccessMode,
     enabledTools: Object.freeze(tools),
     createdAt: input.createdAt ?? input.created_at ?? 0,
     updatedAt: input.updatedAt ?? input.updated_at ?? input.createdAt ?? input.created_at ?? 0

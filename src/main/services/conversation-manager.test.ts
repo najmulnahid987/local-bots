@@ -7,6 +7,7 @@ import { ConversationRepository } from '../database/repositories/conversation-re
 import { MessageRepository } from '../database/repositories/message-repository'
 import { BotRepository } from '../database/repositories/bot-repository'
 import { KnowledgeBaseRepository } from '../database/repositories/knowledge-base-repository'
+import { BotFileConnectionRepository } from '../database/repositories/bot-file-connection-repository'
 import { ActiveWorkspaceContext } from './active-workspace-context'
 import { ConversationManagerService, ConversationManagerError } from './conversation-manager'
 
@@ -772,6 +773,8 @@ describe('ConversationManagerService', () => {
         segmentCount: 1,
         agentRunCount: 1,
         toolEventCount: 0,
+        branchCount: 0,
+        branchMessageCount: 0,
         isBlocked: false
       })
 
@@ -828,6 +831,325 @@ describe('ConversationManagerService', () => {
       expect(() => manager.clearConversation(sessionId, kb2Opened.conversation.id)).toThrowError(
         ConversationManagerError
       )
+    })
+  })
+
+  describe('Phase 15.3: resolveCitation Bot-File authorization', () => {
+    it('37. blocks citation resolution when a source is not authorized under selected_documents or disconnected later', () => {
+      const connRepo = new BotFileConnectionRepository(dbContext.db)
+      const now = Date.now()
+      const source1Id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1'
+      const source2Id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2'
+      const chunk1Id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1'
+      const chunk2Id = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2'
+
+      dbContext.db
+        .prepare(
+          `INSERT INTO knowledge_sources (
+             id, knowledge_base_id, file_name, original_file_name, relative_file_path,
+             file_type, mime_type, file_size, content_hash, indexing_status, created_at, updated_at
+           ) VALUES (?, ?, 's1.md', 'Connected Citations.md', 'originals/s1.md', 'md', 'text/markdown', 100, ?, 'completed', ?, ?)`
+        )
+        .run(source1Id, kb1Id, 'a'.repeat(64), now, now)
+      dbContext.db
+        .prepare(
+          `INSERT INTO knowledge_sources (
+             id, knowledge_base_id, file_name, original_file_name, relative_file_path,
+             file_type, mime_type, file_size, content_hash, indexing_status, created_at, updated_at
+           ) VALUES (?, ?, 's2.md', 'Revoked Secret.md', 'originals/s2.md', 'md', 'text/markdown', 100, ?, 'completed', ?, ?)`
+        )
+        .run(source2Id, kb1Id, 'b'.repeat(64), now, now)
+
+      dbContext.db
+        .prepare(
+          `INSERT INTO knowledge_chunks (id, knowledge_base_id, source_id, chunk_index, content, page_number, token_count, metadata_json, created_at)
+           VALUES (?, ?, ?, 0, 'Chunk 1 content', 1, 5, '{"headingPath":["Intro"]}', ?)`
+        )
+        .run(chunk1Id, kb1Id, source1Id, now)
+      dbContext.db
+        .prepare(
+          `INSERT INTO knowledge_chunks (id, knowledge_base_id, source_id, chunk_index, content, page_number, token_count, metadata_json, created_at)
+           VALUES (?, ?, ?, 0, 'Chunk 2 secret', 2, 5, '{"headingPath":["Secrets"]}', ?)`
+        )
+        .run(chunk2Id, kb1Id, source2Id, now)
+
+      const conv = convRepo.getOrCreate({
+        botId: activeBotId,
+        knowledgeBaseId: kb1Id,
+        title: 'Citation Auth Thread'
+      })
+      const msg = msgRepo.create({
+        conversationId: conv.id,
+        botId: activeBotId,
+        knowledgeBaseId: kb1Id,
+        role: 'assistant',
+        content: 'Grounded response [1] [2]',
+        metadata: {
+          citations: [
+            {
+              citationNumber: 1,
+              sourceId: source1Id,
+              chunkId: chunk1Id,
+              fileName: 'Connected Citations.md',
+              fileType: 'md',
+              pageNumber: 1,
+              headingPath: ['Intro'],
+              chunkIndex: 0
+            },
+            {
+              citationNumber: 2,
+              sourceId: source2Id,
+              chunkId: chunk2Id,
+              fileName: 'Revoked Secret.md',
+              fileType: 'md',
+              pageNumber: 2,
+              headingPath: ['Secrets'],
+              chunkIndex: 0
+            }
+          ]
+        }
+      })
+
+      activeContext.activateWorkspace(sessionId, kb1Id)
+      botRepo.update(activeBotId, kb1Id, { fileAccessMode: 'selected_documents' })
+      connRepo.connect({
+        botId: activeBotId,
+        knowledgeBaseId: kb1Id,
+        sourceId: source1Id,
+        connectionRole: 'standard'
+      })
+      connRepo.connect({
+        botId: activeBotId,
+        knowledgeBaseId: kb1Id,
+        sourceId: source2Id,
+        connectionRole: 'standard'
+      })
+
+      // Both authorized initially
+      const resolved1 = manager.resolveCitation(sessionId, {
+        conversationId: conv.id,
+        messageId: msg.id,
+        citationNumber: 1
+      })
+      expect(resolved1.fileName).toBe('Connected Citations.md')
+
+      // Disconnecting source2 immediately blocks citation #2 without revealing metadata
+      connRepo.disconnect(activeBotId, source2Id, kb1Id)
+      expect(() =>
+        manager.resolveCitation(sessionId, {
+          conversationId: conv.id,
+          messageId: msg.id,
+          citationNumber: 2
+        })
+      ).toThrowError(expect.objectContaining({ code: 'CITATION_SOURCE_UNAVAILABLE' }))
+
+      // Citation #1 remains intact
+      expect(
+        manager.resolveCitation(sessionId, {
+          conversationId: conv.id,
+          messageId: msg.id,
+          citationNumber: 1
+        }).sourceId
+      ).toBe(source1Id)
+    })
+  })
+
+  describe('Phase 15.4: Conversation Branching Management & Clear Cascade', () => {
+    it('creates, lists, opens, renames, previews, and cascade-deletes branches while preserving Main Trunk', () => {
+      const opened = manager.openBotConversation(sessionId, activeBotId)
+      const convId = opened.conversation.id
+
+      const m1 = msgRepo.create({
+        conversationId: convId,
+        botId: activeBotId,
+        knowledgeBaseId: kb1Id,
+        role: 'user',
+        content: 'Main Q1'
+      })
+      const m2 = msgRepo.create({
+        conversationId: convId,
+        botId: activeBotId,
+        knowledgeBaseId: kb1Id,
+        role: 'assistant',
+        content: 'Main A1'
+      })
+      const m3PostFork = msgRepo.create({
+        conversationId: convId,
+        botId: activeBotId,
+        knowledgeBaseId: kb1Id,
+        role: 'user',
+        content: 'Main Q2 after fork'
+      })
+
+      const branchA = manager.createBranch(sessionId, {
+        conversationId: convId,
+        parentBranchId: null,
+        forkMessageId: m2.id,
+        title: 'Local SQLite Path'
+      })
+      expect(branchA.parentBranchId).toBeNull()
+      expect(branchA.forkMessageId).toBe(m2.id)
+
+      const a1 = msgRepo.create({
+        conversationId: convId,
+        botId: activeBotId,
+        knowledgeBaseId: kb1Id,
+        branchId: branchA.id,
+        role: 'user',
+        content: 'Branch A follow-up'
+      })
+
+      // Nested branch from branchA
+      const nestedA1 = manager.createBranch(sessionId, {
+        conversationId: convId,
+        parentBranchId: branchA.id,
+        forkMessageId: a1.id,
+        title: 'Deep Exploration'
+      })
+      msgRepo.create({
+        conversationId: convId,
+        botId: activeBotId,
+        knowledgeBaseId: kb1Id,
+        branchId: nestedA1.id,
+        role: 'assistant',
+        content: 'Deep Exploration Answer'
+      })
+
+      // Open Branch A -> sees M1, M2, A1 (excludes M3 and Deep Exploration)
+      const openedA = manager.openBranch(sessionId, {
+        conversationId: convId,
+        branchId: branchA.id
+      })
+      expect(openedA.activeBranch?.id).toBe(branchA.id)
+      expect(openedA.messages.map((m) => m.id)).toEqual([m1.id, m2.id, a1.id])
+      expect(openedA.branches).toHaveLength(2)
+
+      // Open Deep Exploration -> includes M1, M2, A1, Deep Exploration Answer
+      const openedNested = manager.openBranch(sessionId, {
+        conversationId: convId,
+        branchId: nestedA1.id
+      })
+      expect(openedNested.messages.map((m) => m.content)).toEqual([
+        'Main Q1',
+        'Main A1',
+        'Branch A follow-up',
+        'Deep Exploration Answer'
+      ])
+
+      // Rename branchA
+      const renamed = manager.renameBranch(sessionId, {
+        conversationId: convId,
+        branchId: branchA.id,
+        title: 'SQLite FTS5 Strategy'
+      })
+      expect(renamed.title).toBe('SQLite FTS5 Strategy')
+
+      // Blocked preview if branch subtree is busy
+      const busyPreview = manager.getBranchDeletionPreview(
+        sessionId,
+        { conversationId: convId, branchId: branchA.id },
+        { isGenerating: true }
+      )
+      expect(busyPreview.isBlocked).toBe(true)
+      expect(busyPreview.totalBranchCount).toBe(2)
+      expect(busyPreview.descendantBranchCount).toBe(1)
+      expect(busyPreview.branchMessageCount).toBe(2)
+
+      // Cascade delete branchA removes branchA + nestedA1 and their 2 messages, preserving M1..M3
+      const delRes = manager.deleteBranch(sessionId, {
+        conversationId: convId,
+        branchId: branchA.id
+      })
+      expect(delRes.deletedBranchIds).toEqual(expect.arrayContaining([branchA.id, nestedA1.id]))
+      expect(delRes.deletedMessagesCount).toBe(2)
+      expect(manager.listBranches(sessionId, convId)).toHaveLength(0)
+
+      const mainView = manager.openBranch(sessionId, { conversationId: convId, branchId: null })
+      expect(mainView.activeBranch).toBeNull()
+      expect(mainView.messages.map((m) => m.id)).toEqual([m1.id, m2.id, m3PostFork.id])
+    })
+
+    it('clearConversation reports branch stats in getClearPreview and removes all branches cleanly', () => {
+      const opened = manager.openBotConversation(sessionId, activeBotId)
+      const convId = opened.conversation.id
+
+      const m1 = msgRepo.create({
+        conversationId: convId,
+        botId: activeBotId,
+        knowledgeBaseId: kb1Id,
+        role: 'user',
+        content: 'Root'
+      })
+      const branch = manager.createBranch(sessionId, {
+        conversationId: convId,
+        parentBranchId: null,
+        forkMessageId: m1.id,
+        title: 'To Clear'
+      })
+      msgRepo.create({
+        conversationId: convId,
+        botId: activeBotId,
+        knowledgeBaseId: kb1Id,
+        branchId: branch.id,
+        role: 'assistant',
+        content: 'Branch response'
+      })
+
+      const preview = manager.getClearPreview(sessionId, convId)
+      expect(preview.messageCount).toBe(2)
+      expect(preview.branchCount).toBe(1)
+      expect(preview.branchMessageCount).toBe(1)
+
+      const clearRes = manager.clearConversation(sessionId, convId)
+      expect(clearRes.deletedMessagesCount).toBe(2)
+      expect(clearRes.deletedBranchesCount).toBe(1)
+      expect(manager.listBranches(sessionId, convId)).toHaveLength(0)
+    })
+
+    it('rejects cross-KB and archived-Bot branch mutations', () => {
+      const kb2Conv = convRepo.getOrCreate({
+        botId: kb2BotId,
+        knowledgeBaseId: kb2Id,
+        title: 'KB2 Conv'
+      })
+      const kb2Msg = msgRepo.create({
+        conversationId: kb2Conv.id,
+        botId: kb2BotId,
+        knowledgeBaseId: kb2Id,
+        role: 'user',
+        content: 'KB2 msg'
+      })
+
+      expect(() =>
+        manager.createBranch(sessionId, {
+          conversationId: kb2Conv.id,
+          parentBranchId: null,
+          forkMessageId: kb2Msg.id,
+          title: 'Cross KB'
+        })
+      ).toThrowError(expect.objectContaining({ code: 'CONVERSATION_NOT_FOUND' }))
+
+      const archivedConv = convRepo.getOrCreate({
+        botId: archivedBotId,
+        knowledgeBaseId: kb1Id,
+        title: 'Archived Conv'
+      })
+      const archMsg = msgRepo.create({
+        conversationId: archivedConv.id,
+        botId: archivedBotId,
+        knowledgeBaseId: kb1Id,
+        role: 'user',
+        content: 'Archived msg'
+      })
+
+      expect(() =>
+        manager.createBranch(sessionId, {
+          conversationId: archivedConv.id,
+          parentBranchId: null,
+          forkMessageId: archMsg.id,
+          title: 'On Archived Bot'
+        })
+      ).toThrowError(expect.objectContaining({ code: 'BOT_ARCHIVED' }))
     })
   })
 })

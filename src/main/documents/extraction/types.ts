@@ -240,6 +240,11 @@ export interface ExtractedDocumentBlock {
   readonly lineEnd?: number
 
   /**
+   * Optional rich universal source location coordinates (e.g. JSONPath, XPath, symbol, log, email, HTML).
+   */
+  readonly location?: import('../model/types').UniversalSourceLocation
+
+  /**
    * Specific attributes for 'heading' blocks.
    */
   readonly heading?: {

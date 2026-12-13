@@ -66,14 +66,86 @@
   stroke-linejoin: round;
   stroke-linecap: round;
   filter: drop-shadow(0 5px 9px rgba(89, 112, 177, 0.09));
-  transition: stroke 0.25s ease, fill 0.25s ease;
+  transition:
+    stroke 0.25s ease,
+    fill 0.25s ease;
 }
 
 .kb-canvas-spoke {
   stroke: #c5cedc;
   stroke-width: 1.6;
   stroke-linecap: round;
-  transition: stroke 0.25s ease, opacity 0.25s ease;
+  transition:
+    stroke 0.25s ease,
+    opacity 0.25s ease;
+}
+
+/* Additive Phase 15.6 Relationship Edges */
+.kb-canvas-lineage-edge {
+  stroke: #7e96eb;
+  stroke-width: 1.5;
+  stroke-dasharray: 5 4;
+  stroke-linecap: round;
+  opacity: 0.62;
+  transition:
+    stroke 0.18s ease,
+    stroke-width 0.18s ease,
+    opacity 0.18s ease;
+}
+
+.kb-canvas-lineage-edge.is-highlighted {
+  stroke: #4f6df0;
+  stroke-width: 2;
+  opacity: 0.95;
+}
+
+.kb-canvas-lineage-edge.is-dimmed {
+  opacity: 0.22;
+}
+
+.kb-canvas-lineage-arrow-fill {
+  fill: #7e96eb;
+  opacity: 0.72;
+}
+
+.kb-canvas-lineage-arrow-fill-active {
+  fill: #4f6df0;
+  opacity: 0.95;
+}
+
+.kb-canvas-file-edge {
+  stroke: #94a3b8;
+  stroke-width: 1.3;
+  stroke-dasharray: 2 4;
+  stroke-linecap: round;
+  opacity: 0.5;
+  transition:
+    stroke 0.18s ease,
+    stroke-width 0.18s ease,
+    opacity 0.18s ease;
+}
+
+.kb-canvas-file-edge.is-prioritized {
+  stroke: #5b78ec;
+  stroke-dasharray: 3.2 3;
+  opacity: 0.66;
+}
+
+.kb-canvas-file-edge.is-highlighted {
+  stroke: #4f6df0;
+  stroke-width: 1.9;
+  opacity: 0.92;
+}
+
+.kb-canvas-file-edge.is-dimmed {
+  opacity: 0.16;
+}
+
+.kb-canvas-bot-lineage-dot {
+  fill: #4f6df0;
+  stroke: #ffffff;
+  stroke-width: 1.3;
+  pointer-events: none;
 }
 
 /* Center Knowledge Base Hub */
@@ -104,7 +176,7 @@
 
 /* Canvas File Nodes */
 .kb-canvas-file-node {
-  cursor: grab;
+  cursor: pointer;
   outline: none;
   transition: filter 150ms ease;
 }
@@ -114,9 +186,12 @@
 }
 
 .kb-canvas-file-node:hover .kb-canvas-file-page,
-.kb-canvas-file-node:focus-visible .kb-canvas-file-page {
+.kb-canvas-file-node:focus-visible .kb-canvas-file-page,
+.kb-canvas-file-node.selected .kb-canvas-file-page,
+.kb-canvas-file-node.is-connected .kb-canvas-file-page {
   stroke: #4f70e8;
-  filter: drop-shadow(0 6px 14px rgba(79, 112, 232, 0.16));
+  stroke-width: 2.2;
+  filter: drop-shadow(0 6px 14px rgba(79, 112, 232, 0.2));
 }
 
 .kb-canvas-file-node:hover .kb-canvas-file-ext-bg {
@@ -175,7 +250,10 @@
   opacity: 0.8;
   transform-box: fill-box;
   transform-origin: center;
-  transition: transform 0.2s ease, opacity 0.2s ease, fill 0.2s ease;
+  transition:
+    transform 0.2s ease,
+    opacity 0.2s ease,
+    fill 0.2s ease;
 }
 
 .kb-canvas-bot-ring {
@@ -185,7 +263,10 @@
   opacity: 0.7;
   transform-box: fill-box;
   transform-origin: center;
-  transition: transform 0.2s ease, stroke 0.2s ease, opacity 0.2s ease;
+  transition:
+    transform 0.2s ease,
+    stroke 0.2s ease,
+    opacity 0.2s ease;
 }
 
 .kb-canvas-bot-core {
@@ -258,7 +339,9 @@
   stroke: #e1e7f0;
   stroke-width: 1;
   filter: drop-shadow(0 5px 10px rgba(38, 57, 91, 0.08));
-  transition: fill 0.2s ease, stroke 0.2s ease;
+  transition:
+    fill 0.2s ease,
+    stroke 0.2s ease;
 }
 
 .kb-canvas-bot-node:hover .kb-canvas-bot-label-bg,
@@ -372,7 +455,9 @@
   font-size: 11px;
   font-weight: 700;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .kb-canvas-zoom-btn:hover {
@@ -639,7 +724,9 @@
   padding: 4px 11px;
   border-radius: 999px;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .kb-canvas-selected-bot-overview-btn:hover {
@@ -657,7 +744,9 @@
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
 }
 
 .kb-canvas-selected-bot-close-btn:hover {
@@ -701,6 +790,331 @@
 
 .kb-canvas-selected-bot-body .chat-messages-container {
   padding: 12px 14px !important;
+}
+
+/* Phase 15.6 Compact Lineage, Branches, Files Drawer & Selected File Card */
+.kb-canvas-selected-bot-branch-btn {
+  border: 1px solid #dbe4f3;
+  background: #f8faff;
+  color: #3f5cd6;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease;
+}
+
+.kb-canvas-selected-bot-branch-btn:hover {
+  background: #eef2ff;
+  border-color: #bccaf2;
+}
+
+.kb-canvas-lineage-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+}
+
+.kb-canvas-lineage-parent-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-weight: 600;
+  color: #4f6df0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.kb-canvas-compact-meta-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.kb-canvas-meta-toggle-btn {
+  border: 1px solid var(--color-border);
+  background: var(--color-main-bg);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 8px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.kb-canvas-meta-toggle-btn:hover {
+  border-color: #9aace9;
+  color: var(--color-text-primary);
+}
+
+.kb-canvas-meta-chip {
+  font-size: 11px;
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+.kb-canvas-access-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: #eef2ff;
+  color: #4f6df0;
+}
+
+.kb-canvas-inline-drawer {
+  margin-top: 4px;
+  padding: 8px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.kb-canvas-branch-quick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kb-canvas-branch-quick-item {
+  border: 1px solid var(--color-border);
+  background: var(--color-main-bg);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: 11.5px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+}
+
+.kb-canvas-branch-quick-item:hover {
+  border-color: #9aace9;
+}
+
+.kb-canvas-branch-open-hint {
+  font-size: 10.5px;
+  color: #4f6df0;
+  font-weight: 600;
+}
+
+.kb-canvas-access-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kb-canvas-drawer-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.kb-canvas-mode-switch {
+  display: inline-flex;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.kb-canvas-mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+
+.kb-canvas-mode-btn.active {
+  background: #4f6df0;
+  color: #ffffff;
+}
+
+.kb-canvas-warning-box {
+  border: 1px solid #fcd34d;
+  background: rgba(254, 243, 199, 0.5);
+  color: #92400e;
+  border-radius: 8px;
+  padding: 7px 8px;
+  font-size: 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.kb-canvas-warning-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  line-height: 1.35;
+}
+
+.kb-canvas-warning-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.kb-canvas-file-card-body {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+}
+
+.kb-canvas-file-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+}
+
+.kb-canvas-empty-note {
+  font-size: 11.5px;
+  color: var(--color-text-secondary);
+  padding: 4px 0;
+}
+
+.kb-canvas-conn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.kb-canvas-conn-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-main-bg);
+}
+
+.kb-canvas-conn-target-btn,
+.kb-canvas-conn-filename {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--color-text-primary);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.kb-canvas-conn-target-btn {
+  cursor: pointer;
+}
+
+.kb-canvas-conn-target-btn:hover {
+  color: #4f6df0;
+}
+
+.kb-canvas-conn-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.kb-canvas-role-btn {
+  border: 1px solid var(--color-border);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+}
+
+.kb-canvas-role-btn.is-prioritized {
+  border-color: #93c5fd;
+  background: rgba(59, 130, 246, 0.12);
+  color: #2563eb;
+}
+
+.kb-canvas-icon-danger-btn {
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.kb-canvas-icon-danger-btn:hover {
+  background: rgba(239, 68, 68, 0.12);
+  color: #dc2626;
+}
+
+.kb-canvas-connect-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.kb-canvas-compact-select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  background: var(--color-main-bg);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: 11px;
+  padding: 0 6px;
+}
+
+.kb-canvas-role-select {
+  flex: 0 0 84px;
 }
 
 /* Loading, Empty, Error Overlays */
@@ -788,7 +1202,9 @@
   background: #ffffff;
   outline: none;
   box-shadow: 0 6px 20px rgba(34, 52, 78, 0.08);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
 .kb-canvas-qc-input::placeholder {
@@ -809,7 +1225,9 @@
   display: grid;
   place-items: center;
   border-radius: 99px;
-  transition: color 0.15s ease, background-color 0.15s ease;
+  transition:
+    color 0.15s ease,
+    background-color 0.15s ease;
 }
 
 .kb-canvas-qc-icon-btn:hover:not(:disabled) {
@@ -936,12 +1354,49 @@
     fill: #2c313c;
     stroke: #cbd5e1;
   }
+
+  :root:not([data-theme='light']) .kb-canvas-selected-bot-branch-btn {
+    background: #232836;
+    border-color: #36415c;
+    color: #93b4ff;
+  }
+
+  :root:not([data-theme='light']) .kb-canvas-access-badge {
+    background: rgba(99, 102, 241, 0.22);
+    color: #a5b4fc;
+  }
+
+  :root:not([data-theme='light']) .kb-canvas-warning-box {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(251, 191, 36, 0.45);
+    color: #fde68a;
+  }
+
+  :root:not([data-theme='light']) .kb-canvas-lineage-edge {
+    stroke: #818cf8;
+  }
+
+  :root:not([data-theme='light']) .kb-canvas-file-edge {
+    stroke: #64748b;
+  }
 }
 
 :root[data-theme='dark'] .kb-canvas-shell,
 :root[data-theme='dark'] .kb-canvas-area {
   background-color: var(--color-main-bg);
   background-image: radial-gradient(rgba(236, 236, 234, 0.14) 1.1px, transparent 1.3px);
+}
+
+:root[data-theme='dark'] .kb-canvas-selected-bot-branch-btn {
+  background: #232836;
+  border-color: #36415c;
+  color: #93b4ff;
+}
+
+:root[data-theme='dark'] .kb-canvas-warning-box {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(251, 191, 36, 0.45);
+  color: #fde68a;
 }
 
 /* Responsive adjustments */
@@ -978,7 +1433,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-
   .kb-canvas-hull,
   .kb-canvas-spoke,
   .kb-canvas-bot-core,

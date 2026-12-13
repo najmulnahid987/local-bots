@@ -344,18 +344,195 @@ export function detectHeaderRow(rows: readonly (readonly string[])[]): {
   }
 }
 
+export interface ExtractDelimitedTabularOptions {
+  readonly request: DocumentExtractionRequest
+  readonly context?: DocumentExtractionContext
+  readonly extractorOptions?: CsvExtractorOptions
+  readonly format: 'csv' | 'tsv'
+  readonly delimiter: string
+  readonly extractorMetadata: ExtractorMetadata
+}
+
+/**
+ * Shared RFC 4180 delimited-text extraction pipeline used by both CsvExtractor (',') and TsvExtractor ('\t').
+ */
+export function extractDelimitedTabularDocument(
+  params: ExtractDelimitedTabularOptions
+): DocumentExtractionResult {
+  const { request, context, extractorOptions, format, delimiter, extractorMetadata } = params
+  const label = format.toUpperCase()
+
+  if (context?.signal?.aborted) {
+    throw DocumentErrors.extractionCancelled()
+  }
+
+  if (!request.bytes || request.bytes.length === 0) {
+    throw DocumentErrors.extractionEmptyContent(`${label} document content is empty.`)
+  }
+
+  const { text, encoding } = decodeCsvBytes(request.bytes)
+  if (text.trim().length === 0) {
+    throw DocumentErrors.extractionEmptyContent(`${label} document contains no text content.`)
+  }
+
+  const parsed = parseRfc4180Csv(text, { delimiter })
+
+  if (parsed.rowCount === 0 || parsed.columnCount === 0) {
+    throw DocumentErrors.extractionNoTextContent(
+      `${label} document contains no readable rows or columns.`
+    )
+  }
+
+  const warnings: DocumentExtractionWarning[] = []
+
+  if (parsed.isRagged) {
+    warnings.push({
+      code: 'RAGGED_ROWS_DETECTED',
+      message: `${label} contains inconsistent column counts in rows: ${parsed.raggedRowIndices.slice(0, 10).join(', ')}${parsed.raggedRowIndices.length > 10 ? '...' : ''}. Shorter rows were padded to ${parsed.columnCount} columns.`
+    })
+  }
+
+  if (parsed.hasUnclosedQuote) {
+    warnings.push({
+      code: 'MALFORMED_CSV_UNCLOSED_QUOTE',
+      message: `${label} file contains an unclosed quotation mark. The unclosed field was recovered up to EOF without discarding records.`
+    })
+  }
+
+  const explicitHeader =
+    extractorOptions?.hasHeader !== undefined
+      ? extractorOptions.hasHeader
+      : request.options?.hasHeader !== undefined
+        ? Boolean(request.options.hasHeader)
+        : typeof request.metadata?.hasHeader === 'boolean'
+          ? (request.metadata.hasHeader as boolean)
+          : undefined
+
+  const heuristic = detectHeaderRowHeuristic(parsed.rows)
+
+  let headerState: 'known' | 'absent' | 'unknown'
+  let authoritativeHasHeader: boolean
+  let tableHeaders: string[]
+
+  if (explicitHeader === true) {
+    headerState = 'known'
+    authoritativeHasHeader = true
+    tableHeaders = parsed.rows.length > 0 ? [...parsed.rows[0]] : []
+  } else if (explicitHeader === false) {
+    headerState = 'absent'
+    authoritativeHasHeader = false
+    tableHeaders = []
+  } else {
+    headerState = 'unknown'
+    authoritativeHasHeader = false
+    tableHeaders = []
+  }
+
+  if (authoritativeHasHeader && parsed.cells.length > 0) {
+    for (const cell of parsed.cells[0]) {
+      ;(cell as { isHeader?: boolean }).isHeader = true
+    }
+  }
+
+  const sheetName = `${label} Document`
+  const sheetIndex = 1
+  const blocks: ExtractedDocumentBlock[] = []
+
+  blocks.push({
+    type: 'sheet_boundary',
+    text: `Sheet: ${sheetName}`,
+    sheet: {
+      name: sheetName,
+      index: sheetIndex
+    },
+    metadata: {
+      sheetIndex,
+      sheetName,
+      encoding,
+      delimiter
+    }
+  })
+
+  const rowLines: string[] = []
+  rowLines.push(`# Sheet: ${sheetName} (Sheet ${sheetIndex})`)
+  if (!authoritativeHasHeader) {
+    rowLines.push('# Header: None')
+  }
+
+  for (let rIdx = 0; rIdx < parsed.cells.length; rIdx++) {
+    const rowNum = rIdx + 1
+    const cellParts: string[] = []
+    for (const cell of parsed.cells[rIdx]) {
+      if (cell.value.trim().length > 0) {
+        cellParts.push(`${cell.coordinate}: ${cell.value}`)
+      }
+    }
+    if (cellParts.length > 0) {
+      rowLines.push(`Row ${rowNum} | ${cellParts.join(' | ')}`)
+    }
+  }
+
+  const formattedTableText = rowLines.join('\n')
+  const tableDataRows =
+    authoritativeHasHeader && parsed.rows.length > 1 ? parsed.rows.slice(1) : parsed.rows
+
+  blocks.push({
+    type: 'table',
+    text: formattedTableText,
+    table: {
+      headers: tableHeaders,
+      rows: tableDataRows,
+      caption: sheetName
+    },
+    sheet: {
+      name: sheetName,
+      index: sheetIndex
+    },
+    lineStart: 1,
+    lineEnd: parsed.rowCount,
+    metadata: {
+      sheetName,
+      sheetIndex,
+      isSpreadsheet: true,
+      delimiter,
+      headerState,
+      hasHeader: authoritativeHasHeader,
+      heuristicHeaderSuggestion: heuristic.suggestedHasHeader,
+      suggestedHeaders: heuristic.suggestedHeaders,
+      rowCount: parsed.rowCount,
+      columnCount: parsed.columnCount,
+      cells: parsed.cells
+    }
+  })
+
+  return {
+    format,
+    text: formattedTableText,
+    blocks,
+    metadata: {
+      encoding,
+      delimiter,
+      rowCount: parsed.rowCount,
+      columnCount: parsed.columnCount,
+      isRagged: parsed.isRagged,
+      sheetCount: 1,
+      headerState,
+      hasHeader: authoritativeHasHeader,
+      heuristicHeaderSuggestion: heuristic.suggestedHasHeader
+    },
+    warnings,
+    quality: {
+      fidelity: parsed.hasUnclosedQuote ? 'medium' : 'high',
+      isLossy: parsed.hasUnclosedQuote,
+      isOcr: false,
+      hasUnparsedElements: parsed.hasUnclosedQuote || parsed.isRagged
+    },
+    extractor: extractorMetadata
+  }
+}
+
 /**
  * High-fidelity, pure-JavaScript RFC 4180 CSV document extractor.
- *
- * Conforms to Step 11.7 requirements:
- * 1. RFC 4180 state-machine parsing with escaped quotes, commas, CRLF/LF, and multiline fields.
- * 2. Character encoding resilience: UTF-8, UTF-8 BOM, UTF-16LE, and UTF-16BE.
- * 3. Preserves sparse cell coordinates (A1, B2) without alignment drift.
- * 4. Preserves Bengali Unicode and Emojis verbatim.
- * 5. Detects and reports ragged rows without dropping data.
- * 6. Generates canonical UniversalTableBlock and sheet_boundary blocks.
- * 7. Emits structured text sections compatible with SpreadsheetChunker and FTS5 search.
- * 8. Strict non-authoritative header semantics: default extraction preserves first row as data.
  */
 export class CsvExtractor implements IDocumentExtractor {
   public readonly metadata: ExtractorMetadata = {
@@ -378,185 +555,13 @@ export class CsvExtractor implements IDocumentExtractor {
     context?: DocumentExtractionContext,
     options?: CsvExtractorOptions
   ): Promise<DocumentExtractionResult> {
-    if (context?.signal?.aborted) {
-      throw DocumentErrors.extractionCancelled()
-    }
-
-    if (!request.bytes || request.bytes.length === 0) {
-      throw DocumentErrors.extractionEmptyContent('CSV document content is empty.')
-    }
-
-    const { text, encoding } = decodeCsvBytes(request.bytes)
-    if (text.trim().length === 0) {
-      throw DocumentErrors.extractionEmptyContent('CSV document contains no text content.')
-    }
-
-    // 1. Parse CSV structure via RFC 4180 state machine
-    const parsed = parseRfc4180Csv(text)
-
-    if (parsed.rowCount === 0 || parsed.columnCount === 0) {
-      throw DocumentErrors.extractionNoTextContent(
-        'CSV document contains no readable rows or columns.'
-      )
-    }
-
-    const warnings: DocumentExtractionWarning[] = []
-
-    if (parsed.isRagged) {
-      warnings.push({
-        code: 'RAGGED_ROWS_DETECTED',
-        message: `CSV contains inconsistent column counts in rows: ${parsed.raggedRowIndices.slice(0, 10).join(', ')}${parsed.raggedRowIndices.length > 10 ? '...' : ''}. Shorter rows were padded to ${parsed.columnCount} columns.`
-      })
-    }
-
-    if (parsed.hasUnclosedQuote) {
-      warnings.push({
-        code: 'MALFORMED_CSV_UNCLOSED_QUOTE',
-        message:
-          'CSV file contains an unclosed quotation mark. The unclosed field was recovered up to EOF without discarding records.'
-      })
-    }
-
-    // 2. Resolve Header Semantics
-    // Priority: explicit options.hasHeader > request.options.hasHeader > request.metadata.hasHeader > default (undefined)
-    const explicitHeader =
-      options?.hasHeader !== undefined
-        ? options.hasHeader
-        : request.options?.hasHeader !== undefined
-          ? Boolean(request.options.hasHeader)
-          : typeof request.metadata?.hasHeader === 'boolean'
-            ? (request.metadata.hasHeader as boolean)
-            : undefined
-
-    const heuristic = detectHeaderRowHeuristic(parsed.rows)
-
-    let headerState: 'known' | 'absent' | 'unknown'
-    let authoritativeHasHeader: boolean
-    let tableHeaders: string[]
-
-    if (explicitHeader === true) {
-      headerState = 'known'
-      authoritativeHasHeader = true
-      tableHeaders = parsed.rows.length > 0 ? [...parsed.rows[0]] : []
-    } else if (explicitHeader === false) {
-      headerState = 'absent'
-      authoritativeHasHeader = false
-      tableHeaders = []
-    } else {
-      // Default: No explicit header configuration.
-      // Must preserve the first row as ordinary data.
-      // Do not silently infer a header.
-      headerState = 'unknown'
-      authoritativeHasHeader = false
-      tableHeaders = []
-    }
-
-    // Update cells isHeader flag if authoritative header is configured
-    if (authoritativeHasHeader && parsed.cells.length > 0) {
-      for (const cell of parsed.cells[0]) {
-        ;(cell as { isHeader?: boolean }).isHeader = true
-      }
-    }
-
-    // 3. Build structured blocks
-    const sheetName = 'CSV Document'
-    const sheetIndex = 1
-
-    const blocks: ExtractedDocumentBlock[] = []
-
-    // Sheet boundary block
-    blocks.push({
-      type: 'sheet_boundary',
-      text: `Sheet: ${sheetName}`,
-      sheet: {
-        name: sheetName,
-        index: sheetIndex
-      },
-      metadata: {
-        sheetIndex,
-        sheetName,
-        encoding
-      }
-    })
-
-    // Format section lines compatible with SpreadsheetChunker
-    const rowLines: string[] = []
-    rowLines.push(`# Sheet: ${sheetName} (Sheet ${sheetIndex})`)
-    if (!authoritativeHasHeader) {
-      rowLines.push('# Header: None')
-    }
-
-    for (let rIdx = 0; rIdx < parsed.cells.length; rIdx++) {
-      const rowNum = rIdx + 1
-      const cellParts: string[] = []
-      for (const cell of parsed.cells[rIdx]) {
-        if (cell.value.trim().length > 0) {
-          cellParts.push(`${cell.coordinate}: ${cell.value}`)
-        }
-      }
-      if (cellParts.length > 0) {
-        rowLines.push(`Row ${rowNum} | ${cellParts.join(' | ')}`)
-      }
-    }
-
-    const formattedTableText = rowLines.join('\n')
-
-    // When authoritative header is true, data rows are rows.slice(1).
-    // When authoritative header is false or unknown, all rows are preserved as data rows.
-    const tableDataRows =
-      authoritativeHasHeader && parsed.rows.length > 1 ? parsed.rows.slice(1) : parsed.rows
-
-    // Table block
-    blocks.push({
-      type: 'table',
-      text: formattedTableText,
-      table: {
-        headers: tableHeaders,
-        rows: tableDataRows,
-        caption: sheetName
-      },
-      sheet: {
-        name: sheetName,
-        index: sheetIndex
-      },
-      metadata: {
-        sheetName,
-        sheetIndex,
-        isSpreadsheet: true,
-        headerState,
-        hasHeader: authoritativeHasHeader,
-        heuristicHeaderSuggestion: heuristic.suggestedHasHeader,
-        suggestedHeaders: heuristic.suggestedHeaders,
-        rowCount: parsed.rowCount,
-        columnCount: parsed.columnCount,
-        cells: parsed.cells
-      }
-    })
-
-    const fullText = formattedTableText
-
-    return {
+    return extractDelimitedTabularDocument({
+      request,
+      context,
+      extractorOptions: options,
       format: 'csv',
-      text: fullText,
-      blocks,
-      metadata: {
-        encoding,
-        rowCount: parsed.rowCount,
-        columnCount: parsed.columnCount,
-        isRagged: parsed.isRagged,
-        sheetCount: 1,
-        headerState,
-        hasHeader: authoritativeHasHeader,
-        heuristicHeaderSuggestion: heuristic.suggestedHasHeader
-      },
-      warnings,
-      quality: {
-        fidelity: parsed.hasUnclosedQuote ? 'medium' : 'high',
-        isLossy: parsed.hasUnclosedQuote,
-        isOcr: false,
-        hasUnparsedElements: parsed.hasUnclosedQuote || parsed.isRagged
-      },
-      extractor: this.metadata
-    }
+      delimiter: ',',
+      extractorMetadata: this.metadata
+    })
   }
 }

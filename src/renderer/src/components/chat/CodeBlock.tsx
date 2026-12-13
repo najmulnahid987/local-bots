@@ -1,61 +1,11 @@
-import { ReactElement, useState, useMemo, memo, ReactNode } from 'react'
+import { ReactElement, useState, useMemo, memo } from 'react'
 import { Copy, Check, AlertCircle } from 'lucide-react'
-import Prism from 'prismjs'
-
-// Import core languages requested for syntax highlighting
-import 'prismjs/components/prism-typescript'
-import 'prismjs/components/prism-python'
-import 'prismjs/components/prism-java'
-import 'prismjs/components/prism-c'
-import 'prismjs/components/prism-cpp'
-import 'prismjs/components/prism-json'
-import 'prismjs/components/prism-bash'
-import 'prismjs/components/prism-sql'
-import 'prismjs/components/prism-markdown'
+import { highlightCodeSafely, resolvePrismLanguage } from '../../utils/prism-highlight'
 
 export interface CodeBlockProps {
   readonly code: string
   readonly language?: string
   readonly isGenerating?: boolean
-}
-
-const LANGUAGE_ALIASES: Record<string, string> = {
-  js: 'javascript',
-  ts: 'typescript',
-  py: 'python',
-  sh: 'bash',
-  shell: 'bash',
-  zsh: 'bash',
-  html: 'markup',
-  xml: 'markup',
-  svg: 'markup',
-  md: 'markdown',
-  cplusplus: 'cpp'
-}
-
-/**
- * Recursively converts Prism tokens into a pure React virtual DOM tree of <span> elements.
- * Critical Security Requirement: zero dangerouslySetInnerHTML usage.
- */
-function renderPrismTokens(tokens: (string | Prism.Token)[], keyPrefix = ''): ReactNode[] {
-  return tokens.map((token, index) => {
-    const key = `${keyPrefix}-${index}`
-    if (typeof token === 'string') {
-      return token
-    }
-
-    const content = Array.isArray(token.content)
-      ? renderPrismTokens(token.content, key)
-      : typeof token.content === 'object' && token.content !== null
-        ? renderPrismTokens([token.content as Prism.Token], key)
-        : String(token.content)
-
-    return (
-      <span key={key} className={`token ${token.type}`}>
-        {content}
-      </span>
-    )
-  })
 }
 
 /**
@@ -71,8 +21,7 @@ export const CodeBlock = memo(function CodeBlock({
   const [copyError, setCopyError] = useState<boolean>(false)
 
   const normalizedLang = language.trim().toLowerCase()
-  const canonicalLang = LANGUAGE_ALIASES[normalizedLang] || normalizedLang
-  const grammar = canonicalLang ? Prism.languages[canonicalLang] : undefined
+  const canonicalLang = resolvePrismLanguage(normalizedLang)
   const displayLang = normalizedLang || 'text'
 
   const highlightedContent = useMemo(() => {
@@ -80,18 +29,8 @@ export const CodeBlock = memo(function CodeBlock({
     if (isGenerating) {
       return code
     }
-    if (grammar) {
-      try {
-        const tokens = Prism.tokenize(code, grammar)
-        return renderPrismTokens(tokens, 'token')
-      } catch {
-        // Safe fallback to raw code on tokenizer error
-        return code
-      }
-    }
-    // Plain text fallback for missing or unknown language identifiers
-    return code
-  }, [code, grammar, isGenerating])
+    return highlightCodeSafely(code, normalizedLang)
+  }, [code, normalizedLang, isGenerating])
 
   const handleCopy = async (): Promise<void> => {
     try {

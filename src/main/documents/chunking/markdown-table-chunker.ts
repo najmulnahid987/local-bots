@@ -1,13 +1,6 @@
-/**
- * Estimates token count from text length using the model-agnostic heuristic:
- * tokenCount = Math.ceil(characterLength / 4).
- */
-export function estimateTokenCount(text: string): number {
-  if (!text || text.length === 0) {
-    return 0
-  }
-  return Math.max(1, Math.ceil(text.length / 4))
-}
+import { estimateTokenCount } from './token-estimator'
+
+export { estimateTokenCount }
 
 /**
  * Checks if a trimmed line is a GFM table delimiter row (e.g. |---|:---:|---:| or ---|---).

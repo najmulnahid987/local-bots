@@ -25,6 +25,8 @@ import type {
   PreviewPreservationSummaryDto
 } from '../../../../shared/knowledge-documents'
 import { formatBytes, formatCount } from '../../utils/formatters'
+import { extractChunkLocationMetadata } from '../../../../shared/citation-location'
+import { highlightCodeSafely } from '../../utils/prism-highlight'
 
 export interface DocumentPreviewModalProps {
   readonly isOpen: boolean
@@ -34,6 +36,8 @@ export interface DocumentPreviewModalProps {
   readonly targetChunkId?: string | null
   readonly targetPageNumber?: number | null
   readonly targetHeadingPath?: readonly string[] | null
+  readonly targetLineRange?: { readonly start: number; readonly end: number } | null
+  readonly targetLocationLabel?: string | null
   readonly citationNumber?: number | null
 }
 
@@ -47,6 +51,8 @@ export function DocumentPreviewModal({
   targetChunkId,
   targetPageNumber,
   targetHeadingPath,
+  targetLineRange,
+  targetLocationLabel,
   citationNumber
 }: DocumentPreviewModalProps): ReactElement | null {
   const [preview, setPreview] = useState<DocumentPreviewDto | null>(null)
@@ -98,7 +104,7 @@ export function DocumentPreviewModal({
         const data = await window.api.knowledgeDocuments.preview({
           knowledgeBaseId,
           sourceId,
-          maxChunks: targetChunkId ? 10 : 3
+          maxChunks: targetChunkId ? 50 : 3
         })
 
         if (!isCurrent) return
@@ -208,8 +214,150 @@ export function DocumentPreviewModal({
     }
   }
 
-  // Render individual canonical block safely (zero dangerous HTML)
+  // Render individual canonical block safely (zero dangerous HTML or code execution)
+  const isBlockTargeted = (block: PreviewBlockDto, blockLocationLabel: string | null): boolean => {
+    if (targetLineRange) {
+      const start = block.location?.lineStart ?? block.location?.declarationLineStart
+      const end = block.location?.lineEnd ?? block.location?.declarationLineEnd ?? start
+      if (typeof start === 'number' && typeof end === 'number') {
+        if (start <= targetLineRange.end && end >= targetLineRange.start) {
+          return true
+        }
+      }
+    }
+    if (
+      targetLocationLabel &&
+      blockLocationLabel &&
+      blockLocationLabel.toLowerCase().includes(targetLocationLabel.toLowerCase())
+    ) {
+      return true
+    }
+    return false
+  }
+
+  const renderBlockMetaHeader = (
+    block: PreviewBlockDto,
+    locationLabel: string | null,
+    isCited: boolean
+  ): ReactElement | null => {
+    const semRole =
+      block.location?.semanticRole ?? (block.metadata?.semanticRole as string | undefined)
+    const mimePartId =
+      block.location?.mimePartId ?? (block.metadata?.mimePartId as string | undefined)
+    const mimeType =
+      block.location?.mimeContentType ?? (block.metadata?.mimeContentType as string | undefined)
+    const isAttachment = Boolean(block.metadata?.isAttachment)
+    const logLevel = block.location?.logLevel ?? (block.metadata?.logLevel as string | undefined)
+
+    if (!locationLabel && !semRole && !mimePartId && !isAttachment && !logLevel && !isCited) {
+      return null
+    }
+
+    return (
+      <div
+        className="preview-block-provenance-row"
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          gap: '6px',
+          marginBottom: '4px',
+          fontSize: '11px',
+          color: '#64748b'
+        }}
+      >
+        {isCited && (
+          <span
+            className="chunk-cited-badge"
+            data-testid="block-cited-badge"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '3px',
+              backgroundColor: '#2563eb',
+              color: '#ffffff',
+              padding: '1px 6px',
+              borderRadius: '4px',
+              fontWeight: 600
+            }}
+          >
+            <Target size={11} aria-hidden="true" />
+            Cited {citationNumber ? `[${citationNumber}]` : ''}
+          </span>
+        )}
+        {semRole && (
+          <span className="preview-semantic-badge" style={{ fontFamily: 'monospace' }}>
+            &lt;{semRole}&gt;
+          </span>
+        )}
+        {logLevel && (
+          <span
+            className="preview-log-level-badge"
+            data-testid={`preview-log-level-${block.orderIndex}`}
+            style={{
+              fontWeight: 600,
+              padding: '1px 5px',
+              borderRadius: '3px',
+              backgroundColor:
+                logLevel.toUpperCase() === 'ERROR' || logLevel.toUpperCase() === 'FATAL'
+                  ? '#fee2e2'
+                  : logLevel.toUpperCase() === 'WARN'
+                    ? '#fef3c7'
+                    : '#e2e8f0',
+              color:
+                logLevel.toUpperCase() === 'ERROR' || logLevel.toUpperCase() === 'FATAL'
+                  ? '#991b1b'
+                  : '#334155'
+            }}
+          >
+            {logLevel.toUpperCase()}
+          </span>
+        )}
+        {mimePartId && (
+          <span
+            className="preview-mime-badge"
+            data-testid={`preview-mime-part-${block.orderIndex}`}
+          >
+            MIME Part {mimePartId}
+            {mimeType ? ` (${mimeType})` : ''}
+          </span>
+        )}
+        {isAttachment && (
+          <span
+            className="preview-attachment-badge"
+            data-testid={`preview-attachment-meta-${block.orderIndex}`}
+            style={{
+              backgroundColor: '#f1f5f9',
+              padding: '1px 6px',
+              borderRadius: '3px',
+              fontWeight: 500
+            }}
+          >
+            Attachment metadata (inert)
+          </span>
+        )}
+        {locationLabel && <span className="preview-block-location-label">{locationLabel}</span>}
+      </div>
+    )
+  }
+
   const renderBlock = (block: PreviewBlockDto): ReactElement => {
+    const fileType = preview?.fileType ?? 'txt'
+    const mergedMeta: Record<string, unknown> = {
+      ...(block.metadata ?? {}),
+      ...(block.location ?? {})
+    }
+    const locExtract = extractChunkLocationMetadata(
+      fileType,
+      mergedMeta,
+      block.location?.pageNumber ?? null,
+      block.location?.headingPath ?? null
+    )
+    const isCited = isBlockTargeted(block, locExtract.locationLabel)
+    const citedStyle = isCited
+      ? { borderLeft: '3px solid #2563eb', paddingLeft: '10px', backgroundColor: '#eff6ff' }
+      : undefined
+
     switch (block.type) {
       case 'heading': {
         const HeadingTag = `h${Math.min(6, Math.max(1, block.level ?? 1))}` as
@@ -217,9 +365,11 @@ export function DocumentPreviewModal({
         return (
           <div
             key={block.id}
-            className="preview-block preview-heading-block"
+            className={`preview-block preview-heading-block ${isCited ? 'is-cited-block' : ''}`}
             data-testid={`preview-block-${block.orderIndex}`}
+            style={citedStyle}
           >
+            {renderBlockMetaHeader(block, locExtract.locationLabel, isCited)}
             <HeadingTag className={`preview-heading heading-level-${block.level ?? 1}`}>
               {block.text}
             </HeadingTag>
@@ -227,28 +377,101 @@ export function DocumentPreviewModal({
         )
       }
 
-      case 'code':
+      case 'list': {
+        const ListTag = block.ordered ? 'ol' : 'ul'
         return (
           <div
             key={block.id}
-            className="preview-block preview-code-block"
+            className={`preview-block preview-list-block ${isCited ? 'is-cited-block' : ''}`}
             data-testid={`preview-block-${block.orderIndex}`}
+            style={citedStyle}
           >
+            {renderBlockMetaHeader(block, locExtract.locationLabel, isCited)}
+            {block.items && block.items.length > 0 ? (
+              <ListTag className="preview-list-items">
+                {block.items.map((item, idx) => (
+                  <li key={idx}>{item}</li>
+                ))}
+              </ListTag>
+            ) : (
+              <pre className="preview-paragraph-text" style={{ whiteSpace: 'pre-wrap' }}>
+                {block.text}
+              </pre>
+            )}
+          </div>
+        )
+      }
+
+      case 'code': {
+        const lang = block.language || fileType
+        const startLine = block.location?.lineStart ?? block.location?.declarationLineStart ?? 1
+        const codeLines = block.text.split('\n')
+        const isCodeOrStructuredDocument = [
+          'js',
+          'jsx',
+          'ts',
+          'tsx',
+          'py',
+          'sql',
+          'json',
+          'jsonl',
+          'xml',
+          'yaml',
+          'toml',
+          'ini',
+          'html'
+        ].includes(fileType)
+        const showLineNumbers = isCodeOrStructuredDocument || codeLines.length > 1
+
+        return (
+          <div
+            key={block.id}
+            className={`preview-block preview-code-block ${isCited ? 'is-cited-block' : ''}`}
+            data-testid={`preview-block-${block.orderIndex}`}
+            style={citedStyle}
+          >
+            {renderBlockMetaHeader(block, locExtract.locationLabel, isCited)}
             {block.language && <div className="preview-code-language">{block.language}</div>}
             <pre className="preview-code-content">
-              <code>{block.text}</code>
+              <code>
+                {showLineNumbers
+                  ? codeLines.map((line, i) => (
+                      <div key={i} className="preview-code-line">
+                        <span
+                          className="preview-code-line-number"
+                          style={{
+                            display: 'inline-block',
+                            minWidth: '34px',
+                            color: '#94a3b8',
+                            userSelect: 'none',
+                            paddingRight: '10px',
+                            textAlign: 'right'
+                          }}
+                        >
+                          {startLine + i}
+                        </span>
+                        <span>
+                          {isCodeOrStructuredDocument ? highlightCodeSafely(line, lang) : line}
+                        </span>
+                      </div>
+                    ))
+                  : block.text}
+              </code>
             </pre>
           </div>
         )
+      }
 
       case 'table':
         return (
           <div
             key={block.id}
-            className="preview-block preview-table-block"
+            className={`preview-block preview-table-block ${isCited ? 'is-cited-block' : ''}`}
             data-testid={`preview-block-${block.orderIndex}`}
+            style={citedStyle}
           >
-            <div className="preview-table-container">
+            {renderBlockMetaHeader(block, locExtract.locationLabel, isCited)}
+            <div className="preview-table-container" style={{ overflowX: 'auto' }}>
               <table className="preview-data-table">
                 {block.headers && block.headers.length > 0 && (
                   <thead>
@@ -315,16 +538,43 @@ export function DocumentPreviewModal({
           </div>
         )
 
-      default:
+      default: {
+        const isMonospaceFormat =
+          fileType === 'log' ||
+          fileType === 'json' ||
+          fileType === 'jsonl' ||
+          fileType === 'xml' ||
+          fileType === 'yaml' ||
+          fileType === 'toml' ||
+          fileType === 'ini'
         return (
           <div
             key={block.id}
-            className="preview-block preview-paragraph-block"
+            className={`preview-block preview-paragraph-block ${isCited ? 'is-cited-block' : ''}`}
             data-testid={`preview-block-${block.orderIndex}`}
+            style={citedStyle}
           >
-            <p className="preview-paragraph-text">{block.text}</p>
+            {renderBlockMetaHeader(block, locExtract.locationLabel, isCited)}
+            {isMonospaceFormat ? (
+              <pre
+                className={
+                  fileType === 'log' ? 'preview-log-content' : 'preview-structured-content'
+                }
+                style={{
+                  whiteSpace: 'pre-wrap',
+                  fontFamily: 'monospace',
+                  fontSize: '12.5px',
+                  margin: 0
+                }}
+              >
+                {fileType === 'log' ? block.text : highlightCodeSafely(block.text, fileType)}
+              </pre>
+            ) : (
+              <p className="preview-paragraph-text">{block.text}</p>
+            )}
           </div>
         )
+      }
     }
   }
 
@@ -645,9 +895,16 @@ export function DocumentPreviewModal({
                           ? chunk.chunkId === targetChunkId
                           : targetPageNumber !== null && targetPageNumber !== undefined
                             ? chunk.pageNumber === targetPageNumber
-                            : targetHeadingPath && targetHeadingPath.length > 0 && chunk.headingPath
-                              ? chunk.headingPath.join(' > ') === targetHeadingPath.join(' > ')
-                              : false
+                            : targetLineRange && chunk.lineRange
+                              ? chunk.lineRange.start <= targetLineRange.end &&
+                                chunk.lineRange.end >= targetLineRange.start
+                              : targetLocationLabel && chunk.locationLabel
+                                ? chunk.locationLabel === targetLocationLabel
+                                : targetHeadingPath &&
+                                    targetHeadingPath.length > 0 &&
+                                    chunk.headingPath
+                                  ? chunk.headingPath.join(' > ') === targetHeadingPath.join(' > ')
+                                  : false
 
                         return (
                           <div
@@ -693,6 +950,16 @@ export function DocumentPreviewModal({
                                   <BookOpen size={12} className="inline-icon" aria-hidden="true" />{' '}
                                   {preview.fileType === 'pptx' ? 'Slide' : 'Page'}{' '}
                                   {chunk.pageNumber}
+                                </span>
+                              )}
+
+                              {chunk.locationLabel && (
+                                <span
+                                  className="chunk-location-badge"
+                                  data-testid="chunk-location-label"
+                                  style={{ fontSize: '11px', color: '#475569' }}
+                                >
+                                  {chunk.locationLabel}
                                 </span>
                               )}
 

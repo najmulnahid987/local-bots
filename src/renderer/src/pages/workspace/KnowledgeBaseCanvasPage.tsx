@@ -3,13 +3,16 @@ import { useNavigate, useOutletContext } from 'react-router-dom'
 import { Bot, FilePlus2, Plus } from 'lucide-react'
 import type { WorkspaceOutletContext } from '../../components/kb/KnowledgeBaseWorkspaceLayout'
 import type { BotDto } from '../../../../shared/bots'
+import type { KnowledgeSourceDto } from '../../../../shared/knowledge-documents'
 import { useBots } from '../../hooks/useBots'
+import { useBotFileConnections } from '../../hooks/useBotFileConnections'
 import { useKnowledgeBaseOverview } from '../../hooks/useKnowledgeBaseOverview'
 import { useKnowledgeDocuments } from '../../hooks/useKnowledgeDocuments'
 import { CanvasViewport } from '../../components/kb/canvas/CanvasViewport'
 import { CanvasDetailsPanel } from '../../components/kb/canvas/CanvasDetailsPanel'
 import type { CanvasQuickPromptRequest } from '../../components/kb/canvas/CanvasSelectedBotCard'
 import { CreateBotModal } from '../../components/bots/CreateBotModal'
+import { BranchBotModal } from '../../components/bots/BranchBotModal'
 import { DocumentDuplicateModal } from '../../components/documents/DocumentDuplicateModal'
 
 export function KnowledgeBaseCanvasPage(): ReactElement {
@@ -25,10 +28,27 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
     isLoading: botsLoading,
     error: botsError,
     refresh: refreshBots,
-    createBot
+    createBot,
+    branchBot,
+    replaceBotLocal
   } = useBots({
     status: 'active',
     enabled: isWorkspaceActivated && !workspaceActivationError
+  })
+
+  const {
+    connections: fileConnections,
+    isMutating: fileConnectionsMutating,
+    error: fileConnectionsError,
+    refresh: refreshFileConnections,
+    connectFile,
+    disconnectFile,
+    updateConnectionRole,
+    setAccessMode: setFileAccessMode,
+    clearError: clearFileConnectionError
+  } = useBotFileConnections({
+    knowledgeBaseId: knowledgeBase.id,
+    enabled: isWorkspaceActivated && !workspaceActivationError && !withoutKnowledgeBase
   })
 
   const { overview, refresh: refreshOverview } = useKnowledgeBaseOverview(knowledgeBase.id)
@@ -46,6 +66,8 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
 
   const promptSeqRef = useRef<number>(0)
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null)
+  const [selectedFileId, setSelectedFileId] = useState<string | null>(null)
+  const [branchParentBot, setBranchParentBot] = useState<BotDto | null>(null)
   const [quickChatBotId, setQuickChatBotId] = useState<string | null>(null)
   const [pendingQuickPrompt, setPendingQuickPrompt] = useState<CanvasQuickPromptRequest | null>(
     null
@@ -54,6 +76,8 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
   if (knowledgeBase.id !== prevKbId) {
     setPrevKbId(knowledgeBase.id)
     setSelectedBotId(null)
+    setSelectedFileId(null)
+    setBranchParentBot(null)
     setQuickChatBotId(null)
     setPendingQuickPrompt(null)
   }
@@ -77,17 +101,28 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
   }
 
   const handleSelectCanvasBot = (bot: BotDto): void => {
+    setSelectedFileId(null)
     setSelectedBotId(bot.id)
     setQuickChatBotId(bot.id)
     setIsPanelOpen(true)
   }
 
   const handleSelectListBot = (bot: BotDto): void => {
+    setSelectedFileId(null)
     setSelectedBotId(bot.id)
     setIsPanelOpen(true)
   }
 
+  const handleSelectCanvasFile = (doc: KnowledgeSourceDto): void => {
+    if (withoutKnowledgeBase) return
+    setSelectedBotId(null)
+    setQuickChatBotId(null)
+    setSelectedFileId(doc.id)
+    setIsPanelOpen(true)
+  }
+
   const handleSendQuickChatPrompt = (bot: BotDto, text: string): void => {
+    setSelectedFileId(null)
     setSelectedBotId(bot.id)
     setIsPanelOpen(true)
     setQuickChatBotId(null)
@@ -98,10 +133,12 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
     })
   }
 
-  const handleOpenBotConversation = (bot: BotDto): void => {
+  const handleOpenBotConversation = (bot: BotDto, branchId?: string | null): void => {
+    setSelectedFileId(null)
     setSelectedBotId(bot.id)
     if (bot.status !== 'archived') {
-      navigate(`/knowledge-bases/${knowledgeBase.id}/bots/${bot.id}/conversations`)
+      const branchQuery = branchId ? `?branchId=${encodeURIComponent(branchId)}` : ''
+      navigate(`/knowledge-bases/${knowledgeBase.id}/bots/${bot.id}/conversations${branchQuery}`)
     }
   }
 
@@ -118,6 +155,12 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
   const combinedError = workspaceActivationError || botsError
   const isCanvasLoading = (!isWorkspaceActivated && !workspaceActivationError) || botsLoading
   const documentCount = overview?.documents.total ?? 0
+  const effectiveSelectedBotId =
+    selectedBotId && bots.some((b) => b.id === selectedBotId) ? selectedBotId : null
+  const effectiveSelectedFileId =
+    !withoutKnowledgeBase && selectedFileId && documents.some((d) => d.id === selectedFileId)
+      ? selectedFileId
+      : null
 
   return (
     <div className="kb-canvas-shell" data-testid="workspace-canvas-tab">
@@ -127,14 +170,17 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
         knowledgeBase={knowledgeBase}
         bots={bots}
         documents={documents}
+        connections={fileConnections}
         isLoading={isCanvasLoading}
         error={combinedError}
-        selectedBotId={selectedBotId}
+        selectedBotId={effectiveSelectedBotId}
+        selectedFileId={effectiveSelectedFileId}
         quickChatBotId={quickChatBotId}
         isPanelOpen={isPanelOpen}
         onTogglePanel={() => setIsPanelOpen((prev) => !prev)}
         onHoverBot={handleHoverCanvasBot}
         onSelectBot={handleSelectCanvasBot}
+        onSelectFile={handleSelectCanvasFile}
         onSendQuickChatPrompt={handleSendQuickChatPrompt}
         onOpenBotConversation={handleOpenBotConversation}
         onCloseQuickChat={() => setQuickChatBotId(null)}
@@ -232,7 +278,14 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
       {/* Right-Side Collapsible Details Panel */}
       <CanvasDetailsPanel
         bots={bots}
-        selectedBotId={selectedBotId}
+        documents={documents}
+        connections={fileConnections}
+        withoutKnowledgeBase={withoutKnowledgeBase}
+        isFileMutating={fileConnectionsMutating}
+        fileError={fileConnectionsError}
+        onClearFileError={clearFileConnectionError}
+        selectedBotId={effectiveSelectedBotId}
+        selectedFileId={effectiveSelectedFileId}
         pendingPrompt={pendingQuickPrompt}
         onPendingPromptHandled={(promptId) => {
           setPendingQuickPrompt((prev) => (prev?.id === promptId ? null : prev))
@@ -240,8 +293,18 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
         isOpen={isPanelOpen}
         onSelectBot={handleSelectListBot}
         onCloseSelectedBot={() => setSelectedBotId(null)}
+        onCloseSelectedFile={() => setSelectedFileId(null)}
+        onBranchBot={(parent) => setBranchParentBot(parent)}
         onOpenBotOverview={handleOpenBotConversation}
         onCreateBot={() => setIsCreateOpen(true)}
+        onConnectFile={connectFile}
+        onDisconnectFile={disconnectFile}
+        onUpdateConnectionRole={updateConnectionRole}
+        onSetFileAccessMode={async (req) => {
+          const res = await setFileAccessMode(req)
+          replaceBotLocal(res.bot)
+          return res
+        }}
       />
 
       {/* Create Bot Workflow Modal */}
@@ -253,6 +316,25 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
         withoutKnowledgeBase={withoutKnowledgeBase}
         onSuccess={() => {
           void refreshBots()
+          void refreshOverview()
+        }}
+      />
+
+      {/* Branch Bot Modal */}
+      <BranchBotModal
+        isOpen={Boolean(branchParentBot)}
+        parentBot={branchParentBot}
+        withoutKnowledgeBase={withoutKnowledgeBase}
+        branchBotFn={branchBot}
+        onClose={() => setBranchParentBot(null)}
+        onSuccess={(createdChild) => {
+          setSelectedFileId(null)
+          setSelectedBotId(createdChild.id)
+          setIsPanelOpen(true)
+          void refreshBots()
+          if (!withoutKnowledgeBase) {
+            void refreshFileConnections()
+          }
           void refreshOverview()
         }}
       />

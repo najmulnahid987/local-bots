@@ -21,6 +21,19 @@ import { DocxExtractor } from './docx/docx-extractor'
 import { XlsxExtractor } from './xlsx/xlsx-extractor'
 import { PptxExtractor } from './pptx/pptx-extractor'
 import { CsvExtractor } from './csv/csv-extractor'
+import { TsvExtractor } from './csv/tsv-extractor'
+import { HtmlExtractor } from './html/html-extractor'
+import { JsonExtractor } from './structured/json-extractor'
+import { JsonlExtractor } from './structured/jsonl-extractor'
+import { XmlExtractor } from './structured/xml-extractor'
+import { YamlExtractor } from './structured/yaml-extractor'
+import { TomlExtractor } from './structured/toml-extractor'
+import { IniExtractor } from './structured/ini-extractor'
+import { JsTsExtractor } from './code/js-ts-extractor'
+import { PythonExtractor } from './code/python-extractor'
+import { SqlExtractor } from './code/sql-extractor'
+import { LogExtractor } from './log/log-extractor'
+import { EmailExtractor } from './email/email-extractor'
 
 /**
  * Configuration options for DocumentExtractionService.
@@ -66,6 +79,19 @@ export class DocumentExtractionService {
       this.registry.register(new XlsxExtractor())
       this.registry.register(new PptxExtractor())
       this.registry.register(new CsvExtractor())
+      this.registry.register(new TsvExtractor())
+      this.registry.register(new HtmlExtractor())
+      this.registry.register(new JsonExtractor())
+      this.registry.register(new JsonlExtractor())
+      this.registry.register(new XmlExtractor())
+      this.registry.register(new YamlExtractor())
+      this.registry.register(new TomlExtractor())
+      this.registry.register(new IniExtractor())
+      this.registry.register(new JsTsExtractor())
+      this.registry.register(new PythonExtractor())
+      this.registry.register(new SqlExtractor())
+      this.registry.register(new LogExtractor())
+      this.registry.register(new EmailExtractor())
     }
 
     this.boundary = options?.boundary ?? new UtilityProcessExecutionBoundary()

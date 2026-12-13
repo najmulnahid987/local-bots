@@ -1493,6 +1493,97 @@ describe('Agent IPC Bridge & Preload Integration (Phase 8 Step 8.9)', () => {
       expect(normalized.retryable).toBe(false)
     })
 
+    it('3b. forwards optional branchId and includeAllBranches in dispatchTask and listRuns', async () => {
+      const { ipcRenderer } = await import('electron')
+      const agentsApi = createAgentsApi(ipcRenderer)
+
+      const { ConversationBranchRepository } =
+        await import('../database/repositories/conversation-branch-repository')
+      const msgRepo = new (
+        await import('../database/repositories/message-repository')
+      ).MessageRepository(dbContext.db)
+      const rootMsg = msgRepo.create({
+        conversationId: conv1Id,
+        botId: bot1Id,
+        knowledgeBaseId: kb1Id,
+        role: 'user',
+        content: 'Agent root'
+      })
+      const branch = new ConversationBranchRepository(dbContext.db).create({
+        conversationId: conv1Id,
+        botId: bot1Id,
+        knowledgeBaseId: kb1Id,
+        parentBranchId: null,
+        forkMessageId: rootMsg.id,
+        forkMessageCreatedAt: rootMsg.createdAt,
+        title: 'IPC Agent Branch'
+      })
+
+      const dispatchRes = await agentsApi.dispatchTask({
+        botId: bot1Id,
+        conversationId: conv1Id,
+        branchId: branch.id,
+        taskPrompt: 'Branch IPC task'
+      })
+      expect(dispatchRes.accepted).toBe(true)
+      expect(dispatchRes.branchId).toBe(branch.id)
+
+      const listRes = await agentsApi.listRuns({
+        conversationId: conv1Id,
+        branchId: branch.id
+      })
+      expect(Array.isArray(listRes.runs)).toBe(true)
+    })
+
+    it('3c. rejects invalid or cross-conversation branchId synchronously before workspace prompts or stream allocation', async () => {
+      const { ipcRenderer } = await import('electron')
+      const agentsApi = createAgentsApi(ipcRenderer)
+      const folderAuthSpy = vi.spyOn(folderService, 'requestWorkspaceAuthorization')
+      folderAuthSpy.mockClear()
+
+      const foreignMsg = msgRepo.create({
+        conversationId: conv2Id,
+        botId: bot2Id,
+        knowledgeBaseId: kb2Id,
+        role: 'user',
+        content: 'Foreign root'
+      })
+      const foreignBranch = new (
+        await import('../database/repositories/conversation-branch-repository')
+      ).ConversationBranchRepository(dbContext.db).create({
+        conversationId: conv2Id,
+        botId: bot2Id,
+        knowledgeBaseId: kb2Id,
+        parentBranchId: null,
+        forkMessageId: foreignMsg.id,
+        forkMessageCreatedAt: foreignMsg.createdAt,
+        title: 'Foreign Branch 3c'
+      })
+
+      await expect(
+        agentsApi.dispatchTask({
+          botId: bot1Id,
+          conversationId: conv1Id,
+          branchId: foreignBranch.id,
+          taskPrompt: 'Attempt forged branch task',
+          workspaceAccessRequested: true
+        })
+      ).rejects.toThrow(/CONVERSATION_MISMATCH|does not exist in conversation/i)
+
+      await expect(
+        agentsApi.dispatchTask({
+          botId: bot1Id,
+          conversationId: conv1Id,
+          branchId: randomUUID(),
+          taskPrompt: 'Attempt missing branch task',
+          workspaceAccessRequested: true
+        })
+      ).rejects.toThrow(/CONVERSATION_MISMATCH|does not exist in conversation/i)
+
+      expect(folderAuthSpy).not.toHaveBeenCalled()
+      expect(streamManager.getActiveStreamCount(mockWindow1)).toBe(0)
+    })
+
     it('4. registers failing handlers when agent subsystem fails to initialize', async () => {
       registerFailingAgentIpcHandlers(() => mockWindow1, 'Agent engine failed')
 

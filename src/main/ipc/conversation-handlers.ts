@@ -3,9 +3,13 @@ import {
   CONVERSATION_IPC_CHANNELS,
   type ConversationDto,
   type ConversationSegmentDto,
+  type ConversationBranchDto,
+  type ConversationBranchWorkspaceDto,
   type BotConversationWorkspaceDto,
   type ClearConversationPreviewDto,
   type ClearConversationResultDto,
+  type DeleteBranchPreviewDto,
+  type DeleteBranchResultDto,
   type MessageDto,
   type DeleteConversationResultDto,
   type ResolvedCitationTargetDto
@@ -28,6 +32,12 @@ import {
   conversationRetryIpcSchema,
   conversationCancelIpcSchema,
   conversationResolveCitationIpcSchema,
+  conversationListBranchesIpcSchema,
+  conversationCreateBranchIpcSchema,
+  conversationOpenBranchIpcSchema,
+  conversationRenameBranchIpcSchema,
+  conversationGetBranchDeletionPreviewIpcSchema,
+  conversationDeleteBranchIpcSchema,
   formatConversationIpcError,
   sanitizeConversationErrorMessage
 } from './conversation-validation'
@@ -185,7 +195,12 @@ export function registerConversationIpcHandlers(options: ConversationIpcHandlerO
         const conversationId = parsed.conversationId
         const limit = 'limit' in parsed ? parsed.limit : undefined
         const offset = 'offset' in parsed ? parsed.offset : undefined
-        return conversationManager.getMessages(sessionId, conversationId, { limit, offset })
+        const branchId = 'branchId' in parsed ? parsed.branchId : undefined
+        return conversationManager.getMessages(sessionId, conversationId, {
+          limit,
+          offset,
+          branchId
+        })
       } catch (err) {
         throw formatConversationIpcError(err)
       }
@@ -359,6 +374,129 @@ export function registerConversationIpcHandlers(options: ConversationIpcHandlerO
       }
     }
   )
+
+  // 10. List Conversation Branches
+  ipcMain.removeHandler(CONVERSATION_IPC_CHANNELS.LIST_BRANCHES)
+  ipcMain.handle(
+    CONVERSATION_IPC_CHANNELS.LIST_BRANCHES,
+    async (event, rawPayload: unknown): Promise<readonly ConversationBranchDto[]> => {
+      try {
+        const { sessionId } = assertAuthorizedSender(event)
+        const payload = validateConversationIpcPayload(
+          conversationListBranchesIpcSchema,
+          rawPayload
+        )
+        return conversationManager.listBranches(sessionId, payload.conversationId)
+      } catch (err) {
+        throw formatConversationIpcError(err)
+      }
+    }
+  )
+
+  // 11. Create Conversation Branch
+  ipcMain.removeHandler(CONVERSATION_IPC_CHANNELS.CREATE_BRANCH)
+  ipcMain.handle(
+    CONVERSATION_IPC_CHANNELS.CREATE_BRANCH,
+    async (event, rawPayload: unknown): Promise<ConversationBranchDto> => {
+      try {
+        const { sessionId } = assertAuthorizedSender(event)
+        const payload = validateConversationIpcPayload(
+          conversationCreateBranchIpcSchema,
+          rawPayload
+        )
+        return conversationManager.createBranch(sessionId, payload)
+      } catch (err) {
+        throw formatConversationIpcError(err)
+      }
+    }
+  )
+
+  // 12. Open Conversation Branch (resolves effective timeline)
+  ipcMain.removeHandler(CONVERSATION_IPC_CHANNELS.OPEN_BRANCH)
+  ipcMain.handle(
+    CONVERSATION_IPC_CHANNELS.OPEN_BRANCH,
+    async (event, rawPayload: unknown): Promise<ConversationBranchWorkspaceDto> => {
+      try {
+        const { sessionId } = assertAuthorizedSender(event)
+        const payload = validateConversationIpcPayload(conversationOpenBranchIpcSchema, rawPayload)
+        return conversationManager.openBranch(sessionId, payload)
+      } catch (err) {
+        throw formatConversationIpcError(err)
+      }
+    }
+  )
+
+  // 13. Rename Conversation Branch
+  ipcMain.removeHandler(CONVERSATION_IPC_CHANNELS.RENAME_BRANCH)
+  ipcMain.handle(
+    CONVERSATION_IPC_CHANNELS.RENAME_BRANCH,
+    async (event, rawPayload: unknown): Promise<ConversationBranchDto> => {
+      try {
+        const { sessionId } = assertAuthorizedSender(event)
+        const payload = validateConversationIpcPayload(
+          conversationRenameBranchIpcSchema,
+          rawPayload
+        )
+        return conversationManager.renameBranch(sessionId, payload)
+      } catch (err) {
+        throw formatConversationIpcError(err)
+      }
+    }
+  )
+
+  // 14. Get Branch Deletion Preview
+  ipcMain.removeHandler(CONVERSATION_IPC_CHANNELS.GET_BRANCH_DELETION_PREVIEW)
+  ipcMain.handle(
+    CONVERSATION_IPC_CHANNELS.GET_BRANCH_DELETION_PREVIEW,
+    async (event, rawPayload: unknown): Promise<DeleteBranchPreviewDto> => {
+      try {
+        const { sessionId } = assertAuthorizedSender(event)
+        const payload = validateConversationIpcPayload(
+          conversationGetBranchDeletionPreviewIpcSchema,
+          rawPayload
+        )
+        const subtreeIds = conversationManager.getBranchDeletionSubtreeIds(
+          sessionId,
+          payload.conversationId,
+          payload.branchId
+        )
+        return conversationManager.getBranchDeletionPreview(sessionId, payload, {
+          isGenerating: turnService.isBranchSubtreeBusy(payload.conversationId, subtreeIds),
+          isDeleting: turnService.isDeleting(payload.conversationId)
+        })
+      } catch (err) {
+        throw formatConversationIpcError(err)
+      }
+    }
+  )
+
+  // 15. Delete Conversation Branch (cascades to descendants)
+  ipcMain.removeHandler(CONVERSATION_IPC_CHANNELS.DELETE_BRANCH)
+  ipcMain.handle(
+    CONVERSATION_IPC_CHANNELS.DELETE_BRANCH,
+    async (event, rawPayload: unknown): Promise<DeleteBranchResultDto> => {
+      try {
+        const { sessionId } = assertAuthorizedSender(event)
+        const payload = validateConversationIpcPayload(
+          conversationDeleteBranchIpcSchema,
+          rawPayload
+        )
+        const subtreeIds = conversationManager.getBranchDeletionSubtreeIds(
+          sessionId,
+          payload.conversationId,
+          payload.branchId
+        )
+        turnService.acquireBranchDeletionLock(payload.conversationId, subtreeIds)
+        try {
+          return conversationManager.deleteBranch(sessionId, payload)
+        } finally {
+          turnService.releaseBranchDeletionLock(payload.conversationId, subtreeIds)
+        }
+      } catch (err) {
+        throw formatConversationIpcError(err)
+      }
+    }
+  )
 }
 
 /**
@@ -408,7 +546,13 @@ export function registerFailingConversationIpcHandlers(
     CONVERSATION_IPC_CHANNELS.SEND_MESSAGE,
     CONVERSATION_IPC_CHANNELS.RETRY_LAST_USER_MESSAGE,
     CONVERSATION_IPC_CHANNELS.CANCEL_GENERATION,
-    CONVERSATION_IPC_CHANNELS.RESOLVE_CITATION
+    CONVERSATION_IPC_CHANNELS.RESOLVE_CITATION,
+    CONVERSATION_IPC_CHANNELS.LIST_BRANCHES,
+    CONVERSATION_IPC_CHANNELS.CREATE_BRANCH,
+    CONVERSATION_IPC_CHANNELS.OPEN_BRANCH,
+    CONVERSATION_IPC_CHANNELS.RENAME_BRANCH,
+    CONVERSATION_IPC_CHANNELS.GET_BRANCH_DELETION_PREVIEW,
+    CONVERSATION_IPC_CHANNELS.DELETE_BRANCH
   ]
 
   for (const channel of channels) {

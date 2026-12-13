@@ -96,7 +96,7 @@ describe('DeletionService (Step 9.8)', () => {
     mockKbManager = {
       getDocumentsDirectory: vi.fn(() => docsDir),
       delete: vi.fn(async (id: string) => {
-        db.prepare('DELETE FROM knowledge_bases WHERE id = ?').run(id)
+        kbRepo.delete(id)
         const kbDir = path.join(docsDir, id)
         fs.rmSync(kbDir, { recursive: true, force: true })
         return { success: true, id, directoryCleaned: true, cleanupPending: false }
@@ -679,6 +679,91 @@ describe('DeletionService (Step 9.8)', () => {
       await expect(deletionService.getPreview('knowledge_base', nonExistent)).rejects.toThrow(
         /does not exist/
       )
+    })
+  })
+
+  describe('6. Phase 15.2: Parent-Child Bot Lineage Deletion Safety', () => {
+    it('deletes a parent Bot while preserving child Bots, their snapshots, conversations, and memories', async () => {
+      const f = createFullFixture()
+      const branchedAt = Date.now()
+      const childBot = botRepo.create({
+        knowledgeBaseId: f.kb1.id,
+        name: 'Alpha Child Bot',
+        modelId: 'test-model',
+        parentBotId: f.bot1.id,
+        parentBotNameSnapshot: f.bot1.name,
+        branchedAt
+      })
+      const childConv = conversationRepo.create({
+        knowledgeBaseId: f.kb1.id,
+        botId: childBot.id,
+        title: 'Alpha Child Conversation'
+      })
+      const childMsg = messageRepo.create({
+        knowledgeBaseId: f.kb1.id,
+        conversationId: childConv.id,
+        botId: childBot.id,
+        role: 'user',
+        content: 'Child message remains intact'
+      })
+      const childMem = botMemoryRepo.create({
+        botId: childBot.id,
+        knowledgeBaseId: f.kb1.id,
+        memoryType: 'user_note',
+        content: 'Child note remains intact'
+      })
+
+      const preview = await deletionService.getPreview('bot', f.bot1.id)
+      expect(
+        preview.warnings.some((w) => w.includes('child Bot(s) branched from this Bot will remain'))
+      ).toBe(true)
+
+      const result = await deletionService.deleteEntity({
+        entityType: 'bot',
+        entityId: f.bot1.id,
+        confirmName: f.bot1.name
+      })
+      expect(result.success).toBe(true)
+
+      // Parent deleted
+      expect(botRepo.getById(f.bot1.id, f.kb1.id)).toBeNull()
+
+      // Child preserved, parent_bot_id detached to NULL, snapshot & timestamp preserved
+      const survivingChild = botRepo.getById(childBot.id, f.kb1.id)
+      expect(survivingChild).not.toBeNull()
+      expect(survivingChild?.parentBotId).toBeNull()
+      expect(survivingChild?.parentBotNameSnapshot).toBe('Alpha Researcher')
+      expect(survivingChild?.branchedAt).toBe(branchedAt)
+
+      // Child conversation, message, and memory remain intact
+      expect(conversationRepo.getById(childConv.id, childBot.id, f.kb1.id)).not.toBeNull()
+      expect(messageRepo.getById(childMsg.id, childConv.id, childBot.id, f.kb1.id)).not.toBeNull()
+      expect(botMemoryRepo.listByBot(childBot.id, f.kb1.id).map((m) => m.id)).toContain(
+        childMem.id
+      )
+    })
+
+    it('deletes an entire Knowledge Base containing parent and child Bots cleanly', async () => {
+      const f = createFullFixture()
+      botRepo.create({
+        knowledgeBaseId: f.kb1.id,
+        name: 'Alpha Child Bot',
+        modelId: 'test-model',
+        parentBotId: f.bot1.id,
+        parentBotNameSnapshot: f.bot1.name,
+        branchedAt: Date.now()
+      })
+
+      const result = await deletionService.deleteEntity({
+        entityType: 'knowledge_base',
+        entityId: f.kb1.id,
+        confirmName: f.kb1.name
+      })
+      expect(result.success).toBe(true)
+      expect(db.prepare('SELECT id FROM knowledge_bases WHERE id = ?').get(f.kb1.id)).toBeUndefined()
+      expect(
+        db.prepare('SELECT COUNT(*) as c FROM bots WHERE knowledge_base_id = ?').get(f.kb1.id)
+      ).toEqual({ c: 0 })
     })
   })
 })

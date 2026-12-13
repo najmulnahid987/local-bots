@@ -10,6 +10,7 @@ import {
   type RetrievedChunk
 } from './bot-rag-service'
 import { estimateTokenCount } from '../documents/chunking/semantic-chunker'
+import { TokenEstimator } from '../documents/chunking/token-estimator'
 import { KnowledgeBaseOnlyPolicy } from './knowledge-base-only-policy'
 import type { BotMemoryContextSelectionResult } from './bot-memory-service'
 
@@ -95,31 +96,104 @@ interface ModelVisibleChunkItem {
   readonly pageNumber: number | null
   readonly headingPath: readonly string[] | null
   readonly chunkIndex: number
+  readonly location?: string
+  readonly provenance?: Readonly<Record<string, unknown>>
   readonly content: string
 }
 
-/**
- * Formats retrieved chunks into safe, injection-resilient <retrieved_context> block.
- */
-export function formatRetrievedContext(chunks: readonly RetrievedChunk[]): string {
-  if (chunks.length === 0) {
-    return ''
-  }
+export interface FormatRetrievedContextOptions {
+  /**
+   * Optional strict total formatted token budget (wrappers + citation metadata + location + provenance + content).
+   * Measured via TokenEstimator. When exceeded, optional provenance is compacted first, then trailing
+   * lower-ranked chunks are omitted, and finally the top chunk's content is trimmed so source identity
+   * and citation metadata remain intact without exceeding maxFormattedTokens.
+   */
+  readonly maxFormattedTokens?: number
+}
 
-  const modelVisibleItems: ModelVisibleChunkItem[] = chunks.map((chunk) => ({
+function serializeRetrievedItems(items: readonly ModelVisibleChunkItem[]): string {
+  const rawJson = JSON.stringify(items, null, 2)
+  const escapedJson = escapeXmlDelimiters(rawJson)
+  return `<retrieved_context>\n${escapedJson}\n</retrieved_context>`
+}
+
+function mapChunkToModelVisible(
+  chunk: RetrievedChunk,
+  includeProvenance: boolean
+): ModelVisibleChunkItem {
+  return {
     citationNumber: chunk.citationNumber,
     fileName: chunk.fileName,
     fileType: chunk.fileType,
     pageNumber: chunk.pageNumber,
     headingPath: chunk.headingPath,
     chunkIndex: chunk.chunkIndex,
+    ...(chunk.locationLabel ? { location: chunk.locationLabel } : {}),
+    ...(includeProvenance && chunk.provenance ? { provenance: chunk.provenance } : {}),
     content: chunk.content
-  }))
+  }
+}
 
-  const rawJson = JSON.stringify(modelVisibleItems, null, 2)
-  const escapedJson = escapeXmlDelimiters(rawJson)
+/**
+ * Formats retrieved chunks into safe, injection-resilient <retrieved_context> block.
+ */
+export function formatRetrievedContext(
+  chunks: readonly RetrievedChunk[],
+  options?: FormatRetrievedContextOptions
+): string {
+  if (chunks.length === 0) {
+    return ''
+  }
 
-  return `<retrieved_context>\n${escapedJson}\n</retrieved_context>`
+  const maxFormattedTokens = options?.maxFormattedTokens
+  const fullItems = chunks.map((chunk) => mapChunkToModelVisible(chunk, true))
+  const fullXml = serializeRetrievedItems(fullItems)
+
+  if (
+    maxFormattedTokens === undefined ||
+    !Number.isFinite(maxFormattedTokens) ||
+    maxFormattedTokens <= 0
+  ) {
+    return fullXml
+  }
+
+  if (TokenEstimator.estimate(fullXml).estimatedTokens <= maxFormattedTokens) {
+    return fullXml
+  }
+
+  // Pass 1: Keep citationNumber, fileName, fileType, location, and content, dropping bulky optional provenance map
+  for (let count = chunks.length; count >= 1; count--) {
+    const compactItems = chunks.slice(0, count).map((c) => mapChunkToModelVisible(c, false))
+    const candidate = serializeRetrievedItems(compactItems)
+    if (TokenEstimator.estimate(candidate).estimatedTokens <= maxFormattedTokens) {
+      return candidate
+    }
+  }
+
+  // Pass 2: Even single highest-ranked chunk exceeds maxFormattedTokens with framing -> trim top chunk content safely
+  const baseItem = mapChunkToModelVisible(chunks[0], false)
+  let lo = 0
+  let hi = baseItem.content.length
+  let best = serializeRetrievedItems([{ ...baseItem, content: '' }])
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2)
+    let cut = mid
+    if (cut > 0 && cut < baseItem.content.length) {
+      const code = baseItem.content.charCodeAt(cut - 1)
+      if (code >= 0xd800 && code <= 0xdbff) cut -= 1
+    }
+    const candidate = serializeRetrievedItems([
+      { ...baseItem, content: baseItem.content.slice(0, cut) }
+    ])
+    if (TokenEstimator.estimate(candidate).estimatedTokens <= maxFormattedTokens) {
+      best = candidate
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+
+  return best
 }
 
 /**

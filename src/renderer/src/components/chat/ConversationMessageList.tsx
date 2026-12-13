@@ -23,6 +23,7 @@ export interface ConversationMessageListProps {
   readonly onCitationClick?: (citation: CitationDto, messageId?: string) => void
   readonly activeTaskElement?: ReactElement | null
   readonly onSaveAsMemory?: (content: string) => void
+  readonly onBranchFromMessage?: (message: MessageDto) => void
 }
 
 const StreamingAssistantBubble = memo(function StreamingAssistantBubble({
@@ -117,7 +118,8 @@ export function ConversationMessageList({
   isArchived = false,
   onCitationClick,
   activeTaskElement,
-  onSaveAsMemory
+  onSaveAsMemory,
+  onBranchFromMessage
 }: ConversationMessageListProps): ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const bottomRef = useRef<HTMLDivElement | null>(null)
@@ -338,6 +340,7 @@ export function ConversationMessageList({
                 botName={botName}
                 onCitationClick={onCitationClick}
                 onSaveAsMemory={onSaveAsMemory}
+                onBranchFromMessage={onBranchFromMessage}
               />
             ))}
           </section>

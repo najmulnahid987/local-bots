@@ -208,9 +208,9 @@ describe('DocumentFileValidator (Phase 5 Step 5.3)', () => {
 
     it('1.6 rejects unsupported extensions with UNSUPPORTED_FILE_TYPE', async () => {
       const invalidFiles = [
-        'data.tsv',
+        'spreadsheet.ods',
         'report.doc',
-        'script.py',
+        'script.rb',
         'archive.zip',
         'image.png',
         'executable.exe',

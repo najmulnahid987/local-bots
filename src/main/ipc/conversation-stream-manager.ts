@@ -35,6 +35,7 @@ export interface ConversationStreamSession {
   readonly abortController: AbortController
   readonly port: MessagePortMainLike
   readonly conversationId: string
+  readonly branchId: string | null
   readonly botId: string
   readonly executionMode: 'chat'
   stage: StreamLifecycleStage
@@ -168,6 +169,7 @@ export class ConversationStreamManager {
     turnService: ConversationTurnService
   ): Promise<{ started: true }> {
     const { requestId, conversationId, content, contentFormat } = payload
+    const branchId = payload.branchId ?? null
 
     this.assertCapacity(window, requestId)
     const authoritativeBotId = this.resolveAuthoritativeBotId(conversationId)
@@ -182,6 +184,7 @@ export class ConversationStreamManager {
       abortController,
       port: port1,
       conversationId,
+      branchId,
       botId: authoritativeBotId,
       executionMode: 'chat',
       stage: 'preparing',
@@ -215,6 +218,7 @@ export class ConversationStreamManager {
       stage: 'preparing',
       requestId,
       conversationId,
+      branchId,
       botId: session.botId,
       executionMode: 'chat',
       sequenceNumber: session.sequenceNumber++,
@@ -238,6 +242,7 @@ export class ConversationStreamManager {
         sessionId,
         {
           conversationId,
+          branchId,
           content,
           contentFormat
         },
@@ -267,6 +272,7 @@ export class ConversationStreamManager {
     turnService: ConversationTurnService
   ): Promise<{ started: true }> {
     const { requestId, conversationId, messageId } = payload
+    const branchId = payload.branchId ?? null
 
     this.assertCapacity(window, requestId)
     const authoritativeBotId = this.resolveAuthoritativeBotId(conversationId)
@@ -281,6 +287,7 @@ export class ConversationStreamManager {
       abortController,
       port: port1,
       conversationId,
+      branchId,
       botId: authoritativeBotId,
       executionMode: 'chat',
       stage: 'preparing',
@@ -313,6 +320,7 @@ export class ConversationStreamManager {
       stage: 'preparing',
       requestId,
       conversationId,
+      branchId,
       botId: session.botId,
       executionMode: 'chat',
       sequenceNumber: session.sequenceNumber++,
@@ -334,6 +342,7 @@ export class ConversationStreamManager {
         sessionId,
         {
           conversationId,
+          branchId,
           messageId
         },
         { abortSignal: abortController.signal }
@@ -438,6 +447,7 @@ export class ConversationStreamManager {
       textDelta: batched,
       requestId: session.requestId,
       conversationId: session.conversationId,
+      branchId: session.branchId,
       botId: session.botId,
       executionMode: 'chat',
       sequenceNumber: session.sequenceNumber++,
@@ -472,6 +482,7 @@ export class ConversationStreamManager {
               stage: 'streaming',
               requestId,
               conversationId,
+              branchId: session.branchId,
               botId: session.botId,
               executionMode: 'chat',
               sequenceNumber: session.sequenceNumber++,
@@ -508,6 +519,7 @@ export class ConversationStreamManager {
             stage: 'finalizing',
             requestId,
             conversationId,
+            branchId: session.branchId,
             botId: session.botId,
             executionMode: 'chat',
             sequenceNumber: session.sequenceNumber++,
@@ -540,6 +552,7 @@ export class ConversationStreamManager {
             userMessage: turnResult?.userMessage,
             requestId,
             conversationId,
+            branchId: session.branchId,
             botId: session.botId,
             executionMode: 'chat',
             sequenceNumber: session.sequenceNumber++,
@@ -573,6 +586,7 @@ export class ConversationStreamManager {
             partialMessage: event.partialMessage,
             requestId,
             conversationId,
+            branchId: session.branchId,
             botId: session.botId,
             executionMode: 'chat',
             sequenceNumber: session.sequenceNumber++,
@@ -618,6 +632,7 @@ export class ConversationStreamManager {
         },
         requestId: session.requestId,
         conversationId: session.conversationId,
+        branchId: session.branchId,
         botId: session.botId,
         executionMode: 'chat',
         sequenceNumber: session.sequenceNumber++,
@@ -646,6 +661,7 @@ export class ConversationStreamManager {
           partialMessage: errorDto.partialMessage,
           requestId: session.requestId,
           conversationId: session.conversationId,
+          branchId: session.branchId,
           botId: session.botId,
           executionMode: 'chat',
           sequenceNumber: session.sequenceNumber++,

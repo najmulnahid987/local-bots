@@ -8,6 +8,10 @@ import {
   createProviderConnectionFixture
 } from '../database/testing/fixtures'
 import { ProviderConnectionRepository } from '../database/repositories/provider-connection-repository'
+import { ConversationRepository } from '../database/repositories/conversation-repository'
+import { BotMemoryRepository } from '../database/repositories/bot-memory-repository'
+import { BotFileConnectionRepository } from '../database/repositories/bot-file-connection-repository'
+import { KnowledgeSourceRepository } from '../database/repositories/knowledge-source-repository'
 import { ProviderRegistry } from '../providers/provider-registry'
 import { BotManagerService } from './bot-manager'
 import { ActiveWorkspaceContext } from './active-workspace-context'
@@ -636,6 +640,341 @@ describe('BotManagerService (Step 6.2)', () => {
           responsePolicy: 'invalid_policy' as never
         })
       ).toThrow(BotValidationError)
+    })
+  })
+
+  // ==========================================================================
+  // 8. Phase 15.2: Bot Branching & Lineage
+  // ==========================================================================
+
+  describe('8. Bot Branching & Lineage (Phase 15.2)', () => {
+    it('branches an independent child Bot with copied config, canonical conversation + segment, and zero memories', () => {
+      const convRepo = new ConversationRepository(testCtx.db)
+      const memRepo = new BotMemoryRepository(testCtx.db)
+      const managerWithConv = new BotManagerService({
+        botRepo: testCtx.botRepo,
+        kbRepo: testCtx.kbRepo,
+        connectionRepo,
+        conversationRepo: convRepo,
+        db: testCtx.db,
+        registry,
+        activeContext
+      })
+
+      const kb = createKnowledgeBaseFixture(testCtx.kbRepo, { name: 'Lineage KB' })
+      managerWithConv.activateWorkspace(sessionA, kb.id)
+
+      const parent = managerWithConv.createBot(sessionA, {
+        name: 'Lead Architect',
+        modelId: 'gpt-6-luna',
+        description: 'Reviews architecture docs',
+        systemPrompt: 'Always identify trade-offs.',
+        providerConnectionId: openAiConnId,
+        responsePolicy: 'strict_kb_only',
+        enabledTools: ['search_knowledge_base', 'prepare_report']
+      })
+
+      // Seed parent conversation message, memory, and agent run (must NOT be copied to child)
+      const parentConv = convRepo.getByBotId(parent.id, kb.id)!
+      testCtx.db
+        .prepare(
+          `INSERT INTO messages (id, conversation_id, segment_id, role, content, created_at)
+           VALUES ('msg-parent-1', ?, ?, 'user', 'Parent secret prompt', ?)`
+        )
+        .run(parentConv.id, parentConv.id, Date.now())
+
+      memRepo.create({
+        botId: parent.id,
+        knowledgeBaseId: kb.id,
+        memoryType: 'pinned_instruction',
+        content: 'Parent private memory'
+      })
+
+      testCtx.db
+        .prepare(
+          `INSERT INTO agent_runs (id, bot_id, conversation_id, knowledge_base_id, status, selected_model, started_at)
+           VALUES ('run-parent-1', ?, ?, ?, 'completed', 'gpt-6-luna', ?)`
+        )
+        .run(parent.id, parentConv.id, kb.id, Date.now())
+
+      const child = managerWithConv.branchBot(sessionA, {
+        parentBotId: parent.id,
+        name: 'Security Architect Branch'
+      })
+
+      expect(child.id).not.toBe(parent.id)
+      expect(child.knowledgeBaseId).toBe(kb.id)
+      expect(child.name).toBe('Security Architect Branch')
+      expect(child.parentBotId).toBe(parent.id)
+      expect(child.parentBotNameSnapshot).toBe('Lead Architect')
+      expect(child.branchedAt).toBeTypeOf('number')
+      expect(child.providerConnectionId).toBe(openAiConnId)
+      expect(child.modelId).toBe('gpt-6-luna')
+      expect(child.description).toBe('Reviews architecture docs')
+      expect(child.systemPrompt).toBe('Always identify trade-offs.')
+      expect(child.responsePolicy).toBe('strict_kb_only')
+      expect(child.enabledTools).toEqual(['search_knowledge_base', 'prepare_report'])
+
+      // Child has its own canonical conversation and initial segment, with 0 messages and 0 runs
+      const childConv = convRepo.getByBotId(child.id, kb.id)
+      expect(childConv).not.toBeNull()
+      expect(childConv?.id).not.toBe(parentConv.id)
+      const childSegments = convRepo.getSegments(childConv!.id)
+      expect(childSegments).toHaveLength(1)
+      expect(childSegments[0].segmentOrder).toBe(0)
+
+      const childMsgCount = testCtx.db
+        .prepare('SELECT COUNT(*) as c FROM messages WHERE conversation_id = ?')
+        .get(childConv!.id) as { c: number }
+      expect(childMsgCount.c).toBe(0)
+
+      const childRunCount = testCtx.db
+        .prepare('SELECT COUNT(*) as c FROM agent_runs WHERE bot_id = ?')
+        .get(child.id) as { c: number }
+      expect(childRunCount.c).toBe(0)
+
+      // Child starts with 0 memories
+      expect(memRepo.listByBot(child.id, kb.id)).toHaveLength(0)
+
+      // Editing parent does not mutate child, and editing child does not mutate parent
+      const updatedParent = managerWithConv.updateBot(sessionA, parent.id, {
+        name: 'Lead Architect v2',
+        systemPrompt: 'Parent changed instructions',
+        providerConnectionId: anthropicConnId,
+        modelId: 'claude-sonnet-5-5',
+        responsePolicy: 'general_ai_chat',
+        enabledTools: []
+      })
+      expect(updatedParent.name).toBe('Lead Architect v2')
+
+      const childAfterParentEdit = managerWithConv.getBotOrThrow(sessionA, child.id)
+      expect(childAfterParentEdit.systemPrompt).toBe('Always identify trade-offs.')
+      expect(childAfterParentEdit.modelId).toBe('gpt-6-luna')
+      expect(childAfterParentEdit.providerConnectionId).toBe(openAiConnId)
+      expect(childAfterParentEdit.responsePolicy).toBe('strict_kb_only')
+      expect(childAfterParentEdit.enabledTools).toEqual(['search_knowledge_base', 'prepare_report'])
+      expect(childAfterParentEdit.parentBotNameSnapshot).toBe('Lead Architect')
+
+      managerWithConv.updateBot(sessionA, child.id, {
+        systemPrompt: 'Focus purely on threat modeling',
+        responsePolicy: 'balanced_kb_first'
+      })
+      const parentAfterChildEdit = managerWithConv.getBotOrThrow(sessionA, parent.id)
+      expect(parentAfterChildEdit.systemPrompt).toBe('Parent changed instructions')
+      expect(parentAfterChildEdit.responsePolicy).toBe('general_ai_chat')
+    })
+
+    it('rejects cross-KB parent branching and missing parent IDs', () => {
+      const kb1 = createKnowledgeBaseFixture(testCtx.kbRepo, { name: 'KB Alpha' })
+      const kb2 = createKnowledgeBaseFixture(testCtx.kbRepo, { name: 'KB Beta' })
+
+      botManager.activateWorkspace(sessionA, kb1.id)
+      const parentKb1 = botManager.createBot(sessionA, {
+        name: 'Alpha Parent',
+        modelId: 'gpt-6-luna',
+        providerConnectionId: openAiConnId
+      })
+
+      botManager.activateWorkspace(sessionB, kb2.id)
+      expect(() =>
+        botManager.branchBot(sessionB, {
+          parentBotId: parentKb1.id,
+          name: 'Cross-KB Hijack'
+        })
+      ).toThrow(BotNotFoundError)
+
+      expect(() =>
+        botManager.branchBot(sessionB, {
+          parentBotId: '99999999-9999-4999-8999-999999999999',
+          name: 'Missing Parent'
+        })
+      ).toThrow(BotNotFoundError)
+    })
+
+    it('rolls back entire child Bot creation if canonical conversation initialization fails', () => {
+      const failingConvRepo = {
+        getOrCreate: () => {
+          throw new Error('Simulated conversation creation failure')
+        }
+      } as unknown as ConversationRepository
+
+      const txManager = new BotManagerService({
+        botRepo: testCtx.botRepo,
+        kbRepo: testCtx.kbRepo,
+        connectionRepo,
+        conversationRepo: failingConvRepo,
+        db: testCtx.db,
+        registry,
+        activeContext
+      })
+
+      const kb = createKnowledgeBaseFixture(testCtx.kbRepo, { name: 'Tx Rollback KB' })
+      txManager.activateWorkspace(sessionA, kb.id)
+      const parent = botManager.createBot(sessionA, {
+        name: 'Parent Tx',
+        modelId: 'gpt-6-luna',
+        providerConnectionId: openAiConnId
+      })
+
+      expect(() =>
+        txManager.branchBot(sessionA, {
+          parentBotId: parent.id,
+          name: 'Rolled Back Child'
+        })
+      ).toThrow(/Simulated conversation creation failure/)
+
+      const botsInKb = testCtx.botRepo.listByKnowledgeBase(kb.id)
+      expect(botsInKb).toHaveLength(1)
+      expect(botsInKb[0].id).toBe(parent.id)
+    })
+
+    it('copies fileAccessMode and respects default and explicit copyFileConnections behavior during branching', () => {
+      const sourceRepo = new KnowledgeSourceRepository(testCtx.db)
+      const fileConnRepo = new BotFileConnectionRepository(testCtx.db)
+      const kb = createKnowledgeBaseFixture(testCtx.kbRepo, { name: 'Branch File Access KB' })
+
+      const s1Id = '11111111-1111-4111-8111-aaaaaaaaaaa1'
+      const s2Id = '11111111-1111-4111-8111-aaaaaaaaaaa2'
+      const now = Date.now()
+      sourceRepo.create({
+        id: s1Id,
+        knowledge_base_id: kb.id,
+        file_name: 's1.md',
+        original_file_name: 'Primary Spec.md',
+        relative_file_path: 'originals/s1.md',
+        file_type: 'md',
+        mime_type: 'text/markdown',
+        file_size: 256,
+        content_hash: 'hash1'.padEnd(64, '0'),
+        indexing_status: 'completed',
+        created_at: now,
+        updated_at: now
+      })
+      sourceRepo.create({
+        id: s2Id,
+        knowledge_base_id: kb.id,
+        file_name: 's2.md',
+        original_file_name: 'Secondary Guide.md',
+        relative_file_path: 'originals/s2.md',
+        file_type: 'md',
+        mime_type: 'text/markdown',
+        file_size: 256,
+        content_hash: 'hash2'.padEnd(64, '0'),
+        indexing_status: 'completed',
+        created_at: now,
+        updated_at: now
+      })
+
+      botManager.activateWorkspace(sessionA, kb.id)
+
+      // 1. Parent with selected_documents: legacy { parentBotId, name } copies connections + roles by default
+      const selectedParent = botManager.createBot(sessionA, {
+        name: 'Selected Parent',
+        modelId: 'gpt-6-luna',
+        providerConnectionId: openAiConnId,
+        fileAccessMode: 'selected_documents'
+      })
+      fileConnRepo.connect({
+        botId: selectedParent.id,
+        knowledgeBaseId: kb.id,
+        sourceId: s1Id,
+        connectionRole: 'prioritized'
+      })
+      fileConnRepo.connect({
+        botId: selectedParent.id,
+        knowledgeBaseId: kb.id,
+        sourceId: s2Id,
+        connectionRole: 'standard'
+      })
+
+      const childSelectedDefault = botManager.branchBot(sessionA, {
+        parentBotId: selectedParent.id,
+        name: 'Child Default Copy'
+      })
+      expect(childSelectedDefault.fileAccessMode).toBe('selected_documents')
+      const copiedConns = fileConnRepo.listByBot(childSelectedDefault.id, kb.id)
+      expect(copiedConns).toHaveLength(2)
+      expect(copiedConns.find((c) => c.sourceId === s1Id)?.connectionRole).toBe('prioritized')
+      expect(copiedConns.find((c) => c.sourceId === s2Id)?.connectionRole).toBe('standard')
+
+      // Editing child's connections does not affect parent
+      fileConnRepo.disconnect(childSelectedDefault.id, s1Id, kb.id)
+      expect(fileConnRepo.listByBot(selectedParent.id, kb.id)).toHaveLength(2)
+
+      // 2. Explicit copyFileConnections: false skips copying even in selected_documents mode
+      const childNoCopy = botManager.branchBot(sessionA, {
+        parentBotId: selectedParent.id,
+        name: 'Child Opt Out',
+        copyFileConnections: false
+      })
+      expect(childNoCopy.fileAccessMode).toBe('selected_documents')
+      expect(fileConnRepo.listByBot(childNoCopy.id, kb.id)).toHaveLength(0)
+
+      // 3. Parent in all_kb_documents does not copy connections by default unless copyFileConnections: true
+      const allKbParent = botManager.createBot(sessionA, {
+        name: 'All KB Parent',
+        modelId: 'gpt-6-luna',
+        providerConnectionId: openAiConnId,
+        fileAccessMode: 'all_kb_documents'
+      })
+      fileConnRepo.connect({
+        botId: allKbParent.id,
+        knowledgeBaseId: kb.id,
+        sourceId: s1Id,
+        connectionRole: 'prioritized'
+      })
+
+      const childAllDefault = botManager.branchBot(sessionA, {
+        parentBotId: allKbParent.id,
+        name: 'All KB Child Default'
+      })
+      expect(childAllDefault.fileAccessMode).toBe('all_kb_documents')
+      expect(fileConnRepo.listByBot(childAllDefault.id, kb.id)).toHaveLength(0)
+
+      const childAllOptIn = botManager.branchBot(sessionA, {
+        parentBotId: allKbParent.id,
+        name: 'All KB Child Opt In',
+        copyFileConnections: true
+      })
+      expect(fileConnRepo.listByBot(childAllOptIn.id, kb.id)).toHaveLength(1)
+      expect(fileConnRepo.listByBot(childAllOptIn.id, kb.id)[0].connectionRole).toBe('prioritized')
+    })
+
+    it('rolls back entire child Bot creation when copying file connections fails', () => {
+      const failingConnRepo = {
+        copyConnectionsForBot: () => {
+          throw new Error('Simulated file connection copy failure')
+        }
+      } as unknown as BotFileConnectionRepository
+
+      const rollbackManager = new BotManagerService({
+        botRepo: testCtx.botRepo,
+        kbRepo: testCtx.kbRepo,
+        connectionRepo,
+        botFileConnectionRepo: failingConnRepo,
+        conversationRepo: new ConversationRepository(testCtx.db),
+        db: testCtx.db,
+        registry,
+        activeContext
+      })
+
+      const kb = createKnowledgeBaseFixture(testCtx.kbRepo, { name: 'Conn Rollback KB' })
+      rollbackManager.activateWorkspace(sessionA, kb.id)
+      const parent = rollbackManager.createBot(sessionA, {
+        name: 'Parent Conn Rollback',
+        modelId: 'gpt-6-luna',
+        providerConnectionId: openAiConnId,
+        fileAccessMode: 'selected_documents'
+      })
+
+      expect(() =>
+        rollbackManager.branchBot(sessionA, {
+          parentBotId: parent.id,
+          name: 'Rolled Back File Child'
+        })
+      ).toThrow(/Simulated file connection copy failure/)
+
+      expect(testCtx.botRepo.listByKnowledgeBase(kb.id).map((b) => b.id)).toEqual([parent.id])
     })
   })
 })

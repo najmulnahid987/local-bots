@@ -297,6 +297,12 @@ export class DeletionService {
       }
     ).c
 
+    const childBotCount = (
+      this.db
+        .prepare('SELECT COUNT(*) as c FROM bots WHERE parent_bot_id = ? AND knowledge_base_id = ?')
+        .get(botId, botRow.knowledge_base_id) as { c: number }
+    ).c
+
     const toolEventCount = (
       this.db
         .prepare(
@@ -367,6 +373,9 @@ export class DeletionService {
         'Parent Knowledge Base',
         'All shared source documents and FTS5 search indexes',
         'Sibling Bots in this Knowledge Base',
+        ...(childBotCount > 0
+          ? [`Direct child Bots (${childBotCount}) — preserved with historical lineage snapshot`]
+          : []),
         'Other Knowledge Bases and their Bots',
         'Shared AI provider connections'
       ],
@@ -375,6 +384,11 @@ export class DeletionService {
       blockReason,
       warnings: [
         'Deleting this Bot will permanently remove all of its conversations, messages, and saved memories.',
+        ...(childBotCount > 0
+          ? [
+              `${childBotCount} child Bot(s) branched from this Bot will remain active and independent, with their parent reference detached.`
+            ]
+          : []),
         'Shared documents and sibling Bots remain completely intact.'
       ]
     }
@@ -408,7 +422,14 @@ export class DeletionService {
       this.botManager.deleteBot(sessionId, botId)
     } else {
       this.db.transaction(() => {
-        this.db.prepare('DELETE FROM bots WHERE id = ?').run(botId)
+        this.db
+          .prepare(
+            'UPDATE bots SET parent_bot_id = NULL WHERE parent_bot_id = ? AND knowledge_base_id = ?'
+          )
+          .run(botId, preview.parentId)
+        this.db
+          .prepare('DELETE FROM bots WHERE id = ? AND knowledge_base_id = ?')
+          .run(botId, preview.parentId)
       })()
     }
 

@@ -1979,4 +1979,198 @@ describe('ConversationTurnService (Phase 7 Step 7.6B.3)', () => {
       retrieveSpy.mockRestore()
     })
   })
+
+  describe('Phase 15.4: Conversation Branch Turns, Concurrency Locks & Retry Isolation', () => {
+    it('uses effective branch timeline without sibling or post-fork leakage and permits concurrent turns across branches', async () => {
+      const m1 = msgRepo.create({
+        conversationId: convAId,
+        botId: botAId,
+        knowledgeBaseId: kbAId,
+        role: 'user',
+        content: 'Shared M1'
+      })
+      const m2 = msgRepo.create({
+        conversationId: convAId,
+        botId: botAId,
+        knowledgeBaseId: kbAId,
+        role: 'assistant',
+        content: 'Shared M2'
+      })
+
+      const { ConversationBranchRepository } =
+        await import('../database/repositories/conversation-branch-repository')
+      const branchRepo = new ConversationBranchRepository(db)
+      const branchA = branchRepo.create({
+        conversationId: convAId,
+        botId: botAId,
+        knowledgeBaseId: kbAId,
+        parentBranchId: null,
+        forkMessageId: m2.id,
+        forkMessageCreatedAt: m2.createdAt,
+        title: 'Branch A'
+      })
+      const branchB = branchRepo.create({
+        conversationId: convAId,
+        botId: botAId,
+        knowledgeBaseId: kbAId,
+        parentBranchId: null,
+        forkMessageId: m1.id,
+        forkMessageCreatedAt: m1.createdAt,
+        title: 'Branch B'
+      })
+
+      // Post-fork message on Main Trunk (must not appear in Branch A prompt)
+      msgRepo.create({
+        conversationId: convAId,
+        botId: botAId,
+        knowledgeBaseId: kbAId,
+        role: 'user',
+        content: 'Main post-fork secret'
+      })
+
+      const capturedPrompts: Array<{ branchId: string | null; contents: string[] }> = []
+      const branchExecService = {
+        streamPreparedTurn: vi.fn(
+          (prepared: {
+            branchId?: string | null
+            conversationMessages: Array<{ content: string }>
+          }) => {
+            capturedPrompts.push({
+              branchId: prepared.branchId ?? null,
+              contents: prepared.conversationMessages.map((h) => h.content)
+            })
+            return createMockExecutionStream({
+              delayMs: 25,
+              resultText: `Reply on ${prepared.branchId ?? 'main'}`,
+              events: [
+                { type: 'text_delta', textDelta: `Reply on ${prepared.branchId ?? 'main'}` },
+                {
+                  type: 'finish',
+                  finishReason: 'stop',
+                  totalTextLength: `Reply on ${prepared.branchId ?? 'main'}`.length,
+                  durationMs: 25,
+                  usage: { promptTokens: 5, completionTokens: 5, totalTokens: 10 }
+                }
+              ]
+            })
+          }
+        )
+      } as unknown as ConversationExecutionService
+
+      const branchTurnService = new ConversationTurnService({
+        db,
+        conversationRepo: convRepo,
+        messageRepo: msgRepo,
+        activeWorkspaceContext: activeContext,
+        conversationService,
+        executionService: branchExecService,
+        persistenceService
+      })
+
+      // Start concurrent turns on Branch A and Branch B inside the same canonical conversation
+      const streamA = branchTurnService.sendMessage(sessionId, {
+        conversationId: convAId,
+        branchId: branchA.id,
+        content: 'Branch A turn'
+      })
+      const streamB = branchTurnService.sendMessage(sessionId, {
+        conversationId: convAId,
+        branchId: branchB.id,
+        content: 'Branch B turn'
+      })
+
+      expect(branchTurnService.isGenerating(convAId, branchA.id)).toBe(true)
+      expect(branchTurnService.isGenerating(convAId, branchB.id)).toBe(true)
+      expect(branchTurnService.isGenerating(convAId, null)).toBe(false)
+
+      // Same branch second concurrent send must fail with CONCURRENT_TURN_ACTIVE
+      expect(() =>
+        branchTurnService.sendMessage(sessionId, {
+          conversationId: convAId,
+          branchId: branchA.id,
+          content: 'Duplicate branch A send'
+        })
+      ).toThrowError(expect.objectContaining({ code: 'CONCURRENT_TURN_ACTIVE' }))
+
+      for await (const ev of streamA) void ev
+      for await (const ev of streamB) void ev
+      const resA = await streamA.getResult()
+      const resB = await streamB.getResult()
+
+      expect(resA.userMessage.branchId).toBe(branchA.id)
+      expect(resA.assistantMessage.branchId).toBe(branchA.id)
+      expect(resB.userMessage.branchId).toBe(branchB.id)
+      expect(resB.assistantMessage.branchId).toBe(branchB.id)
+
+      const promptA = capturedPrompts.find((p) => p.branchId === branchA.id)!
+      expect(promptA.contents).toHaveLength(3)
+      expect(promptA.contents.slice(0, 2)).toEqual(['Shared M1', 'Shared M2'])
+      expect(promptA.contents[2]).toContain('Branch A turn')
+      expect(promptA.contents.join('\n')).not.toContain('Main post-fork secret')
+
+      const promptB = capturedPrompts.find((p) => p.branchId === branchB.id)!
+      expect(promptB.contents).toHaveLength(2)
+      expect(promptB.contents[0]).toBe('Shared M1')
+      expect(promptB.contents[1]).toContain('Branch B turn')
+
+      // Deleting lock on branchA blocks new sends on branchA while allowing branchB
+      branchTurnService.acquireBranchDeletionLock(convAId, [branchA.id])
+      try {
+        expect(() =>
+          branchTurnService.sendMessage(sessionId, {
+            conversationId: convAId,
+            branchId: branchA.id,
+            content: 'Blocked while deleting'
+          })
+        ).toThrow(ConversationTurnError)
+      } finally {
+        branchTurnService.releaseBranchDeletionLock(convAId, [branchA.id])
+      }
+    })
+
+    it('retries unanswered user message inside its own branch without leaking to Main Trunk', async () => {
+      const m1 = msgRepo.create({
+        conversationId: convAId,
+        botId: botAId,
+        knowledgeBaseId: kbAId,
+        role: 'user',
+        content: 'Main M1'
+      })
+      const { ConversationBranchRepository } =
+        await import('../database/repositories/conversation-branch-repository')
+      const branchRepo = new ConversationBranchRepository(db)
+      const branch = branchRepo.create({
+        conversationId: convAId,
+        botId: botAId,
+        knowledgeBaseId: kbAId,
+        parentBranchId: null,
+        forkMessageId: m1.id,
+        forkMessageCreatedAt: m1.createdAt,
+        title: 'Retry Branch'
+      })
+      const branchPrompt = msgRepo.create({
+        conversationId: convAId,
+        botId: botAId,
+        knowledgeBaseId: kbAId,
+        branchId: branch.id,
+        role: 'user',
+        content: 'Unanswered branch question'
+      })
+
+      const retryStream = turnService.retryLastUserMessage(sessionId, {
+        conversationId: convAId,
+        branchId: branch.id,
+        messageId: branchPrompt.id
+      })
+      for await (const ev of retryStream) void ev
+      const retryResult = await retryStream.getResult()
+
+      expect(retryResult.userMessage.id).toBe(branchPrompt.id)
+      expect(retryResult.assistantMessage.branchId).toBe(branch.id)
+      // Main Trunk must still only contain Main M1
+      expect(
+        msgRepo.listByConversation(convAId, botAId, kbAId, { branchId: null }).map((m) => m.id)
+      ).toEqual([m1.id])
+    })
+  })
 })

@@ -548,7 +548,7 @@ describe('Shared Conversation and Message Contracts (Step 7.1)', () => {
           headingPath: null,
           chunkIndex: 0
         })
-      ).toThrow(/fileType must be 'txt', 'md', 'pdf', 'docx', 'xlsx', or 'pptx'/)
+      ).toThrow(/fileType must be one of the supported canonical formats/)
     })
 
     it('32b. accepts docx file type in citation', () => {

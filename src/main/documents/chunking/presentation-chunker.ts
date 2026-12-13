@@ -7,7 +7,14 @@ import type {
   NonSearchableBlockDisposition,
   UniversalChunkingOptions
 } from './types'
-import { estimateTokenCount } from './chunking-utils'
+import {
+  buildPrimarySourceSpan,
+  buildRepeatedOverlapSourceSpan,
+  chunkTextSlice,
+  estimateTokenCount,
+  partitionBlockTextOffsets,
+  resolveEffectiveTokenBudget
+} from './chunking-utils'
 import {
   type DocumentSettingsProvider,
   DOCUMENT_SETTING_BOUNDS,
@@ -86,7 +93,8 @@ export class PresentationChunker {
     doc: UniversalDocument,
     options?: UniversalChunkingOptions
   ): ChunkingResult {
-    const chunkerVersion = '1.0.0'
+    const settings = this.settingsProvider.getSettings()
+    const chunkerVersion = settings.chunkerVersion
 
     if (!Array.isArray(doc.blocks)) {
       throw DocumentErrors.chunkingInvalidInput('Expected valid UniversalDocument with blocks.')
@@ -98,7 +106,6 @@ export class PresentationChunker {
       )
     }
 
-    const settings = this.settingsProvider.getSettings()
     const chunkTargetTokens = options?.chunkTargetTokens ?? settings.chunkTargetTokens
 
     if (
@@ -402,12 +409,21 @@ export class PresentationChunker {
         continue
       }
 
-      // Oversized slide: divide into multi-part chunks
+      // Oversized slide: divide into multi-part chunks with partitioned non-overlapping primary spans
       const paragraphs = bodyTextParts
         .join('\n\n')
         .split(/\n{2,}/)
         .map((p) => p.trim())
         .filter((p) => p.length > 0)
+
+      interface PendingSlidePart {
+        readonly content: string
+        readonly partNumber: number
+        readonly hasOverlap: boolean
+        readonly overlapTokens?: number
+      }
+
+      const pendingParts: PendingSlidePart[] = []
       let partNumber = 1
       let paraIdx = 0
 
@@ -432,10 +448,12 @@ export class PresentationChunker {
             .filter((l) => l.length > 0)
           let lineIdx = 0
           while (lineIdx < lines.length) {
+            const currentSliceHeader = `${baseHeader} (Part ${partNumber})`
             const chunkLines: string[] = []
-            let lineTokensAcc = partHeaderTokens
+            let lineTokensAcc = estimateTokenCount(currentSliceHeader)
+            const hasTableLinePrefix = Boolean(tableHeaderPrefix && lines[0].startsWith('|'))
 
-            if (tableHeaderPrefix && lines[0].startsWith('|')) {
+            if (hasTableLinePrefix && tableHeaderPrefix) {
               chunkLines.push(tableHeaderPrefix)
               lineTokensAcc += estimateTokenCount(tableHeaderPrefix)
             }
@@ -443,7 +461,46 @@ export class PresentationChunker {
             while (lineIdx < lines.length) {
               const line = lines[lineIdx]
               const lTokens = estimateTokenCount(line)
-              if (chunkLines.length > 0 && lineTokensAcc + lTokens > chunkTargetTokens) {
+              const prefixLineCount = hasTableLinePrefix ? 1 : 0
+              if (
+                chunkLines.length > prefixLineCount &&
+                lineTokensAcc + lTokens > chunkTargetTokens
+              ) {
+                break
+              }
+              if (
+                chunkLines.length === prefixLineCount &&
+                lineTokensAcc + lTokens > chunkTargetTokens
+              ) {
+                const { effectiveTargetTokens: lineBudget } = resolveEffectiveTokenBudget(
+                  chunkTargetTokens,
+                  chunkLines.length > 0
+                    ? `${currentSliceHeader}\n\n${chunkLines.join('\n')}`
+                    : currentSliceHeader,
+                  16
+                )
+                const lineSlices = chunkTextSlice(line, lineBudget, 0)
+                for (let sIdx = 0; sIdx < lineSlices.length; sIdx++) {
+                  const subHeader = `${baseHeader} (Part ${partNumber})`
+                  const subLines =
+                    sIdx === 0 && chunkLines.length > 0
+                      ? [...chunkLines, lineSlices[sIdx].content]
+                      : hasTableLinePrefix && tableHeaderPrefix
+                        ? [tableHeaderPrefix, lineSlices[sIdx].content]
+                        : [lineSlices[sIdx].content]
+                  pendingParts.push({
+                    content: `${subHeader}\n\n${subLines.join('\n')}`,
+                    partNumber,
+                    hasOverlap: Boolean(hasTableLinePrefix && partNumber > 1 && tableHeaderPrefix),
+                    overlapTokens:
+                      hasTableLinePrefix && partNumber > 1 && tableHeaderPrefix
+                        ? estimateTokenCount(tableHeaderPrefix)
+                        : undefined
+                  })
+                  partNumber++
+                }
+                lineIdx++
+                chunkLines.length = 0
                 break
               }
               chunkLines.push(line)
@@ -451,23 +508,19 @@ export class PresentationChunker {
               lineIdx++
             }
 
-            const sliceText = `${baseHeader} (Part ${partNumber})\n\n${chunkLines.join('\n')}`
-            chunks.push({
-              chunkIndex: currentIndex++,
-              content: sliceText,
-              tokenCount: estimateTokenCount(sliceText),
-              pageNumber: slideNumber,
-              metadata: {
-                slideNumber,
+            if (chunkLines.length > 0) {
+              const sliceText = `${currentSliceHeader}\n\n${chunkLines.join('\n')}`
+              pendingParts.push({
+                content: sliceText,
                 partNumber,
-                ...(slideTitle ? { slideTitle, heading: slideTitle } : {}),
-                headingPath: slideTitle ? [slideTitle] : [],
-                ...(slideTitle ? { headingContext: slideTitle } : {}),
-                pageNumber: slideNumber
-              },
-              chunkerVersion
-            })
-            partNumber++
+                hasOverlap: Boolean(hasTableLinePrefix && partNumber > 1 && tableHeaderPrefix),
+                overlapTokens:
+                  hasTableLinePrefix && partNumber > 1 && tableHeaderPrefix
+                    ? estimateTokenCount(tableHeaderPrefix)
+                    : undefined
+              })
+              partNumber++
+            }
           }
           paraIdx++
           continue
@@ -481,45 +534,107 @@ export class PresentationChunker {
             break
           }
 
+          if (currentParaBatch.length === 0 && currentPartTokens + pTokens > chunkTargetTokens) {
+            const { effectiveTargetTokens: paraBudget } = resolveEffectiveTokenBudget(
+              chunkTargetTokens,
+              partHeader,
+              16
+            )
+            const paraSlices = chunkTextSlice(p, paraBudget, 0)
+            for (const slice of paraSlices) {
+              const subHeader = `${baseHeader} (Part ${partNumber})`
+              const sliceBody =
+                partNumber > 1 && tableHeaderPrefix
+                  ? `${tableHeaderPrefix}\n\n${slice.content}`
+                  : slice.content
+              pendingParts.push({
+                content: `${subHeader}\n\n${sliceBody}`,
+                partNumber,
+                hasOverlap: partNumber > 1 && Boolean(tableHeaderPrefix),
+                overlapTokens:
+                  partNumber > 1 && tableHeaderPrefix
+                    ? estimateTokenCount(tableHeaderPrefix)
+                    : undefined
+              })
+              partNumber++
+            }
+            paraIdx++
+            currentParaBatch.length = 0
+            break
+          }
+
           currentParaBatch.push(p)
           currentPartTokens += pTokens
           paraIdx++
         }
 
-        if (currentParaBatch.length === 0 && paraIdx < paragraphs.length) {
-          currentParaBatch.push(paragraphs[paraIdx])
-          paraIdx++
+        if (currentParaBatch.length > 0) {
+          const partContent = `${partHeader}\n\n${currentParaBatch.join('\n\n')}`
+          const hasOverlap = partNumber > 1 && Boolean(tableHeaderPrefix)
+          const overlapTokens =
+            hasOverlap && tableHeaderPrefix ? estimateTokenCount(tableHeaderPrefix) : undefined
+          pendingParts.push({
+            content: partContent,
+            partNumber,
+            hasOverlap,
+            overlapTokens
+          })
+          partNumber++
         }
+      }
 
-        const partContent = `${partHeader}\n\n${currentParaBatch.join('\n\n')}`
-        const hasOverlap = partNumber > 1 && Boolean(tableHeaderPrefix)
-        const overlapTokens =
-          hasOverlap && tableHeaderPrefix ? estimateTokenCount(tableHeaderPrefix) : undefined
+      const partCount = pendingParts.length
+      const perBlockPartitions = new Map<
+        string,
+        Array<{ startOffset: number; endOffset: number }>
+      >()
+      for (const id of contributingBlockIds) {
+        const len = blockLengthMap.get(id) ?? 0
+        perBlockPartitions.set(
+          id,
+          partitionBlockTextOffsets(
+            len,
+            pendingParts.map((part) => Math.max(1, part.content.length))
+          )
+        )
+      }
 
-        const sourceSpans = contributingBlockIds.map((id) => ({
-          blockId: id,
-          startOffset: 0,
-          endOffset: blockLengthMap.get(id) ?? 0,
-          offsetConvention: 'utf16_code_units' as const,
-          isPrimary: true,
-          isRepeatedOverlap: hasOverlap ? true : undefined,
-          slideNumber
-        }))
+      for (let pIdx = 0; pIdx < partCount; pIdx++) {
+        const part = pendingParts[pIdx]
+        const sourceSpans = contributingBlockIds.map((id) => {
+          const len = blockLengthMap.get(id) ?? 0
+          const slice = perBlockPartitions.get(id)?.[pIdx] ?? { startOffset: 0, endOffset: len }
+          return buildPrimarySourceSpan(id, len, slice.startOffset, slice.endOffset, {
+            slideNumber
+          })
+        })
+
+        if (part.hasOverlap && tableHeaderPrefix && contributingBlockIds.length > 0) {
+          const anchorId = contributingBlockIds[0]
+          sourceSpans.unshift(
+            buildRepeatedOverlapSourceSpan(
+              anchorId,
+              blockLengthMap.get(anchorId) ?? 0,
+              tableHeaderPrefix.length,
+              { slideNumber }
+            )
+          )
+        }
 
         chunks.push({
           chunkIndex: currentIndex++,
-          content: partContent,
-          tokenCount: estimateTokenCount(partContent),
+          content: part.content,
+          tokenCount: estimateTokenCount(part.content),
           pageNumber: slideNumber,
           metadata: {
             format: 'pptx',
             sourceBlockIds: contributingBlockIds,
             primaryOrderIndexes: contributingOrderIndexes,
             sourceSpans,
-            hasOverlap: hasOverlap || undefined,
-            overlapTokens,
+            hasOverlap: part.hasOverlap || undefined,
+            overlapTokens: part.overlapTokens,
             slideNumber,
-            partNumber,
+            partNumber: part.partNumber,
             ...(slideTitle ? { slideTitle, heading: slideTitle } : {}),
             headingPath: slideTitle ? [slideTitle] : [],
             ...(slideTitle ? { headingContext: slideTitle } : {}),
@@ -532,7 +647,6 @@ export class PresentationChunker {
           },
           chunkerVersion
         })
-        partNumber++
       }
     }
 
@@ -557,7 +671,8 @@ export class PresentationChunker {
    * Legacy chunking implementation for backward compatibility with ExtractedDocument tests.
    */
   private chunkLegacy(doc: ExtractedDocument): ChunkingResult {
-    const chunkerVersion = '1.0.0'
+    const settings = this.settingsProvider.getSettings()
+    const chunkerVersion = settings.chunkerVersion
 
     if (!doc || !Array.isArray(doc.sections)) {
       throw DocumentErrors.chunkingInvalidInput('Expected valid ExtractedDocument with sections.')
@@ -569,7 +684,6 @@ export class PresentationChunker {
       )
     }
 
-    const settings = this.settingsProvider.getSettings()
     const chunkTargetTokens = settings.chunkTargetTokens
     const chunkOverlapTokens = settings.chunkOverlapTokens
 

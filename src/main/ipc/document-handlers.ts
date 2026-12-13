@@ -1,4 +1,5 @@
 import { ipcMain, BrowserWindow, dialog } from 'electron'
+import { SUPPORTED_DOCUMENT_EXTENSIONS } from '../../shared/knowledge-documents'
 import {
   KB_DOCS_IPC_CHANNELS,
   type KnowledgeSourceDto,
@@ -154,13 +155,33 @@ export function registerDocumentIpcHandlers(options: DocumentIpcHandlerOptions):
           properties: ['openFile'],
           filters: [
             {
-              name: 'Supported Documents (*.txt, *.md, *.pdf, *.docx, *.xlsx, *.pptx, *.csv)',
-              extensions: ['txt', 'md', 'pdf', 'docx', 'xlsx', 'pptx', 'csv']
+              name: 'Supported Documents',
+              extensions: [...SUPPORTED_DOCUMENT_EXTENSIONS]
             },
-            { name: 'Word Documents (*.docx)', extensions: ['docx'] },
-            { name: 'Excel Spreadsheets (*.xlsx)', extensions: ['xlsx'] },
-            { name: 'PowerPoint Presentations (*.pptx)', extensions: ['pptx'] },
-            { name: 'CSV Spreadsheets (*.csv)', extensions: ['csv'] },
+            {
+              name: 'Text & Web Documents (*.txt, *.text, *.md, *.markdown, *.html, *.htm)',
+              extensions: ['txt', 'text', 'md', 'markdown', 'html', 'htm']
+            },
+            {
+              name: 'Office & PDF Documents (*.pdf, *.docx, *.xlsx, *.pptx)',
+              extensions: ['pdf', 'docx', 'xlsx', 'pptx']
+            },
+            {
+              name: 'Tabular & Structured Data (*.csv, *.tsv, *.json, *.jsonl, *.xml)',
+              extensions: ['csv', 'tsv', 'json', 'jsonl', 'xml']
+            },
+            {
+              name: 'Configuration Files (*.yaml, *.yml, *.toml, *.ini)',
+              extensions: ['yaml', 'yml', 'toml', 'ini']
+            },
+            {
+              name: 'Source Code & SQL (*.js, *.jsx, *.ts, *.tsx, *.py, *.sql)',
+              extensions: ['js', 'jsx', 'ts', 'tsx', 'py', 'sql']
+            },
+            {
+              name: 'Logs & Email (*.log, *.eml)',
+              extensions: ['log', 'eml']
+            },
             { name: 'All Files (*.*)', extensions: ['*'] }
           ]
         })
@@ -202,9 +223,9 @@ export function registerDocumentIpcHandlers(options: DocumentIpcHandlerOptions):
         const sourceDto = sourceWithCount
           ? toKnowledgeSourceDto(sourceWithCount)
           : toKnowledgeSourceDto({
-              ...ingestResult.source,
-              chunk_count: ingestResult.totalChunks
-            })
+            ...ingestResult.source,
+            chunk_count: ingestResult.totalChunks
+          })
 
         return {
           status: 'completed',
@@ -293,7 +314,10 @@ export function registerDocumentIpcHandlers(options: DocumentIpcHandlerOptions):
       try {
         assertAuthorizedSender(event)
         const payload = validateDocumentIpcPayload(documentPreservationReportIpcSchema, rawPayload)
-        return await previewService.getPreservationReport(payload.knowledgeBaseId, payload.sourceId)
+        return await previewService.getPreservationReport(
+          payload.knowledgeBaseId,
+          payload.sourceId
+        )
       } catch (err) {
         throw formatDocumentIpcError(err)
       }

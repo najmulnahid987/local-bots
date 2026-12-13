@@ -18,6 +18,9 @@ import {
   registerFailingDocumentIpcHandlers,
   registerBotIpcHandlers,
   registerFailingBotIpcHandlers,
+  registerBotFileIpcHandlers,
+  registerFailingBotFileIpcHandlers,
+  sanitizeBotFileErrorMessage,
   registerConversationIpcHandlers,
   registerFailingConversationIpcHandlers,
   registerAgentIpcHandlers,
@@ -41,6 +44,7 @@ import { ProviderConnectionRepository } from './database/repositories/provider-c
 import { KnowledgeBaseRepository } from './database/repositories/knowledge-base-repository'
 import { KnowledgeSourceRepository } from './database/repositories/knowledge-source-repository'
 import { BotRepository } from './database/repositories/bot-repository'
+import { BotFileConnectionRepository } from './database/repositories/bot-file-connection-repository'
 import { BotMemoryRepository } from './database/repositories/bot-memory-repository'
 import { ConversationRepository } from './database/repositories/conversation-repository'
 import { MessageRepository } from './database/repositories/message-repository'
@@ -62,6 +66,7 @@ import { AgentTaskService } from './services/agent-task-service'
 import { KnowledgeBaseManager } from './services/knowledge-base-manager'
 import { ActiveWorkspaceContext } from './services/active-workspace-context'
 import { BotManagerService } from './services/bot-manager'
+import { BotFileAccessService } from './services/bot-file-access-service'
 import { sanitizeBotErrorMessage } from './services/bot-errors'
 import { ConversationManagerService } from './services/conversation-manager'
 import { ConversationTurnService } from './services/conversation-turn-service'
@@ -622,7 +627,37 @@ app.whenReady().then(async () => {
     registerFailingDocumentIpcHandlers(() => mainWindow, 'Document subsystem failed to initialize.')
   }
 
-  // Initialize ActiveWorkspaceContext and BotManagerService, and register Bot IPC handlers
+  // Initialize ActiveWorkspaceContext, BotFileAccessService, and BotManagerService
+  let botFileConnectionRepo: BotFileConnectionRepository | null = null
+  let botFileAccessService: BotFileAccessService | null = null
+
+  try {
+    botRepo = botRepo ?? new BotRepository(db)
+    sourceRepo = sourceRepo ?? new KnowledgeSourceRepository(db)
+    botFileConnectionRepo = new BotFileConnectionRepository(db)
+    botFileAccessService = new BotFileAccessService({
+      db,
+      botRepo,
+      kbRepo,
+      sourceRepo,
+      connectionRepo: botFileConnectionRepo,
+      activeContext: activeWorkspaceContext
+    })
+
+    registerBotFileIpcHandlers({
+      getMainWindow: () => mainWindow,
+      botFileAccessService,
+      activeContext: activeWorkspaceContext
+    })
+    console.log('[BOT_FILE_SUBSYSTEM_INITIALIZED]')
+  } catch (botFileError) {
+    console.error(
+      '[BOT_FILE_SUBSYSTEM_INITIALIZATION_FAILED]',
+      sanitizeBotFileErrorMessage(String(botFileError))
+    )
+    registerFailingBotFileIpcHandlers(() => mainWindow, 'Bot-File subsystem failed to initialize.')
+  }
+
   try {
     botRepo = botRepo ?? new BotRepository(db)
     conversationRepo = conversationRepo ?? new ConversationRepository(db)
@@ -630,6 +665,7 @@ app.whenReady().then(async () => {
       botRepo,
       kbRepo,
       connectionRepo,
+      botFileConnectionRepo: botFileConnectionRepo ?? undefined,
       conversationRepo,
       db,
       registry: providerRegistry,
@@ -685,6 +721,8 @@ app.whenReady().then(async () => {
       conversationRepo,
       messageRepo,
       botRepo,
+      sourceRepo: sourceRepo ?? undefined,
+      fileAccessService: botFileAccessService ?? undefined,
       activeContext: activeWorkspaceContext,
       db
     })
@@ -802,13 +840,18 @@ app.whenReady().then(async () => {
       db,
       botRepository: botRepo,
       knowledgeBaseRepository: kbRepo,
-      knowledgeSourceRepository: sourceRepo ?? undefined
+      knowledgeSourceRepository: sourceRepo ?? undefined,
+      fileAccessService: botFileAccessService ?? undefined
     })
 
     toolRegistry.register(new SearchKnowledgeBaseTool(botRagService))
     if (sourceRepo) {
-      toolRegistry.register(new ReadKnowledgeSourceTool(sourceRepo))
-      toolRegistry.register(new ListKnowledgeSourcesTool(sourceRepo))
+      toolRegistry.register(
+        new ReadKnowledgeSourceTool(sourceRepo, botFileAccessService ?? undefined)
+      )
+      toolRegistry.register(
+        new ListKnowledgeSourcesTool(sourceRepo, botFileAccessService ?? undefined)
+      )
     }
     toolRegistry.register(new SearchWorkspaceFilesTool(workspaceFolderService))
     toolRegistry.register(new ReadWorkspaceFileTool(workspaceFolderService))
@@ -834,6 +877,9 @@ app.whenReady().then(async () => {
       conversationRepository: conversationRepo
     })
 
+    const botMemoryRepo = new BotMemoryRepository(db)
+    const agentMemoryService = new BotMemoryService({ db, botRepo, botMemoryRepo })
+
     const agentTaskService = new AgentTaskService({
       botRepository: botRepo,
       conversationRepository: conversationRepo,
@@ -846,7 +892,9 @@ app.whenReady().then(async () => {
       approvalController,
       workspaceFolderService,
       activeWorkspaceContext,
-      turnService: turnService ?? undefined
+      turnService: turnService ?? undefined,
+      botMemoryService: agentMemoryService,
+      fileAccessService: botFileAccessService ?? undefined
     })
 
     registerAgentIpcHandlers({

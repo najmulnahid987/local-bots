@@ -1738,5 +1738,223 @@ describe('BackupImportManager', () => {
       expect(importedLegacyMsgs).toHaveLength(1)
       expect(importedLegacyMsgs[0].metadata.claims).toBeUndefined()
     })
+
+    it('rejects tampered 1.3.0 archives (lineage cycles, cross-KB connections, invalid branch forks) without leaving promoted files or partial DB records', async () => {
+      const targetKb = kbRepo.create({ name: 'Intact Target KB' })
+      const initialKbIds = kbRepo.list().map((k) => k.id)
+      const helperSha = (buf: Buffer): string =>
+        crypto.createHash('sha256').update(buf).digest('hex')
+
+      const buildTamperedZip = (
+        fileName: string,
+        mutatePayload: (ctx: { kbId: string; botId: string; convId: string; msgId: string }) => {
+          bots: unknown[]
+          botFileConnections: unknown[]
+          branches: unknown[]
+        }
+      ): string => {
+        const kbId = crypto.randomUUID()
+        const botId = crypto.randomUUID()
+        const convId = crypto.randomUUID()
+        const msgId = crypto.randomUUID()
+        const mutated = mutatePayload({ kbId, botId, convId, msgId })
+
+        const kbBuf = Buffer.from(
+          JSON.stringify({
+            id: kbId,
+            name: 'Tampered KB',
+            description: '',
+            createdAt: 1000,
+            updatedAt: 1000,
+            archivedAt: null
+          })
+        )
+        const botsBuf = Buffer.from(JSON.stringify(mutated.bots))
+        const connsBuf = Buffer.from(
+          JSON.stringify({ botFileConnections: mutated.botFileConnections })
+        )
+        const memsBuf = Buffer.from('[]')
+        const sourcesBuf = Buffer.from('[]')
+        const convsBuf = Buffer.from(
+          JSON.stringify([
+            {
+              conversation: {
+                id: convId,
+                botId,
+                title: 'Main Conv',
+                createdAt: 1000,
+                updatedAt: 1000,
+                archivedAt: null
+              },
+              messages: [
+                {
+                  id: msgId,
+                  conversationId: convId,
+                  branchId: null,
+                  role: 'user',
+                  content: 'Root message',
+                  contentFormat: 'markdown',
+                  createdAt: 1001
+                }
+              ]
+            }
+          ])
+        )
+        const branchesBuf = Buffer.from(JSON.stringify({ branches: mutated.branches }))
+
+        const manifestBuf = Buffer.from(
+          JSON.stringify({
+            format: 'voyaro-knowledge-base-export',
+            schemaVersion: '1.3.0',
+            exportedAt: Date.now(),
+            appVersion: '2.0.0',
+            knowledgeBase: { id: kbId, name: 'Tampered KB' },
+            counts: {
+              bots: mutated.bots.length,
+              memories: 0,
+              sources: 0,
+              botFileConnections: mutated.botFileConnections.length,
+              conversations: 1,
+              conversationBranches: mutated.branches.length,
+              messages: 1,
+              totalSourceBytes: 0
+            },
+            files: [
+              { path: 'knowledge-base.json', sizeBytes: kbBuf.length, sha256: helperSha(kbBuf) },
+              { path: 'bots.json', sizeBytes: botsBuf.length, sha256: helperSha(botsBuf) },
+              {
+                path: 'bot-file-connections.json',
+                sizeBytes: connsBuf.length,
+                sha256: helperSha(connsBuf)
+              },
+              { path: 'bot-memories.json', sizeBytes: memsBuf.length, sha256: helperSha(memsBuf) },
+              { path: 'sources.json', sizeBytes: sourcesBuf.length, sha256: helperSha(sourcesBuf) },
+              {
+                path: 'conversations.json',
+                sizeBytes: convsBuf.length,
+                sha256: helperSha(convsBuf)
+              },
+              {
+                path: 'conversation-branches.json',
+                sizeBytes: branchesBuf.length,
+                sha256: helperSha(branchesBuf)
+              }
+            ],
+            excludedCategories: []
+          })
+        )
+
+        const writer = new ZipArchiveWriter()
+        writer.addEntry('manifest.json', manifestBuf)
+        writer.addEntry('knowledge-base.json', kbBuf)
+        writer.addEntry('bots.json', botsBuf)
+        writer.addEntry('bot-file-connections.json', connsBuf)
+        writer.addEntry('bot-memories.json', memsBuf)
+        writer.addEntry('sources.json', sourcesBuf)
+        writer.addEntry('conversations.json', convsBuf)
+        writer.addEntry('conversation-branches.json', branchesBuf)
+        const out = path.join(tmpDir, fileName)
+        fs.writeFileSync(out, writer.build())
+        return out
+      }
+
+      // 1. Self-parent / cycle bot lineage
+      const cyclicZip = buildTamperedZip('cyclic-bot.zip', ({ botId }) => ({
+        bots: [
+          {
+            id: botId,
+            name: 'Cyclic Bot',
+            description: '',
+            systemPrompt: '',
+            modelId: 'gpt-4o',
+            status: 'active',
+            parentBotId: botId,
+            toolPermissions: [],
+            createdAt: 1000,
+            updatedAt: 1000
+          }
+        ],
+        botFileConnections: [],
+        branches: []
+      }))
+      const p1 = await importManager.selectAndPreviewArchive(cyclicZip)
+      expect(p1.success).toBe(true)
+      await expect(
+        importManager.executeImport({ sessionId: p1.preview!.sessionId, strategy: 'new' })
+      ).rejects.toThrow(/itself as parent/)
+
+      // 2. Cross-KB Bot-File connection claim
+      const crossKbZip = buildTamperedZip('cross-kb-conn.zip', ({ botId }) => ({
+        bots: [
+          {
+            id: botId,
+            name: 'Bot',
+            description: '',
+            systemPrompt: '',
+            modelId: 'gpt-4o',
+            status: 'active',
+            toolPermissions: [],
+            createdAt: 1000,
+            updatedAt: 1000
+          }
+        ],
+        botFileConnections: [
+          {
+            id: crypto.randomUUID(),
+            botId,
+            knowledgeBaseId: targetKb.id,
+            sourceId: crypto.randomUUID(),
+            connectionRole: 'standard',
+            createdAt: 1000
+          }
+        ],
+        branches: []
+      }))
+      const p2 = await importManager.selectAndPreviewArchive(crossKbZip)
+      expect(p2.success).toBe(true)
+      await expect(
+        importManager.executeImport({ sessionId: p2.preview!.sessionId, strategy: 'new' })
+      ).rejects.toThrow(/different Knowledge Base/)
+
+      // 3. Invalid branch fork message from outside target conversation
+      const badBranchZip = buildTamperedZip('bad-branch-fork.zip', ({ kbId, botId, convId }) => ({
+        bots: [
+          {
+            id: botId,
+            name: 'Bot',
+            description: '',
+            systemPrompt: '',
+            modelId: 'gpt-4o',
+            status: 'active',
+            toolPermissions: [],
+            createdAt: 1000,
+            updatedAt: 1000
+          }
+        ],
+        botFileConnections: [],
+        branches: [
+          {
+            id: crypto.randomUUID(),
+            conversationId: convId,
+            botId,
+            knowledgeBaseId: kbId,
+            parentBranchId: null,
+            forkMessageId: crypto.randomUUID(),
+            forkMessageCreatedAt: 1001,
+            title: 'Orphan Branch',
+            createdAt: 1002,
+            updatedAt: 1002
+          }
+        ]
+      }))
+      const p3 = await importManager.selectAndPreviewArchive(badBranchZip)
+      expect(p3.success).toBe(true)
+      await expect(
+        importManager.executeImport({ sessionId: p3.preview!.sessionId, strategy: 'new' })
+      ).rejects.toThrow(/fork message/)
+
+      // Database retains only the pre-existing KBs (no partially imported KBs)
+      expect(kbRepo.list().map((k) => k.id)).toEqual(initialKbIds)
+    })
   })
 })

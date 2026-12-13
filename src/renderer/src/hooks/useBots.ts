@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import type {
   BotDto,
   BotStatus,
+  BranchBotRequest,
   CreateBotRequest,
   UpdateBotRequest,
   DeleteBotResultDto,
@@ -24,7 +25,9 @@ export interface UseBotsState {
   readonly refresh: () => Promise<void>
   readonly getBot: (botId: string) => Promise<BotDto | null>
   readonly createBot: (request: CreateBotRequest) => Promise<BotDto>
+  readonly branchBot: (request: BranchBotRequest) => Promise<BotDto>
   readonly updateBot: (botId: string, request: UpdateBotRequest) => Promise<BotDto>
+  readonly replaceBotLocal: (bot: BotDto) => void
   readonly archiveBot: (botId: string) => Promise<BotDto>
   readonly unarchiveBot: (botId: string) => Promise<BotDto>
   readonly deleteBot: (botId: string) => Promise<DeleteBotResultDto>
@@ -199,6 +202,46 @@ export function useBots(options?: UseBotsOptions): UseBotsState {
     [status, getEffectiveApi]
   )
 
+  const branchBot = useCallback(
+    async (request: BranchBotRequest): Promise<BotDto> => {
+      setIsMutating(true)
+      try {
+        const api = getEffectiveApi()
+        if (typeof api.branch !== 'function') {
+          throw new BotBridgeError('Bot branching API is not available.', 'API_UNAVAILABLE')
+        }
+        const created = await api.branch(request)
+
+        if (mountedRef.current) {
+          setBots((prev) => {
+            if (status && created.status !== status) {
+              return prev
+            }
+            return [created, ...prev.filter((b) => b.id !== created.id)]
+          })
+          setError(null)
+        }
+        return created
+      } catch (err) {
+        const sanitized = sanitizeErrorMessage(err)
+        if (mountedRef.current) {
+          setError(sanitized)
+        }
+        throw err
+      } finally {
+        if (mountedRef.current) {
+          setIsMutating(false)
+        }
+      }
+    },
+    [status, getEffectiveApi]
+  )
+
+  const replaceBotLocal = useCallback((updated: BotDto): void => {
+    if (!mountedRef.current) return
+    setBots((prev) => prev.map((b) => (b.id === updated.id ? updated : b)))
+  }, [])
+
   const updateBot = useCallback(
     async (botId: string, request: UpdateBotRequest): Promise<BotDto> => {
       setIsMutating(true)
@@ -330,7 +373,9 @@ export function useBots(options?: UseBotsOptions): UseBotsState {
     refresh,
     getBot,
     createBot,
+    branchBot,
     updateBot,
+    replaceBotLocal,
     archiveBot,
     unarchiveBot,
     deleteBot,

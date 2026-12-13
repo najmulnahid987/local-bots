@@ -75,6 +75,7 @@ export function documentExtractionResultToUniversalDocument(
 
     // Construct authentic source location
     const location: UniversalSourceLocation = {
+      ...(rawBlock.location ?? {}),
       ...(rawBlock.lineStart !== undefined ? { lineStart: rawBlock.lineStart } : {}),
       ...(rawBlock.lineEnd !== undefined ? { lineEnd: rawBlock.lineEnd } : {}),
       ...(rawBlock.pageNumber !== undefined || currentPageNumber !== undefined
@@ -373,6 +374,7 @@ export function universalDocumentToExtractionResult(
           pageNumber: b.location?.pageNumber,
           lineStart: b.location?.lineStart,
           lineEnd: b.location?.lineEnd,
+          ...(b.location ? { location: b.location } : {}),
           metadata: b.metadata
         }
       case 'paragraph':
@@ -382,6 +384,7 @@ export function universalDocumentToExtractionResult(
           pageNumber: b.location?.pageNumber,
           lineStart: b.location?.lineStart,
           lineEnd: b.location?.lineEnd,
+          ...(b.location ? { location: b.location } : {}),
           metadata: b.metadata
         }
       case 'table':
@@ -394,6 +397,7 @@ export function universalDocumentToExtractionResult(
             caption: b.caption
           },
           pageNumber: b.location?.pageNumber,
+          ...(b.location ? { location: b.location } : {}),
           metadata: b.metadata
         }
       case 'list':
@@ -405,6 +409,7 @@ export function universalDocumentToExtractionResult(
             ordered: b.ordered
           },
           pageNumber: b.location?.pageNumber,
+          ...(b.location ? { location: b.location } : {}),
           metadata: b.metadata
         }
       case 'code':
@@ -416,6 +421,7 @@ export function universalDocumentToExtractionResult(
           },
           lineStart: b.location?.lineStart,
           lineEnd: b.location?.lineEnd,
+          ...(b.location ? { location: b.location } : {}),
           metadata: b.metadata
         }
       case 'page_boundary':

@@ -9,8 +9,39 @@ import { DocxChunker } from './docx-chunker'
 import { SpreadsheetChunker } from './spreadsheet-chunker'
 import { CsvChunker } from './csv-chunker'
 import { PresentationChunker } from './presentation-chunker'
+import { HtmlChunker } from './html-chunker'
+import { StructuredDataChunker } from './structured-data-chunker'
+import { CodeChunker } from './code-chunker'
+import { LogChunker } from './log-chunker'
+import { EmailChunker } from './email-chunker'
 
-export const SUPPORTED_CHUNK_FORMATS = ['txt', 'md', 'pdf', 'docx', 'xlsx', 'csv', 'pptx'] as const
+export const SUPPORTED_CHUNK_FORMATS = [
+  'txt',
+  'md',
+  'pdf',
+  'docx',
+  'xlsx',
+  'csv',
+  'pptx',
+  'html',
+  'htm',
+  'json',
+  'jsonl',
+  'xml',
+  'yaml',
+  'yml',
+  'toml',
+  'ini',
+  'tsv',
+  'js',
+  'jsx',
+  'ts',
+  'tsx',
+  'py',
+  'sql',
+  'log',
+  'eml'
+] as const
 export type SupportedChunkFormat = (typeof SUPPORTED_CHUNK_FORMATS)[number]
 
 /**
@@ -35,6 +66,11 @@ export class UniversalDocumentChunker {
   private readonly spreadsheetChunker: SpreadsheetChunker
   private readonly csvChunker: CsvChunker
   private readonly presentationChunker: PresentationChunker
+  private readonly htmlChunker: HtmlChunker
+  private readonly structuredDataChunker: StructuredDataChunker
+  private readonly codeChunker: CodeChunker
+  private readonly logChunker: LogChunker
+  private readonly emailChunker: EmailChunker
 
   constructor(settingsProvider?: DocumentSettingsProvider) {
     this.settingsProvider = settingsProvider ?? new StaticDocumentSettingsProvider()
@@ -45,6 +81,11 @@ export class UniversalDocumentChunker {
     this.spreadsheetChunker = new SpreadsheetChunker(this.settingsProvider)
     this.csvChunker = new CsvChunker(this.settingsProvider)
     this.presentationChunker = new PresentationChunker(this.settingsProvider)
+    this.htmlChunker = new HtmlChunker(this.settingsProvider)
+    this.structuredDataChunker = new StructuredDataChunker(this.settingsProvider)
+    this.codeChunker = new CodeChunker(this.settingsProvider)
+    this.logChunker = new LogChunker(this.settingsProvider)
+    this.emailChunker = new EmailChunker(this.settingsProvider)
   }
 
   /**
@@ -95,10 +136,38 @@ export class UniversalDocumentChunker {
         result = this.spreadsheetChunker.chunk(doc, options)
         break
       case 'csv':
+      case 'tsv':
         result = this.csvChunker.chunk(doc, options)
         break
       case 'pptx':
         result = this.presentationChunker.chunk(doc, options)
+        break
+      case 'html':
+      case 'htm':
+        result = this.htmlChunker.chunk(doc, options)
+        break
+      case 'json':
+      case 'jsonl':
+      case 'xml':
+      case 'yaml':
+      case 'yml':
+      case 'toml':
+      case 'ini':
+        result = this.structuredDataChunker.chunk(doc, options)
+        break
+      case 'js':
+      case 'jsx':
+      case 'ts':
+      case 'tsx':
+      case 'py':
+      case 'sql':
+        result = this.codeChunker.chunk(doc, options)
+        break
+      case 'log':
+        result = this.logChunker.chunk(doc, options)
+        break
+      case 'eml':
+        result = this.emailChunker.chunk(doc, options)
         break
       default:
         throw DocumentErrors.extractionUnsupportedFormat(String(doc.format))

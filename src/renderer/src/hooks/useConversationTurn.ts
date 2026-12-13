@@ -10,6 +10,7 @@ import { ConversationBridgeError } from '../../../shared/conversations'
 import {
   BotSessionStore,
   sanitizeConversationError,
+  toConversationSessionKey,
   useBotSessionStore,
   useConversationSessionSnapshot,
   type TurnError
@@ -19,6 +20,7 @@ export type { TurnError }
 
 export interface UseConversationTurnOptions {
   readonly conversationId?: string | null
+  readonly branchId?: string | null
   readonly botId?: string | null
   readonly api?: ConversationApi
   readonly onFinish?: (result: ConversationTurnResultDto) => void
@@ -58,10 +60,12 @@ export function useConversationTurn(
   options?: UseConversationTurnOptions
 ): UseConversationTurnState {
   const conversationId = options?.conversationId ?? null
+  const branchIdOption = options?.branchId
   const botId = options?.botId ?? null
   const apiOption = options?.api
   const onFinishOption = options?.onFinish
   const onErrorOption = options?.onError
+  const sessionKey = toConversationSessionKey(conversationId, branchIdOption) || null
 
   const ctxStore = useBotSessionStore()
   const [fallbackStore] = useState<BotSessionStore | null>(() =>
@@ -69,33 +73,37 @@ export function useConversationTurn(
   )
   const store = ctxStore ?? fallbackStore!
 
-  const snapshot = useConversationSessionSnapshot(conversationId, store)
+  const snapshot = useConversationSessionSnapshot(conversationId, store, branchIdOption)
   const chat = snapshot.chat
 
   // Local pre-flight error (used when conversationId is missing or for pre-flight guards
   // that must not clobber an active turn's state)
   const [localError, setLocalError] = useState<TurnError | null>(null)
-  const [prevConvIdForErr, setPrevConvIdForErr] = useState<string | null>(conversationId)
-  if (conversationId !== prevConvIdForErr) {
-    setPrevConvIdForErr(conversationId)
+  const [prevConvIdForErr, setPrevConvIdForErr] = useState<string | null>(sessionKey)
+  if (sessionKey !== prevConvIdForErr) {
+    setPrevConvIdForErr(sessionKey)
     setLocalError(null)
   }
 
   const mountedRef = useRef<boolean>(true)
   const activeConvIdRef = useRef<string | null>(conversationId)
+  const activeBranchIdRef = useRef<string | null | undefined>(branchIdOption)
+  const activeSessionKeyRef = useRef<string | null>(sessionKey)
   const onFinishRef = useRef(onFinishOption)
   const onErrorRef = useRef(onErrorOption)
   const handledCompletionByConvRef = useRef<Map<string, number>>(new Map())
 
   useEffect(() => {
     activeConvIdRef.current = conversationId
-    if (conversationId && !handledCompletionByConvRef.current.has(conversationId)) {
+    activeBranchIdRef.current = branchIdOption
+    activeSessionKeyRef.current = sessionKey
+    if (sessionKey && !handledCompletionByConvRef.current.has(sessionKey)) {
       handledCompletionByConvRef.current.set(
-        conversationId,
-        store.getConversationSnapshot(conversationId).chat.completionVersion
+        sessionKey,
+        store.getConversationSnapshot(sessionKey).chat.completionVersion
       )
     }
-  }, [conversationId, store])
+  }, [conversationId, branchIdOption, sessionKey, store])
 
   useEffect(() => {
     onFinishRef.current = onFinishOption
@@ -125,33 +133,34 @@ export function useConversationTurn(
   // Deliver background completion / error callbacks if a turn completes while this
   // conversation is currently mounted & viewed (e.g. after navigating back mid-stream).
   useEffect(() => {
-    if (!conversationId) return
-    const handled = handledCompletionByConvRef.current.get(conversationId) ?? 0
+    if (!sessionKey) return
+    const handled = handledCompletionByConvRef.current.get(sessionKey) ?? 0
     if (chat.completionVersion <= handled) {
       return
     }
-    handledCompletionByConvRef.current.set(conversationId, chat.completionVersion)
+    handledCompletionByConvRef.current.set(sessionKey, chat.completionVersion)
 
     if (chat.finishResult && !chat.error) {
       onFinishRef.current?.(chat.finishResult)
     } else if (chat.error) {
       onErrorRef.current?.(chat.error)
     }
-  }, [conversationId, chat.completionVersion, chat.finishResult, chat.error])
+  }, [sessionKey, chat.completionVersion, chat.finishResult, chat.error])
 
   const clearError = useCallback((): void => {
     setLocalError(null)
-    store.clearChatError(activeConvIdRef.current)
+    store.clearChatError(activeConvIdRef.current, activeBranchIdRef.current)
   }, [store])
 
   const resetTurn = useCallback((): void => {
     setLocalError(null)
     const convId = activeConvIdRef.current
-    if (convId) {
-      store.resetTurn(convId)
+    const currentKey = activeSessionKeyRef.current
+    if (convId && currentKey) {
+      store.resetTurn(convId, activeBranchIdRef.current)
       handledCompletionByConvRef.current.set(
-        convId,
-        store.getConversationSnapshot(convId).chat.completionVersion
+        currentKey,
+        store.getConversationSnapshot(currentKey).chat.completionVersion
       )
     }
   }, [store])
@@ -162,9 +171,10 @@ export function useConversationTurn(
       turnOptions?: { contentFormat?: MessageContentFormat }
     ): Promise<ConversationTurnResultDto> => {
       const targetConvId = conversationId
+      const targetKey = sessionKey
       setLocalError(null)
 
-      if (!targetConvId) {
+      if (!targetConvId || !targetKey) {
         const err = new ConversationBridgeError(
           'Cannot send message without an active conversation',
           'NO_CONVERSATION'
@@ -175,7 +185,7 @@ export function useConversationTurn(
         throw err
       }
 
-      if (store.getConversationSnapshot(targetConvId).chat.isGenerating) {
+      if (store.getConversationSnapshot(targetKey).chat.isGenerating) {
         const err = new ConversationBridgeError(
           'Generation already in progress for this conversation',
           'CONCURRENT_TURN_ACTIVE',
@@ -199,16 +209,17 @@ export function useConversationTurn(
       try {
         const result = await store.sendMessage({
           conversationId: targetConvId,
+          ...(branchIdOption !== undefined ? { branchId: branchIdOption } : {}),
           botId,
           content: trimmed,
           contentFormat: turnOptions?.contentFormat ?? 'markdown',
           api: apiOption
         })
 
-        if (mountedRef.current && activeConvIdRef.current === targetConvId) {
+        if (mountedRef.current && activeSessionKeyRef.current === targetKey) {
           handledCompletionByConvRef.current.set(
-            targetConvId,
-            store.getConversationSnapshot(targetConvId).chat.completionVersion
+            targetKey,
+            store.getConversationSnapshot(targetKey).chat.completionVersion
           )
           onFinishRef.current?.(result)
         }
@@ -216,26 +227,27 @@ export function useConversationTurn(
         return result
       } catch (err) {
         const turnError = sanitizeConversationError(err)
-        if (mountedRef.current && activeConvIdRef.current === targetConvId) {
+        if (mountedRef.current && activeSessionKeyRef.current === targetKey) {
           handledCompletionByConvRef.current.set(
-            targetConvId,
-            store.getConversationSnapshot(targetConvId).chat.completionVersion
+            targetKey,
+            store.getConversationSnapshot(targetKey).chat.completionVersion
           )
-          const storeError = store.getConversationSnapshot(targetConvId).chat.error
+          const storeError = store.getConversationSnapshot(targetKey).chat.error
           onErrorRef.current?.(storeError ?? turnError)
         }
         throw err
       }
     },
-    [conversationId, botId, apiOption, store]
+    [conversationId, branchIdOption, sessionKey, botId, apiOption, store]
   )
 
   const retryLastUserMessage = useCallback(
     async (retryOptions?: { messageId?: string }): Promise<ConversationTurnResultDto> => {
       const targetConvId = conversationId
+      const targetKey = sessionKey
       setLocalError(null)
 
-      if (!targetConvId) {
+      if (!targetConvId || !targetKey) {
         const err = new ConversationBridgeError(
           'Cannot retry without an active conversation',
           'NO_CONVERSATION'
@@ -246,7 +258,7 @@ export function useConversationTurn(
         throw err
       }
 
-      if (store.getConversationSnapshot(targetConvId).chat.isGenerating) {
+      if (store.getConversationSnapshot(targetKey).chat.isGenerating) {
         const err = new ConversationBridgeError(
           'Generation already in progress for this conversation',
           'CONCURRENT_TURN_ACTIVE',
@@ -261,15 +273,16 @@ export function useConversationTurn(
       try {
         const result = await store.retryLastUserMessage({
           conversationId: targetConvId,
+          ...(branchIdOption !== undefined ? { branchId: branchIdOption } : {}),
           botId,
           messageId: retryOptions?.messageId,
           api: apiOption
         })
 
-        if (mountedRef.current && activeConvIdRef.current === targetConvId) {
+        if (mountedRef.current && activeSessionKeyRef.current === targetKey) {
           handledCompletionByConvRef.current.set(
-            targetConvId,
-            store.getConversationSnapshot(targetConvId).chat.completionVersion
+            targetKey,
+            store.getConversationSnapshot(targetKey).chat.completionVersion
           )
           onFinishRef.current?.(result)
         }
@@ -277,23 +290,23 @@ export function useConversationTurn(
         return result
       } catch (err) {
         const turnError = sanitizeConversationError(err)
-        if (mountedRef.current && activeConvIdRef.current === targetConvId) {
+        if (mountedRef.current && activeSessionKeyRef.current === targetKey) {
           handledCompletionByConvRef.current.set(
-            targetConvId,
-            store.getConversationSnapshot(targetConvId).chat.completionVersion
+            targetKey,
+            store.getConversationSnapshot(targetKey).chat.completionVersion
           )
-          const storeError = store.getConversationSnapshot(targetConvId).chat.error
+          const storeError = store.getConversationSnapshot(targetKey).chat.error
           onErrorRef.current?.(storeError ?? turnError)
         }
         throw err
       }
     },
-    [conversationId, botId, apiOption, store]
+    [conversationId, branchIdOption, sessionKey, botId, apiOption, store]
   )
 
   const cancelGeneration = useCallback(async (): Promise<void> => {
     setLocalError(null)
-    await store.cancelGeneration(activeConvIdRef.current, apiOption)
+    await store.cancelGeneration(activeConvIdRef.current, apiOption, activeBranchIdRef.current)
   }, [store, apiOption])
 
   return {
