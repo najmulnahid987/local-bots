@@ -42,14 +42,14 @@ export function SettingsPage({ initialSection = 'all' }: SettingsPageProps = {})
   const showPrivacy = activeSection === 'all' || activeSection === 'privacy'
 
   return (
-    <div className="page-container">
-      <header className="page-header">
+    <div className="page-container settings-page">
+      <header className="page-header settings-page-header">
         <h1 className="page-title">Settings</h1>
-        <p className="page-description">Manage your application preferences.</p>
+        <p className="page-description">Manage local AI, providers, diagnostics, and privacy.</p>
 
         <nav
           aria-label="Settings sections"
-          style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '14px' }}
+          className="settings-section-nav"
           data-testid="settings-section-nav"
         >
           {SETTINGS_TABS.map((tab) => {
@@ -58,7 +58,7 @@ export function SettingsPage({ initialSection = 'all' }: SettingsPageProps = {})
               <button
                 key={tab.id}
                 type="button"
-                className={isSelected ? 'btn btn-primary btn-sm' : 'btn btn-secondary btn-sm'}
+                className={`settings-nav-pill ${isSelected ? 'is-active' : ''}`}
                 aria-current={isSelected ? 'page' : undefined}
                 onClick={() => handleSelectTab(tab.id)}
                 data-testid={`settings-nav-${tab.id}`}
@@ -70,10 +70,12 @@ export function SettingsPage({ initialSection = 'all' }: SettingsPageProps = {})
         </nav>
       </header>
 
-      {showOllama && <OllamaSettingsSection />}
-      {showProviders && <ProviderConnectionsSection />}
-      {showDatabase && <DatabaseHealthSection />}
-      {showPrivacy && <PrivacyTransparencySection />}
+      <div className="settings-sections-stack">
+        {showOllama && <OllamaSettingsSection />}
+        {showProviders && <ProviderConnectionsSection />}
+        {showDatabase && <DatabaseHealthSection />}
+        {showPrivacy && <PrivacyTransparencySection />}
+      </div>
     </div>
   )
 }

@@ -9,7 +9,10 @@ import {
   Edit3,
   Archive,
   ArchiveRestore,
-  Trash2
+  Trash2,
+  Search,
+  FolderOpen,
+  X
 } from 'lucide-react'
 import { useKnowledgeBases } from '../../contexts/KnowledgeBaseContext'
 import { EditKnowledgeBaseModal } from '../kb/EditKnowledgeBaseModal'
@@ -32,6 +35,9 @@ export function Sidebar(): ReactElement {
   const [openRecentMenuId, setOpenRecentMenuId] = useState<string | null>(null)
   const [menuPosition, setMenuPosition] = useState<RecentMenuPosition>({ top: 0, left: 0 })
   const [isCreateOrbitOpen, setIsCreateOrbitOpen] = useState<boolean>(false)
+  const [isSearchOpen, setIsSearchOpen] = useState<boolean>(false)
+  const [searchQuery, setSearchQuery] = useState<string>('')
+  const [highlightedIndex, setHighlightedIndex] = useState<number>(0)
   const [editingKb, setEditingKb] = useState<KnowledgeBaseDto | null>(null)
   const [archivingKb, setArchivingKb] = useState<KnowledgeBaseDto | null>(null)
   const [deletingKb, setDeletingKb] = useState<KnowledgeBaseDto | null>(null)
@@ -70,12 +76,33 @@ export function Sidebar(): ReactElement {
 
   // Handle search action
   const handleSearch = (): void => {
-    window.dispatchEvent(new CustomEvent('orbit:search'))
-    const searchInput = document.querySelector<HTMLInputElement>(
-      'input[type="search"], input[placeholder*="search" i], input[placeholder*="Search" i]'
+    setSearchQuery('')
+    setHighlightedIndex(0)
+    setIsSearchOpen(true)
+  }
+
+  const normalizedQuery = searchQuery.trim().toLowerCase()
+  const filteredSearchProjects = [
+    ...activeKbs.filter(
+      (kb) =>
+        !normalizedQuery ||
+        kb.name.toLowerCase().includes(normalizedQuery) ||
+        kb.description.toLowerCase().includes(normalizedQuery)
+    ),
+    ...archivedKbs.filter(
+      (kb) =>
+        normalizedQuery.length > 0 &&
+        (kb.name.toLowerCase().includes(normalizedQuery) ||
+          kb.description.toLowerCase().includes(normalizedQuery))
     )
-    if (searchInput) {
-      searchInput.focus()
+  ]
+
+  const handleOpenSearchedProject = (kb: KnowledgeBaseDto): void => {
+    setIsSearchOpen(false)
+    setSearchQuery('')
+    if (kb.archivedAt === null) {
+      selectKnowledgeBase(kb.id)
+      navigate(`/knowledge-bases/${kb.id}/canvas`)
     } else {
       navigate('/knowledge-bases')
     }
@@ -561,6 +588,98 @@ export function Sidebar(): ReactElement {
             }
           }}
         />
+      )}
+
+      {isSearchOpen && (
+        <div
+          className="modal-backdrop"
+          role="presentation"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsSearchOpen(false)
+          }}
+          data-testid="project-search-modal-backdrop"
+        >
+          <div
+            className="modal-dialog project-search-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Search projects"
+            data-testid="project-search-modal"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                setIsSearchOpen(false)
+              } else if (e.key === 'ArrowDown' && filteredSearchProjects.length > 0) {
+                e.preventDefault()
+                setHighlightedIndex((prev) => (prev + 1) % filteredSearchProjects.length)
+              } else if (e.key === 'ArrowUp' && filteredSearchProjects.length > 0) {
+                e.preventDefault()
+                setHighlightedIndex(
+                  (prev) =>
+                    (prev - 1 + filteredSearchProjects.length) % filteredSearchProjects.length
+                )
+              } else if (e.key === 'Enter' && filteredSearchProjects[highlightedIndex]) {
+                e.preventDefault()
+                handleOpenSearchedProject(filteredSearchProjects[highlightedIndex])
+              }
+            }}
+          >
+            <div className="project-search-input-row">
+              <Search size={16} className="project-search-icon" aria-hidden="true" />
+              <input
+                type="search"
+                className="project-search-input"
+                placeholder="Search projects by name or description..."
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value)
+                  setHighlightedIndex(0)
+                }}
+                autoFocus
+                data-testid="project-search-input"
+              />
+              <button
+                type="button"
+                className="modal-close-button"
+                onClick={() => setIsSearchOpen(false)}
+                aria-label="Close project search"
+                data-testid="close-project-search-btn"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="project-search-results" role="listbox" aria-label="Matching projects">
+              {filteredSearchProjects.length === 0 ? (
+                <div className="project-search-empty" data-testid="project-search-empty">
+                  No matching projects found.
+                </div>
+              ) : (
+                filteredSearchProjects.map((kb, idx) => (
+                  <button
+                    key={kb.id}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === highlightedIndex}
+                    className={`project-search-item ${idx === highlightedIndex ? 'is-highlighted' : ''}`}
+                    onMouseEnter={() => setHighlightedIndex(idx)}
+                    onClick={() => handleOpenSearchedProject(kb)}
+                    data-testid={`project-search-item-${kb.id}`}
+                  >
+                    <FolderOpen size={15} className="project-search-item-icon" aria-hidden="true" />
+                    <span className="project-search-item-copy">
+                      <strong>{kb.name}</strong>
+                      {kb.description && <small>{kb.description}</small>}
+                    </span>
+                    {kb.archivedAt !== null && (
+                      <span className="status-badge status-badge-neutral">Archived</span>
+                    )}
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {deletingKb && (

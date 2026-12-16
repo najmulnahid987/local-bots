@@ -179,16 +179,14 @@ export function DatabaseHealthSection(): ReactElement {
       className="settings-section"
       aria-labelledby="database-health-heading"
       data-testid="database-health-section"
-      style={{ marginTop: '32px' }}
     >
       <div className="settings-section-header">
         <div className="section-title-group">
           <h2 id="database-health-heading" className="section-title">
-            Database Health & Diagnostics
+            Database Health &amp; Diagnostics
           </h2>
           <p className="section-description">
-            Inspect local SQLite database integrity, WAL consistency, and export sanitized technical
-            diagnostics for troubleshooting.
+            Verify local SQLite integrity and export sanitized diagnostics.
           </p>
         </div>
 
@@ -363,33 +361,13 @@ export function DatabaseHealthSection(): ReactElement {
         </div>
       )}
 
-      <div
-        className="privacy-callout-card"
-        style={{
-          display: 'flex',
-          alignItems: 'flex-start',
-          gap: '12px',
-          padding: '12px 16px',
-          backgroundColor: '#f8fafc',
-          border: '1px solid #e2e8f0',
-          borderRadius: 'var(--radius-md)',
-          fontSize: '12px',
-          color: '#64748b',
-          lineHeight: 1.5
-        }}
-      >
-        <Info
-          size={16}
-          style={{ flexShrink: 0, marginTop: '2px', color: '#3b82f6' }}
-          aria-hidden="true"
-        />
-        <div>
-          <strong style={{ color: '#334155' }}>Diagnostic Privacy & Non-Destructive Design:</strong>{' '}
-          Diagnostics export packages contain only numeric counts, schema versions, hardware
-          descriptors, and sanitized error summaries. User conversations, documents, memories, and
-          API keys are strictly excluded. The application will never attempt destructive automatic
-          repairs on active database files.
-        </div>
+      <div className="settings-footnote" role="note">
+        <Info size={14} className="inline-icon text-accent" aria-hidden="true" />
+        <span>
+          <strong>Diagnostic Privacy &amp; Non-Destructive Design:</strong> Exports include only
+          numeric counts, schema versions, hardware descriptors, and sanitized summaries—no prompts,
+          documents, or API keys.
+        </span>
       </div>
     </section>
   )

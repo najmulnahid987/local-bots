@@ -935,17 +935,20 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
     expect(screen.queryByTestId('canvas-selected-file-card')).toBeNull()
   })
 
-  it('opens BranchBotModal from Bot hover branch circle, supports model & color selection, and colors parent core, child dot, and lineage line', async () => {
-    const parent = makeBot('bot-1', 'Researcher', kbAlpha.id, { modelId: 'gpt-4o-mini' })
+  it('opens BranchBotModal from Bot hover branch circle, supports model & color selection, and colors parent border, child dot, and lineage line (including nested child)', async () => {
+    const parent = makeBot('bot-1', 'hr', kbAlpha.id, { modelId: 'gpt-4o-mini' })
     let kbBots: BotDto[] = [parent]
+    let seq = 0
     listBotsMock.mockImplementation(async () => [...kbBots])
     branchBotMock.mockImplementation(
       async (req: { parentBotId: string; name: string; modelId?: string }) => {
-        const created = makeBot('bot-branched', req.name, kbAlpha.id, {
-          parentBotId: parent.id,
-          parentBotNameSnapshot: parent.name,
-          modelId: req.modelId ?? parent.modelId,
-          branchedAt: 1700000005000
+        seq += 1
+        const parentRef = kbBots.find((b) => b.id === req.parentBotId) ?? parent
+        const created = makeBot(`bot-branched-${seq}`, req.name, kbAlpha.id, {
+          parentBotId: req.parentBotId,
+          parentBotNameSnapshot: parentRef.name,
+          modelId: req.modelId ?? parentRef.modelId,
+          branchedAt: 1700000005000 + seq
         })
         kbBots = [...kbBots, created]
         return created
@@ -958,6 +961,7 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
       expect(screen.getByTestId('canvas-bot-branch-handle-bot-1')).toBeTruthy()
     })
 
+    // 1. Branch 'hr branch' from 'hr' with Emerald (#10b981)
     fireEvent.click(screen.getByTestId('canvas-bot-branch-handle-bot-1'))
     expect(screen.getByTestId('branch-bot-modal')).toBeTruthy()
 
@@ -966,22 +970,49 @@ describe('Renderer Page: KnowledgeBaseCanvasPage', () => {
 
     fireEvent.click(screen.getByTestId('branch-bot-color-emerald'))
     fireEvent.change(screen.getByTestId('branch-bot-name-input'), {
-      target: { value: 'Emerald Child' }
+      target: { value: 'hr branch' }
     })
     fireEvent.click(screen.getByTestId('branch-bot-submit-btn'))
 
     await waitFor(() => {
-      expect(screen.getByTestId('canvas-bot-node-bot-branched')).toBeTruthy()
+      expect(screen.getByTestId('canvas-bot-node-bot-branched-1')).toBeTruthy()
     })
 
     const parentCore = screen
       .getByTestId('canvas-bot-node-bot-1')
       .querySelector('.kb-canvas-bot-core') as SVGElement
-    const childDot = screen.getByTestId('canvas-bot-lineage-indicator-bot-branched')
-    const lineageLine = screen.getByTestId('canvas-lineage-edge-bot-1-bot-branched')
+    const childDot = screen.getByTestId('canvas-bot-lineage-indicator-bot-branched-1')
+    const lineageLine = screen.getByTestId('canvas-lineage-edge-bot-1-bot-branched-1')
 
-    expect(parentCore.style.fill).toBe('rgb(16, 185, 129)')
+    expect(parentCore.style.stroke).toBe('rgb(16, 185, 129)')
+    expect(parentCore.style.fill).toBe('')
     expect(childDot.style.fill).toBe('rgb(16, 185, 129)')
     expect(lineageLine.style.stroke).toBe('rgb(16, 185, 129)')
+
+    // 2. Branch a nested child from 'hr branch' with Rose (#f43f5e):
+    // 'hr branch' keeps small dot = Emerald (parent color) and gets circle border = Rose (selected color)
+    fireEvent.click(screen.getByTestId('canvas-bot-branch-handle-bot-branched-1'))
+    fireEvent.click(screen.getByTestId('branch-bot-color-rose'))
+    fireEvent.change(screen.getByTestId('branch-bot-name-input'), {
+      target: { value: 'hr branch child' }
+    })
+    fireEvent.click(screen.getByTestId('branch-bot-submit-btn'))
+
+    await waitFor(() => {
+      expect(screen.getByTestId('canvas-bot-node-bot-branched-2')).toBeTruthy()
+    })
+
+    const hrBranchCore = screen
+      .getByTestId('canvas-bot-node-bot-branched-1')
+      .querySelector('.kb-canvas-bot-core') as SVGElement
+    const hrBranchDot = screen.getByTestId('canvas-bot-lineage-indicator-bot-branched-1')
+    const nestedLine = screen.getByTestId('canvas-lineage-edge-bot-branched-1-bot-branched-2')
+    const nestedDot = screen.getByTestId('canvas-bot-lineage-indicator-bot-branched-2')
+
+    expect(hrBranchDot.style.fill).toBe('rgb(16, 185, 129)')
+    expect(hrBranchCore.style.stroke).toBe('rgb(244, 63, 94)')
+    expect(hrBranchCore.style.fill).toBe('')
+    expect(nestedLine.style.stroke).toBe('rgb(244, 63, 94)')
+    expect(nestedDot.style.fill).toBe('rgb(244, 63, 94)')
   })
 })

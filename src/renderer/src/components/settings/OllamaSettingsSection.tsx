@@ -793,8 +793,7 @@ export function OllamaSettingsSection({
           <h3 style={{ margin: 0, fontSize: '15px' }}>Installed Model Library &amp; Downloads</h3>
         </div>
         <p className="form-helper" style={{ margin: '0 0 4px 0' }}>
-          Manage local models installed on Ollama, monitor downloads, view Bot assignments, and
-          safely delete unused models.
+          Manage installed Ollama models, downloads, and Bot assignments.
         </p>
 
         {typeof window.api?.ollamaModels !== 'undefined' ? (
@@ -829,8 +828,7 @@ export function OllamaSettingsSection({
           </h3>
         </div>
         <p className="form-helper" style={{ margin: '0 0 4px 0' }}>
-          Estimates are approximate based on detected system memory, GPU VRAM confidence, and free
-          storage. Actual speed depends on workload and prompt length.
+          Approximate model fit based on detected system memory and VRAM.
         </p>
 
         <OllamaRecommendationsPanel
@@ -850,11 +848,8 @@ export function OllamaSettingsSection({
           <h3 style={{ margin: 0, fontSize: '15px' }}>Local Endpoint &amp; Connection Settings</h3>
         </div>
         <p className="form-helper" style={{ margin: '0 0 10px 0' }}>
-          Orbit connects exclusively to validated loopback addresses (
-          <code>http://127.0.0.1:11434</code>, <code>http://localhost:11434</code>, or{' '}
-          <code>http://[::1]:11434</code>). Remote hosts, LAN IPs, and external redirects are always
-          blocked. Updating this address updates all Local AI Bots without altering their chosen
-          models.
+          Validated local loopback endpoints only (<code>127.0.0.1</code>, <code>localhost</code>
+          , or <code>[::1]</code>).
         </p>
 
         <div className="settings-metadata-list" style={{ marginBottom: '12px' }}>

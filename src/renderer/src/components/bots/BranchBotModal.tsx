@@ -1,6 +1,26 @@
-import { FormEvent, KeyboardEvent, ReactElement, useEffect, useMemo, useState } from 'react'
-import { GitBranch, X } from 'lucide-react'
+import {
+  FormEvent,
+  KeyboardEvent,
+  ReactElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
+import { GitBranch, RefreshCw, X } from 'lucide-react'
 import { BotBridgeError, type BotDto, type BranchBotRequest } from '../../../../shared/bots'
+import type {
+  ModelDescriptorDto,
+  ProviderCatalogDto,
+  ProviderConnectionSummary,
+  ProviderId
+} from '../../../../shared/providers'
+import {
+  LOCAL_OLLAMA_DRAFT_CONNECTION_ID,
+  installedEntryToModelDescriptor,
+  isOllamaChatCapableModel
+} from './ollama-bot-helpers'
 
 export const BRANCH_COLOR_PALETTE: ReadonlyArray<{ readonly label: string; readonly hex: string }> = [
   { label: 'Blue', hex: '#4f6df0' },
@@ -11,12 +31,6 @@ export const BRANCH_COLOR_PALETTE: ReadonlyArray<{ readonly label: string; reado
   { label: 'Cyan', hex: '#06b6d4' },
   { label: 'Orange', hex: '#f97316' }
 ]
-
-interface BranchModelOption {
-  readonly modelId: string
-  readonly label: string
-  readonly providerConnectionId: string | null
-}
 
 export interface BranchBotModalProps {
   readonly isOpen: boolean
@@ -57,117 +71,237 @@ export function BranchBotModal({
 }: BranchBotModalProps): ReactElement | null {
   const parentId = parentBot?.id ?? ''
   const [name, setName] = useState<string>('')
-  const [selectedModelKey, setSelectedModelKey] = useState<string>('')
+  const [providerConnectionId, setProviderConnectionId] = useState<string | null>(null)
+  const [modelId, setModelId] = useState<string>('')
   const [selectedColor, setSelectedColor] = useState<string>(defaultColor ?? '#4f6df0')
-  const [availableOptions, setAvailableOptions] = useState<readonly BranchModelOption[]>([])
+  const [connections, setConnections] = useState<readonly ProviderConnectionSummary[]>([])
+  const [catalog, setCatalog] = useState<ProviderCatalogDto | null>(null)
+  const [discoveredModels, setDiscoveredModels] = useState<
+    Record<string, readonly ModelDescriptorDto[]>
+  >({})
+  const [ollamaLiveModels, setOllamaLiveModels] = useState<readonly ModelDescriptorDto[] | null>(
+    null
+  )
+  const [isDetectingModels, setIsDetectingModels] = useState<boolean>(false)
   const [copyFileConnections, setCopyFileConnections] = useState<boolean>(true)
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [prevSessionKey, setPrevSessionKey] = useState<string>(`${parentId}::${String(isOpen)}`)
+  const fetchedConnectionsRef = useRef<Set<string>>(new Set())
 
   const sessionKey = `${parentId}::${String(isOpen)}`
   if (sessionKey !== prevSessionKey) {
     setPrevSessionKey(sessionKey)
     setName(parentBot ? `${parentBot.name} Branch` : '')
-    setSelectedModelKey(
-      parentBot ? `${parentBot.providerConnectionId ?? ''}::${parentBot.modelId}` : ''
-    )
+    setProviderConnectionId(parentBot?.providerConnectionId ?? null)
+    setModelId(parentBot?.modelId ?? '')
     setSelectedColor(defaultColor ?? '#4f6df0')
     setCopyFileConnections(parentBot?.fileAccessMode === 'selected_documents')
     setErrorMessage(null)
     setIsSubmitting(false)
+    fetchedConnectionsRef.current.clear()
   }
+
+  const hasExistingOllamaConnection = useMemo(
+    () => connections.some((c) => c.providerId === 'ollama' || c.authMode === 'none'),
+    [connections]
+  )
+
+  const selectedProviderId = useMemo<ProviderId | null>(() => {
+    if (!providerConnectionId) return null
+    if (providerConnectionId === LOCAL_OLLAMA_DRAFT_CONNECTION_ID) return 'ollama'
+    return connections.find((c) => c.id === providerConnectionId)?.providerId ?? null
+  }, [providerConnectionId, connections])
+
+  const isOllamaSelected = selectedProviderId === 'ollama'
+
+  const refreshOllamaModels = useCallback(async (): Promise<void> => {
+    const listFn = window.api?.ollamaModels?.listInstalledModels
+    if (!listFn) return
+    setIsDetectingModels(true)
+    try {
+      const res = await listFn()
+      if (res.status === 'ready' || res.status === 'empty') {
+        const descriptors = res.models
+          .map(installedEntryToModelDescriptor)
+          .filter(isOllamaChatCapableModel)
+        setOllamaLiveModels(descriptors)
+      }
+    } catch {
+      // Keep existing state on transient error
+    } finally {
+      setIsDetectingModels(false)
+    }
+  }, [])
 
   useEffect(() => {
     if (!isOpen || !parentBot) return
     let active = true
 
-    const loadModels = async (): Promise<void> => {
-      const options: BranchModelOption[] = []
-      const seen = new Set<string>()
-      const pushOption = (opt: BranchModelOption): void => {
-        const key = `${opt.providerConnectionId ?? ''}::${opt.modelId}`
-        if (seen.has(key)) return
-        seen.add(key)
-        options.push(opt)
-      }
-
-      pushOption({
-        modelId: parentBot.modelId,
-        label: `${parentBot.modelId} (Parent default)`,
-        providerConnectionId: parentBot.providerConnectionId
-      })
-
+    const loadProviders = async (): Promise<void> => {
       try {
         const providersApi = window.api?.providers
-        if (providersApi) {
-          const [catalog, connections] = await Promise.all([
-            providersApi.getCatalog?.() ?? Promise.resolve(null),
-            providersApi.listConnections?.() ?? Promise.resolve([])
-          ])
-
-          for (const conn of connections) {
-            if (conn.providerId === 'ollama' || conn.authMode === 'none') {
-              const ollamaModels = await window.api?.ollamaModels?.listInstalledModels?.()
-              if (ollamaModels && (ollamaModels.status === 'ready' || ollamaModels.status === 'empty')) {
-                for (const m of ollamaModels.models) {
-                  pushOption({
-                    modelId: m.model.id,
-                    label: `${m.model.displayName || m.model.id} (${conn.label})`,
-                    providerConnectionId: conn.id
-                  })
-                }
-              }
-              continue
-            }
-
-            if (conn.availableModels && conn.availableModels.length > 0) {
-              for (const mId of conn.availableModels) {
-                pushOption({
-                  modelId: mId,
-                  label: `${mId} (${conn.label})`,
-                  providerConnectionId: conn.id
-                })
-              }
-            } else if (catalog?.models) {
-              for (const m of catalog.models) {
-                if (m.providerId === conn.providerId && m.availability !== 'deprecated') {
-                  pushOption({
-                    modelId: m.id,
-                    label: `${m.displayName || m.id} (${conn.label})`,
-                    providerConnectionId: conn.id
-                  })
-                }
-              }
-            }
-          }
-        }
+        if (!providersApi) return
+        const [cat, conns] = await Promise.all([
+          providersApi.getCatalog?.() ?? Promise.resolve(null),
+          providersApi.listConnections?.() ?? Promise.resolve([])
+        ])
+        if (!active) return
+        setCatalog(cat)
+        setConnections(conns)
       } catch {
-        // Fallback cleanly to parent default model
-      }
-
-      if (active) {
-        setAvailableOptions(options)
+        // Fallback cleanly to parent defaults
       }
     }
 
-    void loadModels()
+    void loadProviders()
     return () => {
       active = false
     }
   }, [isOpen, parentBot])
 
+  useEffect(() => {
+    if (!isOpen || !providerConnectionId) return
+    let active = true
+
+    if (isOllamaSelected) {
+      void refreshOllamaModels()
+      return () => {
+        active = false
+      }
+    }
+
+    const conn = connections.find((c) => c.id === providerConnectionId)
+    const getModelsFn = window.api?.providers?.getAvailableModels
+    if (!conn || !getModelsFn || fetchedConnectionsRef.current.has(providerConnectionId)) {
+      return () => {
+        active = false
+      }
+    }
+
+    fetchedConnectionsRef.current.add(providerConnectionId)
+    setIsDetectingModels(true)
+    void getModelsFn({ connectionId: providerConnectionId })
+      .then((models) => {
+        if (active && models && models.length > 0) {
+          setDiscoveredModels((prev) => ({ ...prev, [providerConnectionId]: models }))
+        }
+      })
+      .catch(() => {
+        fetchedConnectionsRef.current.delete(providerConnectionId)
+      })
+      .finally(() => {
+        if (active) setIsDetectingModels(false)
+      })
+
+    return () => {
+      active = false
+    }
+  }, [isOpen, providerConnectionId, isOllamaSelected, connections, refreshOllamaModels])
+
+  const selectableModels = useMemo<readonly ModelDescriptorDto[]>(() => {
+    const allModels = catalog?.models ?? []
+    const nonDeprecated = allModels.filter((m) => m.availability !== 'deprecated')
+
+    if (!providerConnectionId) {
+      return nonDeprecated.filter((m) => m.capabilities?.streaming !== false)
+    }
+
+    if (isOllamaSelected) {
+      if (ollamaLiveModels !== null) {
+        return ollamaLiveModels
+      }
+      if (
+        providerConnectionId !== LOCAL_OLLAMA_DRAFT_CONNECTION_ID &&
+        discoveredModels[providerConnectionId]
+      ) {
+        return discoveredModels[providerConnectionId].filter(isOllamaChatCapableModel)
+      }
+      return []
+    }
+
+    const connection = connections.find((c) => c.id === providerConnectionId)
+    if (!connection) {
+      return nonDeprecated
+    }
+
+    if (
+      discoveredModels[providerConnectionId] &&
+      discoveredModels[providerConnectionId].length > 0
+    ) {
+      return discoveredModels[providerConnectionId]
+    }
+
+    if (connection.availableModels && connection.availableModels.length > 0) {
+      const providerModels = allModels.filter((m) => m.providerId === connection.providerId)
+      const byId = new Map(providerModels.map((m) => [m.id, m]))
+      const resolved = connection.availableModels.map(
+        (id): ModelDescriptorDto =>
+          byId.get(id) ?? {
+            id,
+            providerId: connection.providerId,
+            displayName: id,
+            description: `Active model for ${connection.providerId}`,
+            availability: 'stable',
+            capabilities: {
+              streaming: true,
+              tools: false,
+              imageInput: false,
+              structuredOutput: false
+            },
+            docUrl: ''
+          }
+      )
+      if (resolved.length > 0) return resolved
+    }
+
+    return nonDeprecated.filter((m) => m.providerId === connection.providerId)
+  }, [
+    catalog?.models,
+    providerConnectionId,
+    isOllamaSelected,
+    ollamaLiveModels,
+    connections,
+    discoveredModels
+  ])
+
   const modelOptions = useMemo(() => {
     if (!parentBot) return []
-    if (availableOptions.length > 0) return availableOptions
-    return [
-      {
-        modelId: parentBot.modelId,
-        label: `${parentBot.modelId} (Parent default)`,
-        providerConnectionId: parentBot.providerConnectionId
-      }
-    ]
-  }, [availableOptions, parentBot])
+    const seen = new Set<string>()
+    const list: Array<{ readonly id: string; readonly label: string }> = []
+
+    const matchesParentConn = providerConnectionId === parentBot.providerConnectionId
+    if (matchesParentConn && parentBot.modelId) {
+      seen.add(parentBot.modelId)
+      list.push({
+        id: parentBot.modelId,
+        label: `${parentBot.modelId} (Parent default)`
+      })
+    }
+
+    for (const m of selectableModels) {
+      if (seen.has(m.id)) continue
+      seen.add(m.id)
+      list.push({
+        id: m.id,
+        label: m.displayName && m.displayName !== m.id ? `${m.displayName} (${m.id})` : m.id
+      })
+    }
+
+    return list
+  }, [parentBot, providerConnectionId, selectableModels])
+
+  // Ensure a valid model is selected when switching provider connections
+  useEffect(() => {
+    if (!isOpen || !parentBot) return
+    if (modelOptions.length === 0) {
+      setModelId('')
+      return
+    }
+    if (!modelOptions.some((o) => o.id === modelId)) {
+      setModelId(modelOptions[0].id)
+    }
+  }, [isOpen, parentBot, modelOptions, modelId])
 
   if (!isOpen || !parentBot) return null
 
@@ -188,6 +322,11 @@ export function BranchBotModal({
       return
     }
 
+    if (!modelId.trim()) {
+      setErrorMessage('Select a model before creating the child Bot.')
+      return
+    }
+
     setIsSubmitting(true)
     setErrorMessage(null)
 
@@ -197,19 +336,38 @@ export function BranchBotModal({
         throw new BotBridgeError('Bot branching API is unavailable.', 'API_UNAVAILABLE')
       }
 
-      const chosenOpt = modelOptions.find(
-        (o) => `${o.providerConnectionId ?? ''}::${o.modelId}` === selectedModelKey
-      )
-      const modelChanged = chosenOpt && chosenOpt.modelId !== parentBot.modelId
-      const connChanged =
-        chosenOpt && chosenOpt.providerConnectionId !== parentBot.providerConnectionId
+      let resolvedConnectionId = providerConnectionId
+      if (resolvedConnectionId === LOCAL_OLLAMA_DRAFT_CONNECTION_ID) {
+        const existingLocal = connections.find(
+          (c) => c.providerId === 'ollama' || c.authMode === 'none'
+        )
+        if (existingLocal) {
+          resolvedConnectionId = existingLocal.id
+        } else if (window.api?.providers?.createConnection) {
+          const createdConn = await window.api.providers.createConnection({
+            providerId: 'ollama',
+            label: 'Local AI (Ollama)',
+            modelId
+          })
+          resolvedConnectionId = createdConn.id
+          setConnections((prev) => [...prev, createdConn])
+        } else {
+          throw new BotBridgeError(
+            'Unable to register local Ollama provider connection.',
+            'API_UNAVAILABLE'
+          )
+        }
+      }
+
+      const modelChanged = modelId !== parentBot.modelId
+      const connChanged = resolvedConnectionId !== parentBot.providerConnectionId
 
       const request: BranchBotRequest = {
         parentBotId: parentBot.id,
         name: trimmed,
         ...(showCopyFilesOption ? { copyFileConnections } : {}),
-        ...(modelChanged ? { modelId: chosenOpt.modelId } : {}),
-        ...(connChanged ? { providerConnectionId: chosenOpt.providerConnectionId } : {})
+        ...(modelChanged ? { modelId } : {}),
+        ...(connChanged ? { providerConnectionId: resolvedConnectionId } : {})
       }
       const created = await executeBranch(request)
       onSuccess?.(created, selectedColor)
@@ -294,25 +452,101 @@ export function BranchBotModal({
             </div>
 
             <div className="form-group">
-              <label htmlFor="branch-bot-model-select" className="form-label">
-                Model
+              <label htmlFor="branch-bot-provider-select" className="form-label">
+                Provider Connection
               </label>
               <select
-                id="branch-bot-model-select"
+                id="branch-bot-provider-select"
                 className="form-select"
-                value={selectedModelKey}
-                onChange={(e) => setSelectedModelKey(e.target.value)}
+                value={providerConnectionId ?? ''}
+                onChange={(e) => {
+                  const nextConnId = e.target.value || null
+                  setProviderConnectionId(nextConnId)
+                  setErrorMessage(null)
+                }}
                 disabled={isSubmitting}
-                data-testid="branch-bot-model-select"
+                data-testid="branch-bot-provider-select"
               >
-                {modelOptions.map((opt) => {
-                  const key = `${opt.providerConnectionId ?? ''}::${opt.modelId}`
+                <option value="">None (Unassigned / Draft)</option>
+                {connections.map((conn) => {
+                  const prov = catalog?.providers.find((p) => p.id === conn.providerId)
+                  const provLabel = prov?.displayName ?? conn.providerId
+                  const statusSuffix = conn.status !== 'active' ? ` [${conn.status}]` : ''
+                  if (conn.providerId === 'ollama' || conn.authMode === 'none') {
+                    return (
+                      <option key={conn.id} value={conn.id}>
+                        Ollama — Local AI ({conn.label}) — No API key{statusSuffix}
+                      </option>
+                    )
+                  }
                   return (
-                    <option key={key} value={key}>
-                      {opt.label}
+                    <option key={conn.id} value={conn.id}>
+                      {conn.label} ({provLabel}){statusSuffix}
                     </option>
                   )
                 })}
+                {!hasExistingOllamaConnection && (
+                  <option value={LOCAL_OLLAMA_DRAFT_CONNECTION_ID}>
+                    Ollama — Local AI (Runs on your computer · No API key)
+                  </option>
+                )}
+              </select>
+            </div>
+
+            <div className="form-group">
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  marginBottom: '4px'
+                }}
+              >
+                <label htmlFor="branch-bot-model-select" className="form-label" style={{ marginBottom: 0 }}>
+                  Model
+                </label>
+                {isOllamaSelected && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    onClick={() => void refreshOllamaModels()}
+                    disabled={isDetectingModels || isSubmitting}
+                    data-testid="branch-bot-refresh-ollama-btn"
+                    style={{ padding: '2px 8px', fontSize: '11.5px' }}
+                  >
+                    <RefreshCw
+                      size={11}
+                      className={`inline-icon ${isDetectingModels ? 'spinner' : ''}`}
+                      aria-hidden="true"
+                    />
+                    Refresh
+                  </button>
+                )}
+              </div>
+              <select
+                id="branch-bot-model-select"
+                className="form-select"
+                value={modelId}
+                onChange={(e) => setModelId(e.target.value)}
+                disabled={isSubmitting || modelOptions.length === 0}
+                data-testid="branch-bot-model-select"
+              >
+                {modelOptions.length === 0 ? (
+                  <option value="">
+                    {isDetectingModels
+                      ? 'Loading models...'
+                      : isOllamaSelected
+                        ? 'No installed chat models found in Ollama'
+                        : 'No models available for this provider'}
+                  </option>
+                ) : (
+                  modelOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))
+                )}
               </select>
             </div>
 

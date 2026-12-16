@@ -16,7 +16,7 @@ import {
   useBotSessionActivity
 } from '../../contexts/BotSessionContext'
 import { useBots } from '../../hooks/useBots'
-import { getBotInitials } from './canvas/canvas-geometry'
+import { getBotInitials, loadCanvasBotColors } from './canvas/canvas-geometry'
 import { CreateBotModal } from '../bots/CreateBotModal'
 import type { BotDto } from '../../../../shared/bots'
 import type { KnowledgeBaseDto } from '../../../../shared/knowledge-bases'
@@ -31,35 +31,82 @@ export interface WorkspaceOutletContext {
 interface WorkspaceBotRailItemProps {
   readonly item: BotDto
   readonly isSelected: boolean
+  readonly botColor?: string
+  readonly parentBotColor?: string
+  readonly parentBotName?: string
   readonly onSelect: () => void
+}
+
+function formatShortModel(modelId: string): string {
+  const parts = modelId.split('/')
+  return parts[parts.length - 1] || modelId
 }
 
 function WorkspaceBotRailItem({
   item,
   isSelected,
+  botColor,
+  parentBotColor,
+  parentBotName,
   onSelect
 }: WorkspaceBotRailItemProps): ReactElement {
   const activity = useBotSessionActivity(item.id)
-  const subtitle = activity.needsApproval
+  const trimmedDesc = item.description.trim()
+  const statusOrDesc = activity.needsApproval
     ? 'Approval needed'
     : activity.isWorking
       ? 'Working in background...'
-      : item.description.trim() || item.modelId
+      : trimmedDesc
+
+  const shortModel = formatShortModel(item.modelId)
+  const metaParts = [shortModel]
+  if (item.parentBotId) {
+    metaParts.push('Branch')
+  }
+  if (item.fileAccessMode === 'selected_documents') {
+    metaParts.push('Selected docs')
+  }
+  const metaText = metaParts.join(' · ')
+
+  const tooltipText = [
+    item.name,
+    item.modelId,
+    parentBotName ? `Branched from ${parentBotName}` : null,
+    trimmedDesc || null
+  ]
+    .filter(Boolean)
+    .join(' — ')
 
   return (
     <button
       type="button"
       role="listitem"
       className={`kb-canvas-bot-item ${isSelected ? 'active' : ''} ${activity.isWorking ? 'is-working' : ''}`}
+      style={isSelected && botColor ? { borderColor: botColor } : undefined}
       onClick={onSelect}
+      title={tooltipText}
       data-testid={`chat-panel-bot-${item.id}`}
     >
-      <span className="kb-canvas-bot-avatar" aria-hidden="true">
+      <span
+        className="kb-canvas-bot-avatar kb-bot-rail-avatar"
+        style={botColor ? { border: `2px solid ${botColor}` } : undefined}
+        aria-hidden="true"
+      >
         {getBotInitials(item.name)}
+        {item.parentBotId && parentBotColor && (
+          <span
+            className="kb-bot-rail-lineage-dot"
+            style={{ backgroundColor: parentBotColor }}
+            data-testid={`chat-panel-bot-lineage-dot-${item.id}`}
+          />
+        )}
       </span>
       <span className="kb-canvas-bot-copy">
         <strong>{item.name}</strong>
-        <small>{subtitle}</small>
+        {statusOrDesc && <small>{statusOrDesc}</small>}
+        <span className="kb-bot-rail-meta" data-testid={`chat-panel-bot-meta-${item.id}`}>
+          {metaText}
+        </span>
       </span>
       {activity.needsApproval ? (
         <ShieldAlert
@@ -143,6 +190,15 @@ export function KnowledgeBaseWorkspaceLayout(): ReactElement {
     )
   })
   const [isCreateBotOpen, setIsCreateBotOpen] = useState<boolean>(false)
+  const [botColors, setBotColors] = useState<Record<string, string>>({})
+
+  useEffect(() => {
+    if (!kb) {
+      setBotColors({})
+      return
+    }
+    setBotColors(loadCanvasBotColors(kb.id))
+  }, [kb, kbBots])
 
   // Synchronize authoritative active workspace context in Main process
   useEffect(() => {
@@ -363,18 +419,24 @@ export function KnowledgeBaseWorkspaceLayout(): ReactElement {
                 No active Bots in this Knowledge Base.
               </div>
             ) : (
-              kbBots.map((item) => (
-                <WorkspaceBotRailItem
-                  key={item.id}
-                  item={item}
-                  isSelected={item.id === botId}
-                  onSelect={() => {
-                    if (item.id !== botId) {
-                      navigate(`/knowledge-bases/${kb.id}/bots/${item.id}/conversations`)
-                    }
-                  }}
-                />
-              ))
+              (() => {
+                const botNameById = new Map(kbBots.map((b) => [b.id, b.name]))
+                return kbBots.map((item) => (
+                  <WorkspaceBotRailItem
+                    key={item.id}
+                    item={item}
+                    isSelected={item.id === botId}
+                    botColor={botColors[item.id]}
+                    parentBotColor={item.parentBotId ? botColors[item.parentBotId] : undefined}
+                    parentBotName={item.parentBotId ? botNameById.get(item.parentBotId) : undefined}
+                    onSelect={() => {
+                      if (item.id !== botId) {
+                        navigate(`/knowledge-bases/${kb.id}/bots/${item.id}/conversations`)
+                      }
+                    }}
+                  />
+                ))
+              })()
             )}
           </div>
         </aside>

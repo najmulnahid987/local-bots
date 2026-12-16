@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor, cleanup, act, within } from '@testing-library/react'
 import App from '../App'
 import { ACTIVE_KB_STORAGE_KEY } from '../contexts/KnowledgeBaseContext'
+import { saveCanvasBotColors } from '../components/kb/canvas/canvas-geometry'
 import type {
   KnowledgeBaseDto,
   KnowledgeBaseOverviewDto,
@@ -650,6 +651,112 @@ describe('Renderer: Knowledge Base Workspace Shell & Navigation (Phase 4 Step 4.
         expect(screen.getByTestId('workspace-canvas-tab')).toBeTruthy()
       })
       expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb1.id}/canvas`)
+    })
+
+    it('renders lineage colors and compact info in the Bot Conversations rail', async () => {
+      const parentBotId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+      const childBotId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+
+      saveCanvasBotColors(activeKb1.id, {
+        [parentBotId]: '#10b981',
+        [childBotId]: '#f43f5e'
+      })
+
+      Object.defineProperty(window, 'api', {
+        value: {
+          knowledgeBases: mockApi.api,
+          bots: {
+            activateWorkspace: vi.fn(async () => undefined),
+            deactivateWorkspace: vi.fn(async () => undefined),
+            list: vi.fn(async () => [
+              {
+                id: parentBotId,
+                knowledgeBaseId: activeKb1.id,
+                providerConnectionId: null,
+                parentBotId: null,
+                name: 'hr',
+                description: 'HR policy specialist',
+                systemPrompt: '',
+                modelId: 'openai/gpt-oss-120b',
+                status: 'active',
+                responsePolicy: 'strict_kb_only',
+                fileAccessMode: 'all_kb_documents',
+                enabledTools: [],
+                createdAt: 1700000000000,
+                updatedAt: 1700000000000
+              },
+              {
+                id: childBotId,
+                knowledgeBaseId: activeKb1.id,
+                providerConnectionId: null,
+                parentBotId,
+                name: 'hr branch',
+                description: 'Benefits branch',
+                systemPrompt: '',
+                modelId: 'anthropic/claude-sonnet-4',
+                status: 'active',
+                responsePolicy: 'strict_kb_only',
+                fileAccessMode: 'selected_documents',
+                enabledTools: [],
+                createdAt: 1700000001000,
+                updatedAt: 1700000001000
+              }
+            ])
+          }
+        },
+        writable: true,
+        configurable: true
+      })
+
+      window.location.hash = `#/knowledge-bases/${activeKb1.id}/bots/${parentBotId}/conversations`
+      render(<App />)
+
+      await waitFor(() => {
+        expect(screen.getByTestId(`chat-panel-bot-${parentBotId}`)).toBeTruthy()
+        expect(screen.getByTestId(`chat-panel-bot-${childBotId}`)).toBeTruthy()
+      })
+
+      const parentBtn = screen.getByTestId(`chat-panel-bot-${parentBotId}`)
+      const parentAvatar = parentBtn.querySelector('.kb-bot-rail-avatar') as HTMLElement
+      expect(parentAvatar.style.border).toContain('rgb(16, 185, 129)')
+      expect(screen.queryByTestId(`chat-panel-bot-lineage-dot-${parentBotId}`)).toBeNull()
+      expect(screen.getByTestId(`chat-panel-bot-meta-${parentBotId}`).textContent).toBe(
+        'gpt-oss-120b'
+      )
+
+      const childBtn = screen.getByTestId(`chat-panel-bot-${childBotId}`)
+      const childAvatar = childBtn.querySelector('.kb-bot-rail-avatar') as HTMLElement
+      expect(childAvatar.style.border).toContain('rgb(244, 63, 94)')
+      const childDot = screen.getByTestId(`chat-panel-bot-lineage-dot-${childBotId}`) as HTMLElement
+      expect(childDot.style.backgroundColor).toBe('rgb(16, 185, 129)')
+      expect(screen.getByTestId(`chat-panel-bot-meta-${childBotId}`).textContent).toBe(
+        'claude-sonnet-4 · Branch · Selected docs'
+      )
+    })
+
+    it('opens Project Search modal from the sidebar search icon and navigates to a matching project', async () => {
+      window.location.hash = '#/activity'
+      render(<App />)
+
+      await waitFor(() => {
+        expect(screen.getByLabelText('Search')).toBeTruthy()
+      })
+
+      fireEvent.click(screen.getByLabelText('Search'))
+
+      const input = await screen.findByTestId('project-search-input')
+      fireEvent.change(input, { target: { value: 'Engineering' } })
+
+      await waitFor(() => {
+        expect(screen.getByTestId(`project-search-item-${activeKb2.id}`)).toBeTruthy()
+        expect(screen.queryByTestId(`project-search-item-${activeKb1.id}`)).toBeNull()
+      })
+
+      fireEvent.click(screen.getByTestId(`project-search-item-${activeKb2.id}`))
+
+      await waitFor(() => {
+        expect(window.location.hash).toBe(`#/knowledge-bases/${activeKb2.id}/canvas`)
+      })
     })
   })
 

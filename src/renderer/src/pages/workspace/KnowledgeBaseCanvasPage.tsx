@@ -346,8 +346,7 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
           if (branchParentBot && selectedColor) {
             const nextColors = {
               ...botColors,
-              [branchParentBot.id]: selectedColor,
-              [createdChild.id]: selectedColor
+              [branchParentBot.id]: selectedColor
             }
             setBotColors(nextColors)
             saveCanvasBotColors(knowledgeBase.id, nextColors)

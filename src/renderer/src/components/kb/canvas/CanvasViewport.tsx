@@ -212,6 +212,7 @@ interface CanvasBotNodeProps {
   readonly isSelected: boolean
   readonly isConnectTarget?: boolean
   readonly botColor?: string
+  readonly parentBotColor?: string
   readonly onBranchBot?: (bot: BotDto) => void
   readonly onMouseEnter: (bot: BotDto) => void
   readonly onMouseLeave: () => void
@@ -230,6 +231,7 @@ function CanvasBotNode({
   isSelected,
   isConnectTarget = false,
   botColor,
+  parentBotColor,
   onBranchBot,
   onMouseEnter,
   onMouseLeave,
@@ -238,8 +240,8 @@ function CanvasBotNode({
   onKeyDown
 }: CanvasBotNodeProps): ReactElement {
   const activity = useBotSessionActivity(bot.id)
-  const coreStyle = !bot.parentBotId && botColor ? { fill: botColor, stroke: botColor } : undefined
-  const childDotStyle = bot.parentBotId && botColor ? { fill: botColor } : undefined
+  const coreStyle = botColor ? { stroke: botColor } : undefined
+  const childDotStyle = bot.parentBotId && parentBotColor ? { fill: parentBotColor } : undefined
   return (
     <g
       className={`kb-canvas-bot-node ${isSelected ? 'selected' : ''} ${isConnectTarget ? 'is-connect-target' : ''} ${activity.isWorking ? 'is-working' : ''}`}
@@ -1126,6 +1128,7 @@ export function CanvasViewport({
                   isSelected={isSelected}
                   isConnectTarget={connectDrag?.targetBotId === bot.id}
                   botColor={botColors[bot.id]}
+                  parentBotColor={bot.parentBotId ? botColors[bot.parentBotId] : undefined}
                   onBranchBot={onBranchBot}
                   onMouseEnter={handleBotMouseEnter}
                   onMouseLeave={handleBotMouseLeave}

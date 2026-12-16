@@ -38,19 +38,33 @@ describe('PrivacyTransparencySection (Step 9.9)', () => {
     vi.clearAllMocks()
   })
 
-  it('1. renders all required privacy and transparency sections', async () => {
+  it('1. renders the three decorated privacy pillars and compact local storage card', async () => {
     render(<PrivacyTransparencySection />)
 
     expect(screen.getByTestId('privacy-transparency-section')).toBeTruthy()
     expect(screen.getByTestId('privacy-overview-card')).toBeTruthy()
     expect(screen.getByTestId('local-storage-card')).toBeTruthy()
-    expect(screen.getByTestId('provider-transmission-card')).toBeTruthy()
-    expect(screen.getByTestId('credentials-security-card')).toBeTruthy()
-    expect(screen.getByTestId('billing-card')).toBeTruthy()
-    expect(screen.getByTestId('backups-card')).toBeTruthy()
-    expect(screen.getByTestId('diagnostics-privacy-card')).toBeTruthy()
-    expect(screen.getByTestId('deletion-retention-card')).toBeTruthy()
-    expect(screen.getByTestId('network-card')).toBeTruthy()
+    expect(screen.getByText('A commitment from the Orbit Team')).toBeTruthy()
+    expect(screen.getByText('— The Orbit Team')).toBeTruthy()
+
+    expect(screen.getByText('1. Your API keys')).toBeTruthy()
+    expect(
+      screen.getByText(
+        /Orbit protects stored keys using your operating system's secure storage/i
+      )
+    ).toBeTruthy()
+
+    expect(screen.getByText('2. Your documents')).toBeTruthy()
+    expect(
+      screen.getByText(/Your original documents remain on your computer by default/i)
+    ).toBeTruthy()
+
+    expect(screen.getByText('3. General privacy')).toBeTruthy()
+    expect(
+      screen.getByText(
+        /Orbit is made for people who want more control over their digital workspace/i
+      )
+    ).toBeTruthy()
   })
 
   it('2. loads and renders authoritative storage paths and encryption status', async () => {
@@ -121,56 +135,5 @@ describe('PrivacyTransparencySection (Step 9.9)', () => {
         'OS folder access failed'
       )
     })
-  })
-
-  it('5. discloses accurate provider transmission boundaries including Agent Task tool outputs', () => {
-    render(<PrivacyTransparencySection />)
-
-    // Expand transmission section
-    const transmissionHeader = screen.getByText('AI Provider Data Transmission')
-    fireEvent.click(transmissionHeader)
-
-    expect(
-      screen.getByText(
-        /Knowledge Base documents are stored locally, but relevant retrieved text excerpts/i
-      )
-    ).toBeTruthy()
-    expect(screen.getByText(/When an agent tool reads a workspace file/i)).toBeTruthy()
-  })
-
-  it('6. discloses backup contents, unencrypted warning, and deletion limitations', () => {
-    render(<PrivacyTransparencySection />)
-
-    // Expand backups section
-    const backupsHeader = screen.getByText('Knowledge Base Export & Backup Privacy')
-    fireEvent.click(backupsHeader)
-
-    expect(screen.getByText(/Archive Privacy Advisory:/i)).toBeTruthy()
-    expect(
-      screen.getByText(
-        /Deleting a Knowledge Base within the app does not automatically delete previously exported ZIP files/i
-      )
-    ).toBeTruthy()
-
-    // Expand deletion section
-    const deletionHeader = screen.getByText('Data Deletion & Retention Boundaries')
-    fireEvent.click(deletionHeader)
-
-    expect(screen.getByText(/Deletion Limitations:/i)).toBeTruthy()
-    expect(screen.getByText(/revoke the API key at the provider/i)).toBeTruthy()
-  })
-
-  it('7. discloses verified external endpoints and absence of telemetry', () => {
-    render(<PrivacyTransparencySection />)
-
-    const networkHeader = screen.getByText('External Network Activity')
-    fireEvent.click(networkHeader)
-
-    expect(screen.getByText('https://api.openai.com/v1')).toBeTruthy()
-    expect(screen.getByText('https://api.anthropic.com/v1')).toBeTruthy()
-    expect(screen.getByText('https://generativelanguage.googleapis.com/v1beta')).toBeTruthy()
-    expect(
-      screen.getByText(/zero telemetry endpoints, zero third-party analytics trackers/i)
-    ).toBeTruthy()
   })
 })
