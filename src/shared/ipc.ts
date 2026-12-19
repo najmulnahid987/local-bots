@@ -44,6 +44,7 @@ export type KbIpcChannel = (typeof KB_IPC_CHANNELS)[keyof typeof KB_IPC_CHANNELS
 
 export const KB_DOCS_IPC_CHANNELS = {
   SELECT_AND_IMPORT: 'kb:docs:select-and-import',
+  IMPORT_PATHS: 'kb:docs:import-paths',
   LIST: 'kb:docs:list',
   GET: 'kb:docs:get',
   PREVIEW: 'kb:docs:preview',

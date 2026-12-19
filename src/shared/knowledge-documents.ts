@@ -202,6 +202,12 @@ export interface SelectAndImportDocumentRequest {
   readonly allowDuplicate?: boolean
 }
 
+export interface ImportDocumentPathsRequest {
+  readonly knowledgeBaseId: string
+  readonly filePaths: readonly string[]
+  readonly allowDuplicate?: boolean
+}
+
 /**
  * Caller input for listing documents in a Knowledge Base.
  */
@@ -279,6 +285,9 @@ export class KnowledgeDocumentBridgeError extends Error {
  */
 export interface KnowledgeDocumentApi {
   selectAndImport(request: SelectAndImportDocumentRequest): Promise<DocumentImportResultDto>
+  importPaths?(request: ImportDocumentPathsRequest): Promise<DocumentImportResultDto>
+  getPathForFile?(file: File): string
+  getPathsForFiles?(files: readonly File[]): readonly string[]
   list(
     knowledgeBaseIdOrRequest: string | ListKnowledgeDocumentsRequest
   ): Promise<readonly KnowledgeSourceDto[]>
@@ -337,6 +346,14 @@ export const sourceIdSchema = z
 export const selectAndImportDocumentRequestSchema = z
   .object({
     knowledgeBaseId: knowledgeBaseIdSchema,
+    allowDuplicate: z.boolean().optional().default(false)
+  })
+  .strict()
+
+export const importDocumentPathsRequestSchema = z
+  .object({
+    knowledgeBaseId: knowledgeBaseIdSchema,
+    filePaths: z.array(z.string().trim().min(1)).min(1),
     allowDuplicate: z.boolean().optional().default(false)
   })
   .strict()

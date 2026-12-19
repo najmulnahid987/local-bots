@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   IPC_CHANNELS,
   PROVIDER_IPC_CHANNELS,
@@ -604,6 +604,48 @@ export function createKnowledgeDocumentsApi(ipc: typeof ipcRenderer): KnowledgeD
       } catch (err) {
         throw normalizeKnowledgeDocumentBridgeError(err)
       }
+    },
+
+    importPaths: async (request): Promise<DocumentImportResultDto> => {
+      try {
+        return await ipc.invoke(KB_DOCS_IPC_CHANNELS.IMPORT_PATHS, request)
+      } catch (err) {
+        throw normalizeKnowledgeDocumentBridgeError(err)
+      }
+    },
+
+    getPathForFile: (file: File): string => {
+      try {
+        const p =
+          typeof webUtils?.getPathForFile === 'function'
+            ? webUtils.getPathForFile(file)
+            : (file as unknown as { path?: string }).path
+        return typeof p === 'string' ? p : ''
+      } catch {
+        const fallback = (file as unknown as { path?: string }).path
+        return typeof fallback === 'string' ? fallback : ''
+      }
+    },
+
+    getPathsForFiles: (files: readonly File[]): readonly string[] => {
+      const paths: string[] = []
+      for (const file of files) {
+        try {
+          const p =
+            typeof webUtils?.getPathForFile === 'function'
+              ? webUtils.getPathForFile(file)
+              : (file as unknown as { path?: string }).path
+          if (typeof p === 'string' && p.trim().length > 0) {
+            paths.push(p)
+          }
+        } catch {
+          const fallback = (file as unknown as { path?: string }).path
+          if (typeof fallback === 'string' && fallback.trim().length > 0) {
+            paths.push(fallback)
+          }
+        }
+      }
+      return paths
     },
 
     list: async (

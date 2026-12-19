@@ -64,11 +64,15 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
     importResult,
     refresh: refreshDocuments,
     selectAndImport,
+    importPaths,
     clearErrors: clearDocErrors,
     clearImportResult
   } = useKnowledgeDocuments(knowledgeBase.id)
 
   const promptSeqRef = useRef<number>(0)
+  const dragDepthRef = useRef<number>(0)
+  const [isDraggingFiles, setIsDraggingFiles] = useState<boolean>(false)
+  const [pendingDropPaths, setPendingDropPaths] = useState<readonly string[] | null>(null)
   const [selectedBotId, setSelectedBotId] = useState<string | null>(null)
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null)
   const [branchParentBot, setBranchParentBot] = useState<BotDto | null>(null)
@@ -160,6 +164,26 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
     }
   }
 
+  const handleImportDroppedPaths = async (
+    filePaths: readonly string[],
+    allowDuplicate = false
+  ): Promise<void> => {
+    if (withoutKnowledgeBase || filePaths.length === 0) return
+    clearDocErrors()
+    clearImportResult()
+    const result = await importPaths(filePaths, allowDuplicate)
+    if (result && result.status === 'completed') {
+      setPendingDropPaths(null)
+      void refreshOverview()
+      void refreshDocuments()
+    } else if (result && result.status === 'duplicate') {
+      setPendingDropPaths(filePaths)
+    }
+  }
+
+  const hasDraggedFiles = (dataTransfer: DataTransfer | null): boolean =>
+    Boolean(dataTransfer && Array.from(dataTransfer.types ?? []).includes('Files'))
+
   const combinedError = workspaceActivationError || botsError
   const isCanvasLoading = (!isWorkspaceActivated && !workspaceActivationError) || botsLoading
   const documentCount = overview?.documents.total ?? 0
@@ -171,7 +195,58 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
       : null
 
   return (
-    <div className="kb-canvas-shell" data-testid="workspace-canvas-tab">
+    <div
+      className="kb-canvas-shell"
+      data-testid="workspace-canvas-tab"
+      onDragEnter={(e) => {
+        if (withoutKnowledgeBase || !hasDraggedFiles(e.dataTransfer)) return
+        e.preventDefault()
+        dragDepthRef.current += 1
+        setIsDraggingFiles(true)
+      }}
+      onDragOver={(e) => {
+        if (withoutKnowledgeBase || !hasDraggedFiles(e.dataTransfer)) return
+        e.preventDefault()
+        if (e.dataTransfer) {
+          e.dataTransfer.dropEffect = 'copy'
+        }
+      }}
+      onDragLeave={(e) => {
+        if (withoutKnowledgeBase || !hasDraggedFiles(e.dataTransfer)) return
+        e.preventDefault()
+        dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+        if (dragDepthRef.current === 0) {
+          setIsDraggingFiles(false)
+        }
+      }}
+      onDrop={(e) => {
+        if (withoutKnowledgeBase || !hasDraggedFiles(e.dataTransfer)) return
+        e.preventDefault()
+        dragDepthRef.current = 0
+        setIsDraggingFiles(false)
+        const files = Array.from(e.dataTransfer?.files ?? [])
+        const getSinglePath = window.api?.knowledgeDocuments?.getPathForFile
+        const resolvedPaths = getSinglePath
+          ? files.map((f) => getSinglePath(f)).filter((p) => p.trim().length > 0)
+          : window.api?.knowledgeDocuments?.getPathsForFiles
+            ? window.api.knowledgeDocuments.getPathsForFiles(files)
+            : files
+                .map((f) => (f as unknown as { path?: string }).path)
+                .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+        if (resolvedPaths.length > 0) {
+          void handleImportDroppedPaths(resolvedPaths, false)
+        }
+      }}
+    >
+      {isDraggingFiles && (
+        <div className="kb-canvas-drop-overlay" data-testid="canvas-drop-overlay">
+          <div className="kb-canvas-drop-card">
+            <FilePlus2 size={28} className="text-accent" aria-hidden="true" />
+            <strong>Drop files to add to {knowledgeBase.name}</strong>
+            <span>You can drop multiple documents at once</span>
+          </div>
+        </div>
+      )}
       {/* Interactive SVG Constellation Canvas */}
       <CanvasViewport
         key={knowledgeBase.id}
@@ -376,9 +451,16 @@ export function KnowledgeBaseCanvasPage(): ReactElement {
         isImporting={importing}
         onConfirmDuplicate={async () => {
           clearImportResult()
-          await handleImportKnowledge(true)
+          if (pendingDropPaths && pendingDropPaths.length > 0) {
+            await handleImportDroppedPaths(pendingDropPaths, true)
+          } else {
+            await handleImportKnowledge(true)
+          }
         }}
-        onCancel={() => clearImportResult()}
+        onCancel={() => {
+          setPendingDropPaths(null)
+          clearImportResult()
+        }}
       />
     </div>
   )

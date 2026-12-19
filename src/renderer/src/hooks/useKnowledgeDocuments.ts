@@ -14,6 +14,10 @@ export interface KnowledgeDocumentsState {
   readonly importError: string | null
   readonly importResult: DocumentImportResultDto | null
   readonly selectAndImport: (allowDuplicate?: boolean) => Promise<DocumentImportResultDto | null>
+  readonly importPaths: (
+    filePaths: readonly string[],
+    allowDuplicate?: boolean
+  ) => Promise<DocumentImportResultDto | null>
   readonly reindexingId: string | null
   readonly reindexError: string | null
   readonly reindexDocument: (sourceId: string) => Promise<boolean>
@@ -172,6 +176,48 @@ export function useKnowledgeDocuments(knowledgeBaseId: string): KnowledgeDocumen
     [knowledgeBaseId, importing, refresh]
   )
 
+  const importPaths = useCallback(
+    async (
+      filePaths: readonly string[],
+      allowDuplicate = false
+    ): Promise<DocumentImportResultDto | null> => {
+      if (!knowledgeBaseId || importing || filePaths.length === 0) {
+        return null
+      }
+
+      setImporting(true)
+      setImportError(null)
+
+      try {
+        if (!window.api?.knowledgeDocuments?.importPaths) {
+          throw new Error('Drag-and-drop file import API is not available.')
+        }
+
+        const result = await window.api.knowledgeDocuments.importPaths({
+          knowledgeBaseId,
+          filePaths,
+          allowDuplicate
+        })
+
+        setImportResult(result)
+
+        if (result.status === 'completed') {
+          await refresh()
+        }
+
+        return result
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err)
+        const sanitized = rawMsg.replace(/([A-Z]:\\[^:\s]+|\/[^:\s]+)/gi, '[REDACTED_PATH]')
+        setImportError(sanitized)
+        return null
+      } finally {
+        setImporting(false)
+      }
+    },
+    [knowledgeBaseId, importing, refresh]
+  )
+
   const reindexDocument = useCallback(
     async (sourceId: string): Promise<boolean> => {
       if (!knowledgeBaseId || reindexingId || deletingId) {
@@ -269,6 +315,7 @@ export function useKnowledgeDocuments(knowledgeBaseId: string): KnowledgeDocumen
     importError,
     importResult,
     selectAndImport,
+    importPaths,
     reindexingId,
     reindexError,
     reindexDocument,

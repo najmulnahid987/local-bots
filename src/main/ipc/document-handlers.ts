@@ -1,5 +1,8 @@
 import { ipcMain, BrowserWindow, dialog } from 'electron'
-import { SUPPORTED_DOCUMENT_EXTENSIONS } from '../../shared/knowledge-documents'
+import {
+  SUPPORTED_DOCUMENT_EXTENSIONS,
+  importDocumentPathsRequestSchema
+} from '../../shared/knowledge-documents'
 import {
   KB_DOCS_IPC_CHANNELS,
   type KnowledgeSourceDto,
@@ -130,6 +133,70 @@ export function registerDocumentIpcHandlers(options: DocumentIpcHandlerOptions):
     return mainWindow!
   }
 
+  const ingestFilePaths = async (
+    knowledgeBaseId: string,
+    filePaths: readonly string[],
+    allowDuplicate: boolean
+  ): Promise<DocumentImportResultDto> => {
+    let lastCompleted: DocumentImportResultDto | null = null
+    let lastDuplicate: DocumentImportResultDto | null = null
+    let totalChunks = 0
+    let totalTokens = 0
+
+    for (const filePath of filePaths) {
+      const ingestResult = await ingestionService.ingest({
+        knowledgeBaseId,
+        filePath,
+        allowDuplicate
+      })
+
+      if (ingestResult.status === 'duplicate') {
+        lastDuplicate = {
+          status: 'duplicate',
+          duplicate: true,
+          cancelled: false,
+          existingSource: ingestResult.existingSource
+        }
+        continue
+      }
+
+      const sourceWithCount = sourceRepository.getByIdWithChunkCount(
+        ingestResult.sourceId,
+        knowledgeBaseId
+      )
+
+      const sourceDto = sourceWithCount
+        ? toKnowledgeSourceDto(sourceWithCount)
+        : toKnowledgeSourceDto({
+          ...ingestResult.source,
+          chunk_count: ingestResult.totalChunks
+        })
+
+      totalChunks += ingestResult.totalChunks
+      totalTokens += ingestResult.totalTokens
+      lastCompleted = {
+        status: 'completed',
+        duplicate: false,
+        cancelled: false,
+        source: sourceDto,
+        totalChunks,
+        totalTokens
+      }
+    }
+
+    if (lastCompleted) {
+      return lastCompleted
+    }
+    if (lastDuplicate) {
+      return lastDuplicate
+    }
+    return {
+      status: 'cancelled',
+      duplicate: false,
+      cancelled: true
+    }
+  }
+
   // 1. Select and Import Document via native Main-process file dialog
   ipcMain.removeHandler(KB_DOCS_IPC_CHANNELS.SELECT_AND_IMPORT)
   ipcMain.handle(
@@ -152,7 +219,7 @@ export function registerDocumentIpcHandlers(options: DocumentIpcHandlerOptions):
         const dialogResult = await openDialogFn(mainWindow as unknown as BrowserWindow, {
           title: 'Import Knowledge Document',
           buttonLabel: 'Import',
-          properties: ['openFile'],
+          properties: ['openFile', 'multiSelections'],
           filters: [
             {
               name: 'Supported Documents',
@@ -198,43 +265,40 @@ export function registerDocumentIpcHandlers(options: DocumentIpcHandlerOptions):
           }
         }
 
-        const selectedFilePath = dialogResult.filePaths[0]
-
-        const ingestResult = await ingestionService.ingest({
-          knowledgeBaseId: payload.knowledgeBaseId,
-          filePath: selectedFilePath,
-          allowDuplicate: payload.allowDuplicate
-        })
-
-        if (ingestResult.status === 'duplicate') {
-          return {
-            status: 'duplicate',
-            duplicate: true,
-            cancelled: false,
-            existingSource: ingestResult.existingSource
-          }
-        }
-
-        const sourceWithCount = sourceRepository.getByIdWithChunkCount(
-          ingestResult.sourceId,
-          payload.knowledgeBaseId
+        return await ingestFilePaths(
+          payload.knowledgeBaseId,
+          dialogResult.filePaths,
+          payload.allowDuplicate
         )
+      } catch (err) {
+        throw formatDocumentIpcError(err)
+      }
+    }
+  )
 
-        const sourceDto = sourceWithCount
-          ? toKnowledgeSourceDto(sourceWithCount)
-          : toKnowledgeSourceDto({
-            ...ingestResult.source,
-            chunk_count: ingestResult.totalChunks
-          })
+  // 1B. Import explicit file paths (e.g. from Canvas drag-and-drop)
+  ipcMain.removeHandler(KB_DOCS_IPC_CHANNELS.IMPORT_PATHS)
+  ipcMain.handle(
+    KB_DOCS_IPC_CHANNELS.IMPORT_PATHS,
+    async (event, rawPayload: unknown): Promise<DocumentImportResultDto> => {
+      try {
+        assertAuthorizedSender(event)
+        const payload = validateDocumentIpcPayload(importDocumentPathsRequestSchema, rawPayload)
 
-        return {
-          status: 'completed',
-          duplicate: false,
-          cancelled: false,
-          source: sourceDto,
-          totalChunks: ingestResult.totalChunks,
-          totalTokens: ingestResult.totalTokens
+        if (!sourceRepository.knowledgeBaseExists(payload.knowledgeBaseId)) {
+          throw new Error(
+            JSON.stringify({
+              code: 'KNOWLEDGE_BASE_NOT_FOUND',
+              message: `Knowledge Base '${payload.knowledgeBaseId}' could not be found.`
+            })
+          )
         }
+
+        return await ingestFilePaths(
+          payload.knowledgeBaseId,
+          payload.filePaths,
+          payload.allowDuplicate
+        )
       } catch (err) {
         throw formatDocumentIpcError(err)
       }
