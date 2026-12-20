@@ -365,5 +365,67 @@ describe('Renderer: ConversationComposer (Agent Task Mode & Permissions)', () =>
       fireEvent.change(bot2Textarea, { target: { value: 'Message for Bot 2' } })
       expect((screen.getByTestId('send-message-btn') as HTMLButtonElement).disabled).toBe(false)
     })
+
+    it('35. warns user and disables Dispatch Task in Agent Mode when model does not support tool calling', () => {
+      const handleDispatch = vi.fn().mockResolvedValue(undefined)
+      const handleSend = vi.fn().mockResolvedValue(undefined)
+
+      render(
+        <ConversationComposer
+          bot={sampleBotWithWorkspaceTools}
+          modelSupportsTools={false}
+          onSend={handleSend}
+          onDispatchTask={handleDispatch}
+          isGenerating={false}
+        />
+      )
+
+      // Chat mode remains usable
+      const input = screen.getByTestId('message-input')
+      fireEvent.change(input, { target: { value: 'Hello in chat' } })
+      expect(screen.getByTestId('send-message-btn').getAttribute('disabled')).toBeNull()
+
+      // Switch to Agent Task mode
+      fireEvent.click(screen.getByTestId('composer-mode-agent-btn'))
+
+      const warning = screen.getByTestId('agent-model-unsupported-warning')
+      expect(warning.textContent).toContain('gpt-6-luna')
+      expect(warning.textContent).toContain('does not support Agent Mode (native tool calling)')
+      expect(screen.queryByTestId('workspace-access-checkbox')).toBeNull()
+
+      const dispatchBtn = screen.getByTestId('dispatch-task-btn')
+      expect(dispatchBtn.getAttribute('disabled')).not.toBeNull()
+
+      fireEvent.click(dispatchBtn)
+      expect(handleDispatch).not.toHaveBeenCalled()
+    })
+
+    it('36. allows Dispatch Task in Agent Mode when modelSupportsTools is true', async () => {
+      const handleDispatch = vi.fn().mockResolvedValue(undefined)
+
+      render(
+        <ConversationComposer
+          bot={sampleBotWithoutWorkspaceTools}
+          modelSupportsTools={true}
+          onSend={vi.fn()}
+          onDispatchTask={handleDispatch}
+          isGenerating={false}
+        />
+      )
+
+      fireEvent.click(screen.getByTestId('composer-mode-agent-btn'))
+      expect(screen.queryByTestId('agent-model-unsupported-warning')).toBeNull()
+
+      const input = screen.getByTestId('message-input')
+      fireEvent.change(input, { target: { value: 'Run KB task' } })
+
+      const dispatchBtn = screen.getByTestId('dispatch-task-btn')
+      expect(dispatchBtn.getAttribute('disabled')).toBeNull()
+
+      fireEvent.click(dispatchBtn)
+      await waitFor(() => {
+        expect(handleDispatch).toHaveBeenCalledWith('Run KB task', false)
+      })
+    })
   })
 })

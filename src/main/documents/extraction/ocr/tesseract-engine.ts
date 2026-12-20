@@ -6,6 +6,20 @@ import type { OcrEngineConfig } from './ocr-types'
 import { OCR_DEFAULTS } from './ocr-types'
 import { terminateProcessTree } from './process-tree-terminator'
 
+export interface ResolveOcrResourceOptions {
+  readonly resourcesPath?: string
+  readonly baseDir?: string
+  readonly existsSync?: (targetPath: string) => boolean
+}
+
+function getEffectiveResourcesPath(explicitResourcesPath?: string): string | undefined {
+  const candidate =
+    explicitResourcesPath ?? process.resourcesPath ?? process.env['ORBIT_RESOURCES_PATH']
+  if (typeof candidate === 'string' && candidate.trim().length > 0) {
+    return path.resolve(candidate)
+  }
+  return undefined
+}
 export interface OcrExecutionResult {
   readonly tsvContent: string
   readonly executionTimeMs: number
@@ -45,53 +59,76 @@ export class NativeTesseractEngine implements IOcrEngine {
   }
 
   /**
-   * Resolves the bundled tesseract executable path from application resources.
+   * Resolves the bundled tesseract executable path from packaged resources or module-relative
+   * development paths without depending on `process.cwd()`.
    */
-  public static resolveBundledExecutable(): string {
-    const candidates = [
-      path.resolve(process.cwd(), 'resources/bin/tesseract/tesseract.exe'),
-      path.resolve(process.cwd(), 'resources/bin/tesseract/tesseract'),
-      path.resolve(__dirname, '../../../../resources/bin/tesseract/tesseract.exe'),
-      path.resolve(__dirname, '../../../../resources/bin/tesseract/tesseract'),
-      path.resolve(process.resourcesPath || '', 'bin/tesseract/tesseract.exe'),
-      path.resolve(process.resourcesPath || '', 'bin/tesseract/tesseract'),
-      path.resolve(
-        process.resourcesPath || '',
-        'app.asar.unpacked/resources/bin/tesseract/tesseract.exe'
-      ),
-      path.resolve(
-        process.resourcesPath || '',
-        'app.asar.unpacked/resources/bin/tesseract/tesseract'
+  public static resolveBundledExecutable(options: ResolveOcrResourceOptions = {}): string {
+    const existsSyncFn = options.existsSync ?? fs.existsSync
+    const baseDir = options.baseDir ?? __dirname
+    const resourcesPath = getEffectiveResourcesPath(options.resourcesPath)
+    const candidates: string[] = []
+
+    if (resourcesPath) {
+      candidates.push(
+        path.resolve(resourcesPath, 'bin/tesseract/tesseract.exe'),
+        path.resolve(resourcesPath, 'bin/tesseract/tesseract'),
+        path.resolve(resourcesPath, 'app.asar.unpacked/resources/bin/tesseract/tesseract.exe'),
+        path.resolve(resourcesPath, 'app.asar.unpacked/resources/bin/tesseract/tesseract')
       )
-    ]
+    }
+
+    candidates.push(
+      path.resolve(baseDir, '../../../../../resources/bin/tesseract/tesseract.exe'),
+      path.resolve(baseDir, '../../../../../resources/bin/tesseract/tesseract'),
+      path.resolve(baseDir, '../../resources/bin/tesseract/tesseract.exe'),
+      path.resolve(baseDir, '../../resources/bin/tesseract/tesseract'),
+      path.resolve(baseDir, '../../../resources/bin/tesseract/tesseract.exe'),
+      path.resolve(baseDir, '../../../resources/bin/tesseract/tesseract')
+    )
 
     for (const c of candidates) {
-      if (fs.existsSync(c)) {
+      if (existsSyncFn(c)) {
         return c
       }
     }
 
-    return path.resolve(process.cwd(), 'resources/bin/tesseract/tesseract.exe')
+    return resourcesPath
+      ? path.resolve(resourcesPath, 'bin/tesseract/tesseract.exe')
+      : path.resolve(baseDir, '../../../../../resources/bin/tesseract/tesseract.exe')
   }
 
   /**
-   * Resolves the bundled tessdata directory path.
+   * Resolves the bundled tessdata directory path from packaged resources or module-relative
+   * development paths without depending on `process.cwd()`.
    */
-  public static resolveBundledTessdata(): string {
-    const candidates = [
-      path.resolve(process.cwd(), 'resources/tessdata'),
-      path.resolve(__dirname, '../../../../resources/tessdata'),
-      path.resolve(process.resourcesPath || '', 'tessdata'),
-      path.resolve(process.resourcesPath || '', 'app.asar.unpacked/resources/tessdata')
-    ]
+  public static resolveBundledTessdata(options: ResolveOcrResourceOptions = {}): string {
+    const existsSyncFn = options.existsSync ?? fs.existsSync
+    const baseDir = options.baseDir ?? __dirname
+    const resourcesPath = getEffectiveResourcesPath(options.resourcesPath)
+    const candidates: string[] = []
+
+    if (resourcesPath) {
+      candidates.push(
+        path.resolve(resourcesPath, 'tessdata'),
+        path.resolve(resourcesPath, 'app.asar.unpacked/resources/tessdata')
+      )
+    }
+
+    candidates.push(
+      path.resolve(baseDir, '../../../../../resources/tessdata'),
+      path.resolve(baseDir, '../../resources/tessdata'),
+      path.resolve(baseDir, '../../../resources/tessdata')
+    )
 
     for (const c of candidates) {
-      if (fs.existsSync(c)) {
+      if (existsSyncFn(c)) {
         return c
       }
     }
 
-    return path.resolve(process.cwd(), 'resources/tessdata')
+    return resourcesPath
+      ? path.resolve(resourcesPath, 'tessdata')
+      : path.resolve(baseDir, '../../../../../resources/tessdata')
   }
 
   /**
@@ -111,13 +148,19 @@ export class NativeTesseractEngine implements IOcrEngine {
 
     if (!fs.existsSync(exePath)) {
       throw DocumentErrors.extractionOcrEngineUnavailable(
-        { exePath },
-        `Native Tesseract OCR executable not found at '${exePath}'.`
+        undefined,
+        'Native Tesseract OCR executable is missing or unavailable. Verify that bundled OCR resources are present.'
       )
     }
 
+    if (!fs.existsSync(tessdataPath)) {
+      throw DocumentErrors.extractionOcrLanguageUnavailable(language)
+    }
+
     if (!fs.existsSync(imagePath)) {
-      throw DocumentErrors.extractionFailed(`OCR input image not found at '${imagePath}'`)
+      throw DocumentErrors.extractionFailed(
+        'OCR input page image could not be accessed for processing.'
+      )
     }
 
     if (signal?.aborted) {

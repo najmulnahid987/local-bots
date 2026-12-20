@@ -751,12 +751,6 @@ describe('Agent Tool Execution Root-Cause Regressions (Step 4)', () => {
   it('11. ReadKnowledgeSourceTool accepts legacy ready indexing_status', async () => {
     const kb = kbRepo.create({ name: 'Ready Status KB' })
     const sourceRepo = new KnowledgeSourceRepository(dbCtx.db)
-    const fileAccessService = new BotFileAccessService({
-      db: dbCtx.db,
-      botRepo,
-      kbRepo,
-      sourceRepo
-    })
     const readySrc = sourceRepo.create({
       id: randomUUID(),
       knowledge_base_id: kb.id,

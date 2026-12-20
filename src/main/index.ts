@@ -2,6 +2,8 @@ import { app, BrowserWindow, session } from 'electron'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
+import { configureLegacyCompatibleUserDataPath, ORBIT_APP_ID } from './user-data-path'
+import { setupSingleInstanceLock, type SingleInstanceController } from './single-instance'
 import {
   registerIpcHandlers,
   registerProviderIpcHandlers,
@@ -113,6 +115,14 @@ let mainWindow: BrowserWindow | null = null
 let ollamaRuntimeService: OllamaRuntimeService | null = null
 let ollamaModelManagerService: OllamaModelManagerService | null = null
 
+// Pin Electron userData to the legacy compatibility directory before acquiring
+// the single-instance lock or initializing persistent services so changing productName
+// to Orbit preserves all existing databases, documents, and credentials.
+configureLegacyCompatibleUserDataPath(app)
+
+// Acquire single-instance lock before app.whenReady() and before opening SQLite or CredentialVault.
+const singleInstance = setupSingleInstanceLock(app, () => mainWindow)
+
 function createWindow(): void {
   // Create the browser window.
   mainWindow = new BrowserWindow({
@@ -137,6 +147,9 @@ function createWindow(): void {
 
   mainWindow.on('ready-to-show', () => {
     mainWindow?.show()
+    if (singleInstance.consumePendingFocus()) {
+      mainWindow?.focus()
+    }
   })
 
   mainWindow.on('page-title-updated', (event) => {
@@ -342,11 +355,43 @@ function createWindow(): void {
   }
 }
 
-// This method will be called when Electron has finished
-// initialization and is ready to create browser windows.
-app.whenReady().then(async () => {
+function registerPrimaryInstanceLifecycle(instanceController: SingleInstanceController): void {
+  if (!instanceController.acquired) {
+    return
+  }
+
+  app.whenReady().then(onAppReady)
+
+  // Quit when all windows are closed, except on macOS. There, it's common
+  // for applications and their menu bar to stay active until the user quits
+  // explicitly with Cmd + Q.
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit()
+    }
+  })
+
+  // Orderly shutdown: execute passive checkpoint before database closes
+  app.on('before-quit', () => {
+    try {
+      databaseManager.checkpoint('PASSIVE')
+    } catch {
+      // Non-critical checkpoint
+    }
+  })
+
+  // Safely close Orbit database and polling timers during application shutdown.
+  // Never terminates the user's running Ollama application or local server.
+  app.on('will-quit', () => {
+    ollamaModelManagerService?.dispose()
+    ollamaRuntimeService?.dispose()
+    databaseManager.close()
+  })
+}
+
+async function onAppReady(): Promise<void> {
   // Set app user model id for windows
-  electronApp.setAppUserModelId('com.orbit.app')
+  electronApp.setAppUserModelId(ORBIT_APP_ID)
 
   // Deny all browser permission requests (camera, microphone, geolocation, notifications, etc.)
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
@@ -1054,33 +1099,11 @@ app.whenReady().then(async () => {
   app.on('activate', function () {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
-})
+}
 
-// Quit when all windows are closed, except on macOS. There, it's common
-// for applications and their menu bar to stay active until the user quits
-// explicitly with Cmd + Q.
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit()
-  }
-})
-
-// Orderly shutdown: execute passive checkpoint before database closes
-app.on('before-quit', () => {
-  try {
-    databaseManager.checkpoint('PASSIVE')
-  } catch {
-    // Non-critical checkpoint
-  }
-})
-
-// Safely close Orbit database and polling timers during application shutdown.
-// Never terminates the user's running Ollama application or local server.
-app.on('will-quit', () => {
-  ollamaModelManagerService?.dispose()
-  ollamaRuntimeService?.dispose()
-  databaseManager.close()
-})
+if (singleInstance.acquired) {
+  registerPrimaryInstanceLifecycle(singleInstance)
+}
 
 // In this file you can include the rest of your app's specific main process
 // code. You can also put them in separate files and require them here.

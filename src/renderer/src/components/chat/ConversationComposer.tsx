@@ -14,6 +14,7 @@ export interface ConversationComposerProps {
   readonly disabled?: boolean
   readonly placeholder?: string
   readonly bot?: BotDto | null
+  readonly modelSupportsTools?: boolean | null
   readonly mode?: ExecutionMode
   readonly onModeChange?: (mode: ExecutionMode) => void
 }
@@ -28,6 +29,7 @@ export function ConversationComposer({
   disabled = false,
   placeholder = 'Type a message... (Enter to send, Shift+Enter for newline)',
   bot = null,
+  modelSupportsTools = null,
   mode: controlledMode,
   onModeChange
 }: ConversationComposerProps): ReactElement {
@@ -74,10 +76,12 @@ export function ConversationComposer({
 
   const enabledTools = bot?.enabledTools ?? []
   const hasTools = enabledTools.length > 0
+  const isModelAgentUnsupported = modelSupportsTools === false
 
   const isBusy = isGenerating || isTaskRunning || isSubmitting
   const isBlank = !content.trim()
-  const canSend = !disabled && !isBusy && !isBlank && (mode !== 'agent' || hasTools)
+  const canSend =
+    !disabled && !isBusy && !isBlank && (mode !== 'agent' || (hasTools && !isModelAgentUnsupported))
 
   const hasWorkspaceTools = Boolean(
     bot &&
@@ -214,6 +218,31 @@ export function ConversationComposer({
             gap: '6px'
           }}
         >
+          {isModelAgentUnsupported && (
+            <div
+              className="agent-model-unsupported-warning"
+              data-testid="agent-model-unsupported-warning"
+              role="alert"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 10px',
+                borderRadius: '6px',
+                backgroundColor: '#fef2f2',
+                border: '1px solid #fecaca',
+                color: '#b91c1c',
+                fontSize: '12px'
+              }}
+            >
+              <AlertCircle size={14} className="inline-icon text-danger" aria-hidden="true" />
+              <span>
+                Model <strong>{bot?.modelId ?? 'selected'}</strong> does not support Agent Mode
+                (native tool calling). Switch this Bot to a tool-capable model in Bot settings, or
+                use Chat mode instead.
+              </span>
+            </div>
+          )}
           {hasTools ? (
             <div
               className="agent-tools-info"
@@ -265,7 +294,7 @@ export function ConversationComposer({
       )}
 
       {/* Agent Task Mode Option: Workspace Folder Authorization Toggle */}
-      {mode === 'agent' && hasTools && (
+      {mode === 'agent' && hasTools && !isModelAgentUnsupported && (
         <div
           className="workspace-access-container"
           data-testid="workspace-access-container"

@@ -66,6 +66,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
   const [botError, setBotError] = useState<string | null>(null)
   const [isClearDialogOpen, setIsClearDialogOpen] = useState<boolean>(false)
   const [isLocalOllamaBot, setIsLocalOllamaBot] = useState<boolean>(false)
+  const [modelSupportsTools, setModelSupportsTools] = useState<boolean | null>(null)
   const [localRuntimeStatus, setLocalRuntimeStatus] = useState<OllamaRuntimeStatusDto | null>(null)
   const [isRecoveringOllama, setIsRecoveringOllama] = useState<boolean>(false)
   const [ollamaRecoveryNotice, setOllamaRecoveryNotice] = useState<string | null>(null)
@@ -80,6 +81,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
     setBotLoading(Boolean(isValidBotId && botId))
     setBotError(null)
     setIsClearDialogOpen(false)
+    setModelSupportsTools(null)
     setExecutionMode('chat')
   }
 
@@ -100,10 +102,11 @@ export function BotConversationsWorkspacePage(): ReactElement {
             setBot(fetched)
             if (!fetched) {
               setBotError('The requested Bot does not exist or has been deleted.')
+              setModelSupportsTools(null)
             } else if (fetched.providerConnectionId && window.api?.providers?.listConnections) {
               void window.api.providers
                 .listConnections()
-                .then((conns) => {
+                .then(async (conns) => {
                   if (!isCurrent) return
                   const matched = conns.find((c) => c.id === fetched.providerConnectionId)
                   setIsLocalOllamaBot(
@@ -111,12 +114,51 @@ export function BotConversationsWorkspacePage(): ReactElement {
                       matched && (matched.providerId === 'ollama' || matched.authMode === 'none')
                     )
                   )
+
+                  if (!matched || !fetched.modelId) {
+                    setModelSupportsTools(null)
+                    return
+                  }
+
+                  let resolvedSupport: boolean | null = null
+                  if (window.api?.providers?.getAvailableModels) {
+                    try {
+                      const available = await window.api.providers.getAvailableModels({
+                        connectionId: fetched.providerConnectionId!
+                      })
+                      const found = available?.find((m) => m.id === fetched.modelId)
+                      if (found) {
+                        resolvedSupport = Boolean(found.providerCapabilities?.tools)
+                      }
+                    } catch {
+                      // Fall back to static catalog lookup
+                    }
+                  }
+
+                  if (resolvedSupport === null && window.api?.providers?.getCatalog) {
+                    try {
+                      const catalog = await window.api.providers.getCatalog()
+                      const found = catalog?.models?.find(
+                        (m) => m.providerId === matched.providerId && m.id === fetched.modelId
+                      )
+                      if (found) {
+                        resolvedSupport = Boolean(found.providerCapabilities?.tools)
+                      }
+                    } catch {
+                      // Keep null (backend still enforces strictly)
+                    }
+                  }
+
+                  if (isCurrent && reqId === botRequestIdRef.current) {
+                    setModelSupportsTools(resolvedSupport)
+                  }
                 })
                 .catch(() => {
                   // Non-blocking
                 })
             } else {
               setIsLocalOllamaBot(false)
+              setModelSupportsTools(null)
             }
           }
         } else {
@@ -1668,6 +1710,7 @@ export function BotConversationsWorkspacePage(): ReactElement {
               {/* Fixed Bottom Message Composer */}
               <ConversationComposer
                 bot={bot}
+                modelSupportsTools={modelSupportsTools}
                 mode={executionMode}
                 onModeChange={setExecutionMode}
                 onSend={handleSendMessage}

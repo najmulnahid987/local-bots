@@ -124,6 +124,15 @@ Phase 9: Bounded Agent Runtime & Sandboxed Project Tools
    │
    ▼
 Phase 10: Security Hardening, Packaging & Release Verification
+   │
+   ▼
+Phase 11–14: UDM Foundations, Unified Bot Experience, Multi-Provider Verification & Local AI (Ollama) (COMPLETE)
+   │
+   ▼
+Phase 15: Connected Workspace & Branching (COMPLETE through Step 15.7)
+   │
+   ▼
+Phase 16: Structure-Aware Knowledge Format Expansion (NEXT)
 ```
 
 ---
@@ -1166,6 +1175,73 @@ Installable Windows application package, backup/export engine, security verifica
 
 ---
 
+## 16A. Post-MVP Phase 15: Connected Workspace & Branching
+
+**Status:** Complete through Step 15.7  
+**Detailed Reference:** [`docs/phase-15/README.md`](./docs/phase-15/README.md)
+
+### 16A.1 Main Objective
+Transform Orbit's Knowledge Base into a connected workspace while preserving Orbit's existing Electron architecture, SQLite database, RAG pipeline, and Agent Runtime:
+1. Multiple Bots can share the same documents without duplicating original files.
+2. Bots can have parent–child relationships (snapshot-based child Bot creation inside the same Knowledge Base).
+3. Users can create independent conversation branches from existing conversations while preserving the `UNIQUE(bot_id)` canonical conversation constraint.
+4. Each Bot can have its own document access permissions (all-document or selected-document access).
+5. Context can be inherited selectively without leaking information across Knowledge Bases.
+
+### 16A.2 Ordered Implementation Breakdown (Steps 15.1–15.7)
+- **Step 15.1 — Architecture Audit & Design:** Audited Bot, conversation, document, and KB schemas, IPC handlers, authorization, and security boundaries; defined migration strategy.
+- **Step 15.2 — Bot Branching & Lineage (`017_bot_lineage.sql`):** Parent–child Bot relationships with unique child IDs, configuration snapshots, independent memory/settings, same-KB constraint, circular lineage prevention, and safe deletion.
+- **Step 15.3 — Bot–File Connections (`018_bot_file_connections.sql`):** Many-to-many Bot-to-document permissions supporting all-document and selected-document access, retrieval restrictions, and cross-KB connection prevention.
+- **Step 15.4 — Conversation Branching (`019_conversation_branches.sql`):** Independent branch histories underneath canonical `UNIQUE(bot_id)` conversations with fork points, sequence tracking, branch switching, and persistence.
+- **Step 15.5 — Context Resolution & Inheritance:** Controlled parent/child context resolution, selected-document retrieval enforcement, independent Bot memory, branch-specific history, and cross-KB leak prevention.
+- **Step 15.6 — Minimal Canvas Integration:** Bot lineage visibility, document connection controls, and conversation branch switching integrated into the existing Canvas UI.
+- **Step 15.7 — Security, Integration & Final Verification:** Verified parent–child isolation, shared documents, selected-document retrieval, cross-KB rejection, branch switching, safe deletion, migration integrity, backup/restore, cloud/Ollama providers, streaming, and Agent Mode regressions.
+
+### 16A.3 Acceptance Criteria
+- [x] Independent child Bots can be created with maintained lineage.
+- [x] Documents can be shared between Bots with enforced per-Bot permissions.
+- [x] Conversation branches are supported with independent branch histories.
+- [x] Cross-KB access is prevented and existing architecture remains intact.
+- [x] Security and regression tests pass.
+
+---
+
+## 16B. Post-MVP Phase 16: Structure-Aware Knowledge Format Expansion
+
+**Status:** Next Major Knowledge-Engine Milestone  
+**Detailed Reference:** [`docs/phase-16/README.md`](./docs/phase-16/README.md)
+
+### 16B.1 Main Objective
+Expand Orbit's knowledge engine beyond the existing 7 formats (`.txt`, `.md`, `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.csv`) so Orbit understands, extracts, chunks, indexes, and retrieves complex formats while preserving their internal structure and provenance through the Universal Document Model (UDM).
+
+### 16B.2 Target Formats
+- **Web documents:** `HTML`, `HTM`
+- **Structured data:** `JSON`, `JSONL`, `XML`
+- **Configuration:** `YAML`, `YML`, `TOML`, `INI`
+- **Tabular data:** `TSV`
+- **Programming:** `JS`, `JSX`, `TS`, `TSX`, `PY`
+- **Database & System:** `SQL`, `LOG`
+- **Email:** `EML`
+- Canonical alias normalization (e.g., `text`, `markdown`, `htm`, `yml`).
+
+### 16B.3 Sequential Implementation Breakdown (Steps 16.1–16.8)
+1. **Step 16.1 — Architecture Audit & Baseline** *(High)*: Audit Phase 11 UDM foundations, extraction pipelines, chunking strategies, format validation, ingestion/persistence, missing structural metadata, and `sourceSpan` / chunk-coverage gaps.
+2. **Step 16.2 — Universal Document Model & Chunking Design** *(Critical)*: Extend UDM additively with provenance and source locations; fix `sourceSpan` boundaries and chunk coverage; add token-budget and table-handling utilities; handle oversized lines safely. *(No new extractors, format allowlists, DB migrations, or UI changes in this step.)*
+3. **Step 16.3 — Format-Aware Chunkers** *(Critical)*: Structure-preserving chunking strategies for HTML, JSON, JSONL, XML, YAML, TOML, INI, TSV, Python, JS/TS, SQL, LOG, and EML respecting token budgets and parent–child hierarchy.
+4. **Step 16.4 — New-Format Extraction** *(High)*: Implement normalized UDM-compatible extractors for HTML, JSON/JSONL, XML, YAML/TOML/INI, TSV, JS/TS/PY, SQL, LOG, and EML (preserving email headers/body/attachment metadata and code symbol boundaries).
+5. **Step 16.5 — Ingestion, Validation & Persistence** *(High)*: Register canonical formats and synchronize validation across renderer, preload, IPC, Main, ingestion, and persistence; handle malformed files and re-ingestion/deletion safely.
+6. **Step 16.6 — Structure Preservation, Citations, Preview & RAG Integration** *(Critical)*: Preserve hierarchy, tables, source locations, and section/page references across citations, previews, RAG retrieval, and backup/restore.
+7. **Step 16.7 — Golden Corpus, Benchmarks & Quality Testing** *(High)*: Build a representative multi-format corpus with Q&A ground truth to measure extraction accuracy, chunk quality, token-budget compliance, retrieval relevance, citation accuracy, speed, and memory.
+8. **Step 16.8 — Security, Integration & Final Verification** *(Critical)*: Verify malicious-input handling, path traversal, XML/HTML parser security, KB isolation, Phase 15 Bot document permissions, RAG, Ollama/cloud compatibility, Agent Mode, streaming/citations, migrations (if any), and backup/restore.
+
+### 16B.4 Acceptance Criteria
+- [ ] All approved new formats and existing 7 formats import and extract cleanly with preserved structure.
+- [ ] Format-aware chunking, token budgets, source references, and citations are accurate.
+- [ ] Malformed files are handled safely; Phase 15 Bot permissions and KB isolation remain enforced.
+- [ ] Full regression, benchmark, and security test suites pass.
+
+---
+
 ## 17. Phase Dependency Diagram
 
 ```mermaid
@@ -1182,9 +1258,14 @@ flowchart TD
     P7 --> P8
     P8 --> P9["Phase 9: Bounded Agent Runtime & Tools"]
     P9 --> P10["Phase 10: Security Hardening & Release"]
+    P10 --> P11_14["Phases 11–14: UDM, Unified Bot, Multi-Provider & Ollama"]
+    P11_14 --> P15["Phase 15: Connected Workspace & Branching"]
+    P15 --> P16["Phase 16: Structure-Aware Knowledge Format Expansion"]
     
     style P0 fill:#1e1b4b,stroke:#818cf8,color:#fff
     style P10 fill:#064e3b,stroke:#34d399,color:#fff
+    style P15 fill:#064e3b,stroke:#34d399,color:#fff
+    style P16 fill:#1e3a8a,stroke:#60a5fa,color:#fff
 ```
 
 ---

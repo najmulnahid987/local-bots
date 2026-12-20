@@ -32,26 +32,36 @@ export interface IParserExecutionBoundary {
   ): Promise<DocumentExtractionResult>
 }
 
+export interface ResolveDocxWorkerPathOptions {
+  readonly baseDir?: string
+  readonly existsSync?: (targetPath: string) => boolean
+}
+
 /**
- * Resolves the location of the compiled docx-parser-worker bundle.
+ * Resolves the location of the compiled docx-parser-worker bundle deterministically
+ * from the module directory without relying on `process.cwd()`.
  */
-export function resolveDocxWorkerPath(): string {
+export function resolveDocxWorkerPath(options: ResolveDocxWorkerPathOptions = {}): string {
+  const baseDir = options.baseDir ?? __dirname
+  const existsSyncFn = options.existsSync ?? fs.existsSync
   const candidates = [
-    // 1. Same directory as compiled main bundle (out/main)
-    path.join(__dirname, 'docx-parser-worker.js'),
-    // 2. Project root out/main directory
-    path.resolve(process.cwd(), 'out/main/docx-parser-worker.js'),
-    // 3. In workers subdirectory
-    path.resolve(__dirname, 'workers/docx-parser-worker.js')
+    // 1. Same directory as compiled main bundle (out/main in packaged ASAR and electron-vite)
+    path.resolve(baseDir, 'docx-parser-worker.js'),
+    // 2. Sibling of out/main when invoked from a bundled chunk (out/main/chunks)
+    path.resolve(baseDir, '../docx-parser-worker.js'),
+    // 3. Workers subdirectory relative to module
+    path.resolve(baseDir, 'workers/docx-parser-worker.js'),
+    // 4. Compiled out/main bundle when running from TypeScript source (Vitest)
+    path.resolve(baseDir, '../../../../out/main/docx-parser-worker.js')
   ]
 
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) {
+    if (existsSyncFn(candidate)) {
       return candidate
     }
   }
 
-  return path.resolve(process.cwd(), 'out/main/docx-parser-worker.js')
+  return path.resolve(baseDir, 'docx-parser-worker.js')
 }
 
 /**
@@ -322,12 +332,18 @@ export class UtilityProcessExecutionBoundary implements IParserExecutionBoundary
       }
 
       // 3. Spawn child process (Electron utilityProcess or Node child_process)
+      const workerEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...(process.resourcesPath ? { ORBIT_RESOURCES_PATH: process.resourcesPath } : {})
+      }
+
       try {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
         const electron = require('electron')
         if (electron?.utilityProcess?.fork && electron?.app?.isReady?.()) {
           child = electron.utilityProcess.fork(workerScript, [], {
-            serviceName: 'docx-parser-worker'
+            serviceName: 'docx-parser-worker',
+            env: workerEnv
           })
           isElectronUtility = true
         }
@@ -339,7 +355,7 @@ export class UtilityProcessExecutionBoundary implements IParserExecutionBoundary
         try {
           child = childProcess.fork(workerScript, [], {
             stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
-            env: { ...process.env }
+            env: workerEnv
           })
           isElectronUtility = false
         } catch (forkErr) {

@@ -1,16 +1,18 @@
-appId: com.electron.app
-productName: local-first-ai-workspace
+appId: com.orbit.app
+productName: Orbit
 directories:
   buildResources: build
 files:
-  - '!**/.vscode/*'
-  - '!src/*'
-  - '!electron.vite.config.{js,ts,mjs,cjs}'
-  - '!{.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
-  - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
-  - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+  - 'out/**/*'
+  - 'resources/icon.png'
+  - 'package.json'
+  - '!**/node_modules/better-sqlite3/prebuilds/darwin-*'
+  - '!**/node_modules/better-sqlite3/prebuilds/darwin-*/**'
+  - '!**/node_modules/better-sqlite3/prebuilds/linux*'
+  - '!**/node_modules/better-sqlite3/prebuilds/linux*/**'
+  - '!**/node_modules/better-sqlite3/prebuilds/win32-arm64*'
+  - '!**/node_modules/better-sqlite3/prebuilds/win32-arm64*/**'
 asarUnpack:
-  - resources/**
   - '**/node_modules/better-sqlite3/**'
   - '**/node_modules/@napi-rs/canvas*/**'
 extraResources:
@@ -18,13 +20,26 @@ extraResources:
     to: bin
   - from: resources/tessdata
     to: tessdata
+  - from: resources/licenses
+    to: licenses
 win:
-  executableName: local-first-ai-workspace
+  executableName: Orbit
+  target:
+    - target: nsis
+      arch:
+        - x64
 nsis:
-  artifactName: ${name}-${version}-setup.${ext}
-  shortcutName: ${productName}
-  uninstallDisplayName: ${productName}
-  createDesktopShortcut: always
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  deleteAppDataOnUninstall: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Orbit
+  uninstallDisplayName: Orbit
+  runAfterFinish: true
+  artifactName: Orbit-${version}-win-x64-setup.${ext}
 mac:
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
@@ -40,11 +55,9 @@ linux:
     - AppImage
     - snap
     - deb
+  # Placeholder template metadata; replace before Linux .deb release
   maintainer: electronjs.org
   category: Utility
 appImage:
   artifactName: ${name}-${version}.${ext}
 npmRebuild: false
-publish:
-  provider: generic
-  url: https://example.com/auto-updates

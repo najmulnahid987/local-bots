@@ -1507,6 +1507,26 @@ export function BotConfigurationForm({
             : 'Optional tools for Agent Task mode. Unchecking does not disable Chat search.'}
         </span>
 
+        {selectedModelMeta && selectedModelMeta.providerCapabilities?.tools === false && (
+          <div
+            className="section-alert section-alert-warning"
+            role="alert"
+            style={{ marginTop: '8px', marginBottom: '8px', fontSize: '12px' }}
+            data-testid="bot-model-no-agent-warning"
+          >
+            <AlertCircle size={15} className="alert-icon" aria-hidden="true" />
+            <div className="alert-body">
+              <strong>
+                {selectedModelMeta.displayName} does not support Agent Mode
+              </strong>
+              <span>
+                This model does not support native tool calling. Agent Task mode will be disabled
+                for this Bot — choose a tool-capable model to run Agent tasks, or use Chat mode.
+              </span>
+            </div>
+          </div>
+        )}
+
         <div className="bot-tools-list" role="group" aria-label="Tool Permissions">
           {visibleTools.map((tool) => {
             const isChecked = enabledTools.includes(tool.id)

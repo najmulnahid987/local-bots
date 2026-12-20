@@ -506,7 +506,7 @@ To validate acceptance testing and UI prototyping, the following canonical datas
 To ensure a robust, high-performance, and verifiable initial release, the following boundaries are explicitly enforced:
 1. **No Semantic Vector Embeddings:** The MVP uses local lexical/BM25 full-text search. No local neural models, vector databases, or embedding API calls are used.
 2. **No Scanned PDF OCR:** PDFs must contain digital text streams. Scanned image-only PDFs will not yield text chunks in this release.
-3. **No Private Bot Documents:** All documents reside strictly at the Knowledge Base level. Sibling Bots cannot hold private, unshared documents.
+3. **No Private Bot Documents (MVP Baseline):** In the initial MVP, all documents reside at the Knowledge Base level without per-Bot access scoping. Post-MVP **Phase 15** introduces Bot lineage, per-Bot document connections (all-document or selected-document access within the parent KB), and conversation branching.
 4. **No Autonomous Inter-Bot Chat:** Bots within the same Knowledge Base cannot autonomously initiate dialogue or pass messages to one another without the user directing the conversation.
 5. **No Local LLM Execution (MVP Baseline):** The initial MVP relies on external provider APIs (BYOK). Bundled local weight execution (e.g., llama.cpp embedded in Electron) was excluded from the initial MVP release; post-MVP **Phase 14** introduces external local runtime integration via Ollama (`http://127.0.0.1:11434`).
 6. **No Cloud Account Sync:** Workspaces do not sync across devices via cloud accounts. Data transfer between machines is limited to manual directory backup or export.
