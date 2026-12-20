@@ -14,7 +14,11 @@ import { GroqAdapter } from '../providers/groq/groq-adapter'
 import { OpenRouterAdapter } from '../providers/openrouter/openrouter-adapter'
 import { PerplexityAdapter } from '../providers/perplexity/perplexity-adapter'
 import { XaiAdapter } from '../providers/xai/xai-adapter'
-import { OllamaAdapter, OLLAMA_DEFAULT_BASE_URL, validateOllamaBaseUrl } from '../providers/ollama'
+import {
+  OllamaAdapter,
+  OLLAMA_DEFAULT_BASE_URL,
+  validateOllamaBaseUrl
+} from '../providers/ollama'
 import { sanitizeErrorMessage } from '../providers/provider-manager/errors'
 import type { ProviderAdapter, ProviderId, ToolDefinition } from '../providers/types'
 import {
@@ -22,7 +26,7 @@ import {
   type AgentModelStepRequest,
   type AgentModelStepResult
 } from './agent-model-step-executor'
-import { mapAgentMessagesToChatMessages } from './ai-sdk-tool-mapper'
+import { mapAgentMessagesToChatMessages, toJsonSchemaParameters } from './ai-sdk-tool-mapper'
 import { BoundedAgentRuntimeError } from '../services/bounded-agent-runtime'
 
 // ============================================================================
@@ -194,6 +198,8 @@ export class AiSdkAgentModelStepExecutor implements AgentModelStepExecutor {
       )
     }
 
+    const effectiveTools = request.tools
+
     // 5. Ephemerally decrypt API Key in Main process memory (or skip for credential-free Ollama)
     let apiKey = ''
     let endpointUrl: string | undefined
@@ -230,13 +236,28 @@ export class AiSdkAgentModelStepExecutor implements AgentModelStepExecutor {
     const adapter = this.resolveAdapter(providerId)
 
     // 7. Prepare messages and tools for provider adapter
-    const { systemPrompt, messages } = mapAgentMessagesToChatMessages(request.history)
+    const { systemPrompt: baseSystemPrompt, messages } = mapAgentMessagesToChatMessages(
+      request.history
+    )
 
-    const toolDefinitions: ToolDefinition[] = request.tools.map((t) => ({
+    const toolDefinitions: ToolDefinition[] = effectiveTools.map((t) => ({
       name: t.name,
       description: t.description,
-      parameters: (t.parameters ?? {}) as Record<string, unknown>
+      parameters: toJsonSchemaParameters(t.parameters)
     }))
+
+    const hasRuntimeToolGuide = Boolean(
+      baseSystemPrompt && baseSystemPrompt.includes('## Agent Tool Retrieval Workflow')
+    )
+    const systemPrompt =
+      toolDefinitions.length > 0 && !hasRuntimeToolGuide
+        ? [
+            baseSystemPrompt,
+            `You have authorized tools available (${toolDefinitions.map((t) => t.name).join(', ')}). When the task requires Knowledge Base or workspace information, invoke the appropriate authorized tool before concluding.`
+          ]
+            .filter(Boolean)
+            .join('\n\n')
+        : baseSystemPrompt
 
     // 8. Execute generation through adapter
     let generationResult
@@ -276,14 +297,18 @@ export class AiSdkAgentModelStepExecutor implements AgentModelStepExecutor {
       )
     }
 
-    // 9. Inspect tool calls & enforce Phase 8 single-call bound
+    // 9. Inspect tool calls (supports both single and parallel tool calls)
     const toolCalls = generationResult.toolCalls ?? []
 
     if (toolCalls.length > 1) {
-      throw new UnsupportedParallelToolCallsError(
-        toolCalls.length,
-        toolCalls.map((tc) => tc.name)
-      )
+      return {
+        type: 'tool_calls',
+        calls: toolCalls.map((call) => ({
+          toolCallId: call.id,
+          toolName: call.name,
+          rawArguments: call.arguments
+        }))
+      }
     }
 
     if (toolCalls.length === 1) {

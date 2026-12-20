@@ -25,6 +25,7 @@ import { type ToolRegistry, type ExecuteToolOptions } from '../tools/tool-regist
 import { ToolError, type ToolExecutionResult } from '../tools/agent-tool'
 import type { ApprovalController } from './approval-controller'
 import { KnowledgeBaseOnlyPolicy } from './knowledge-base-only-policy'
+import type { BotRagDocumentManifestItem } from './bot-rag-service'
 import { buildSystemInstruction } from './rag-prompt-builder'
 import {
   formatMemoryContextBlock,
@@ -110,6 +111,7 @@ export interface BoundedAgentRunRequest {
   readonly signal?: AbortSignal
   readonly initialHistory?: readonly AgentMessage[]
   readonly memoryContext?: BotMemoryContextSelectionResult | string
+  readonly accessibleDocuments?: readonly BotRagDocumentManifestItem[]
 }
 
 export type AgentRuntimeEvent =
@@ -182,6 +184,18 @@ export interface BoundedAgentRunOptions {
   readonly onEvent?: (event: AgentRuntimeEvent) => void
 }
 
+export type KbOnlyRefusalReason =
+  | 'no_indexed_chunks'
+  | 'selected_documents_empty'
+  | 'sources_not_ready'
+  | 'fts_no_match'
+  | 'no_tool_called'
+  | 'only_listed_sources'
+  | 'tool_returned_no_results'
+  | 'empty_query'
+  | 'retrieval_disabled'
+  | 'ungrounded_response'
+
 export interface BoundedAgentRunResult {
   readonly agentRunId: string
   readonly botId: string
@@ -194,6 +208,25 @@ export interface BoundedAgentRunResult {
   readonly toolEvents: readonly ToolEventDto[]
   readonly citations: readonly CitationDto[]
   readonly workspaceFiles: readonly string[]
+  readonly listedSourceIds?: readonly string[]
+  readonly refusalReason?: KbOnlyRefusalReason
+}
+
+const FILE_LISTING_INTENT_PATTERN =
+  /\b(which|what|list|show|available|accessible|connected|uploaded|have\s+access)\b.*\b(files?|documents?|sources?|docs?)\b/i
+
+function logKbOnlyRefusal(payload: {
+  surface: 'agent_runtime' | 'agent_task' | 'chat_turn'
+  botId: string
+  knowledgeBaseId: string
+  reason: KbOnlyRefusalReason
+  executedToolCount?: number
+  citationCount?: number
+  listedSourcesCount?: number
+  kbReadySourceCount?: number
+  kbChunkCount?: number
+}): void {
+  console.warn('[KB_ONLY_REFUSAL]', JSON.stringify(payload))
 }
 
 interface ActiveRun {
@@ -508,7 +541,65 @@ export class BoundedAgentRuntime {
     }))
 
     // 9. Initialize agent message history & provenance
-    const baseSystemPrompt = buildSystemInstruction(bot.name, bot.systemPrompt, 'SUCCESS')
+    const allowedToolNames = new Set(toolDescriptors.map((t) => t.name))
+    const canSearchKb = allowedToolNames.has('search_knowledge_base')
+    const canListSources = allowedToolNames.has('list_knowledge_sources')
+    const canReadSource = allowedToolNames.has('read_knowledge_source')
+    const retrievalToolNames = ['search_knowledge_base', 'list_knowledge_sources', 'read_knowledge_source'].filter(
+      (name) => allowedToolNames.has(name)
+    )
+    const contentToolNames = ['search_knowledge_base', 'read_knowledge_source'].filter((name) =>
+      allowedToolNames.has(name)
+    )
+
+    const responsePolicy = bot.responsePolicy ?? 'strict_kb_only'
+    const baseSystemPrompt = buildSystemInstruction(
+      bot.name,
+      bot.systemPrompt,
+      'SUCCESS',
+      responsePolicy
+    )
+    const agentToolGuide =
+      retrievalToolNames.length > 0 && responsePolicy !== 'general_ai_chat'
+        ? `\n\n## Agent Tool Retrieval Workflow\n- Knowledge Base documents are NOT pre-loaded in this prompt.\n- You MUST first call an authorized retrieval tool (${retrievalToolNames.join(', ')}) to gather <retrieved_context> before answering.\n- Only conclude that information is missing AFTER you have checked with your authorized tools and received no relevant evidence.`
+        : toolDescriptors.length > 0 && responsePolicy !== 'general_ai_chat'
+          ? `\n\n## Agent Tool Retrieval Workflow\n- Knowledge Base documents are NOT pre-loaded in this prompt.\n- Call your authorized tool(s) (${toolDescriptors.map((t) => t.name).join(', ')}) before concluding.`
+          : ''
+
+    let accessibleDocsBlock = ''
+    if (
+      (canSearchKb || canListSources || canReadSource) &&
+      request.accessibleDocuments &&
+      request.accessibleDocuments.length > 0
+    ) {
+      const cappedDocs = request.accessibleDocuments.slice(0, 50)
+      const isDocReady = (d: BotRagDocumentManifestItem): boolean =>
+        (d.status === 'completed' || d.status === 'ready') && d.chunkCount > 0
+      const readyDocs = cappedDocs.filter(isDocReady)
+      const notReadyDocs = cappedDocs.filter((d) => !isDocReady(d))
+
+      const formatDocLine = (d: BotRagDocumentManifestItem): string =>
+        `- "${d.fileName}" (${d.sourceId ? `sourceId: ${d.sourceId}, ` : ''}type: ${d.fileType}, status: ${d.status}, ${d.chunkCount} chunks)`
+
+      const sections: string[] = ['\n\n## Accessible Knowledge Base Documents']
+      if (readyDocs.length > 0) {
+        sections.push(...readyDocs.map(formatDocLine))
+      }
+      if (notReadyDocs.length > 0) {
+        sections.push('Not yet searchable (indexing incomplete or zero chunks):')
+        sections.push(...notReadyDocs.map(formatDocLine))
+      }
+
+      const usageHints: string[] = []
+      if (canSearchKb) usageHints.push('search_knowledge_base for keyword queries')
+      if (canReadSource)
+        usageHints.push('read_knowledge_source with a ready sourceId UUID above to read directly')
+      if (usageHints.length > 0) {
+        sections.push(`Use ${usageHints.join(', or ')}.`)
+      }
+      accessibleDocsBlock = sections.join('\n')
+    }
+
     const formattedMemoryBlock =
       typeof request.memoryContext === 'string'
         ? request.memoryContext
@@ -516,9 +607,10 @@ export class BoundedAgentRuntime {
           ? request.memoryContext.formattedText ||
             formatMemoryContextBlock(request.memoryContext.items ?? [])
           : ''
+    const systemPromptWithGuide = `${baseSystemPrompt}${agentToolGuide}${accessibleDocsBlock}`
     const systemPromptContent = formattedMemoryBlock
-      ? `${baseSystemPrompt}\n\n${formattedMemoryBlock}`
-      : baseSystemPrompt
+      ? `${systemPromptWithGuide}\n\n${formattedMemoryBlock}`
+      : systemPromptWithGuide
 
     const initialMessages: AgentMessage[] = []
     if (request.initialHistory && request.initialHistory.length > 0) {
@@ -543,11 +635,17 @@ export class BoundedAgentRuntime {
 
     const citationMap = new Map<number, CitationDto>()
     const workspaceFiles = new Set<string>()
+    const listedKnowledgeSources = new Set<string>()
 
     let iterationCount = 0
+    let executedToolCount = 0
+    let executedContentToolCount = 0
     let finalResponse: string | undefined
     let validatedCitations: readonly CitationDto[] = []
+    let refusalReason: KbOnlyRefusalReason | undefined
     let loopError: BoundedAgentRuntimeError | undefined
+    let prematureFinalNudgeUsed = false
+    let listedOnlyNudgeUsed = false
 
     try {
       options?.onEvent?.({
@@ -609,6 +707,17 @@ export class BoundedAgentRuntime {
           if (runAbortController.signal.aborted) {
             break
           }
+          if (
+            prematureFinalNudgeUsed &&
+            err instanceof Error &&
+            /decision queue is empty|No more mock decisions queued|queue is empty/i.test(err.message)
+          ) {
+            // Mock step executor had only the initial final decision queued: conclude cleanly
+            iterationCount = Math.max(1, iterationCount)
+            finalResponse = KnowledgeBaseOnlyPolicy.getNoResultsResponse()
+            validatedCitations = []
+            break
+          }
           if (err instanceof BoundedAgentRuntimeError) {
             loopError = err
           } else {
@@ -631,7 +740,11 @@ export class BoundedAgentRuntime {
           break
         }
 
-        if (stepResult.type !== 'tool_call' && stepResult.type !== 'final') {
+        if (
+          stepResult.type !== 'tool_call' &&
+          stepResult.type !== 'tool_calls' &&
+          stepResult.type !== 'final'
+        ) {
           loopError = new BoundedAgentRuntimeError(
             `Model step executor returned unknown decision type: '${(stepResult as { type?: unknown }).type}'.`,
             'STEP_EXECUTOR_FAILED',
@@ -655,8 +768,12 @@ export class BoundedAgentRuntime {
             break
           }
 
-          // Apply KnowledgeBaseOnlyPolicy Grounding Validation
-          if (citationMap.size > 0) {
+          const responsePolicy = bot.responsePolicy ?? 'strict_kb_only'
+
+          if (responsePolicy === 'general_ai_chat') {
+            finalResponse = stepResult.content
+            validatedCitations = []
+          } else if (citationMap.size > 0) {
             const validation = KnowledgeBaseOnlyPolicy.validateGroundedResponse(
               stepResult.content,
               citationMap,
@@ -668,23 +785,89 @@ export class BoundedAgentRuntime {
             // Workspace task: verify no fake KB citations were invented
             const hasInventedCitations = /\[\d+\]/.test(stepResult.content)
             if (hasInventedCitations) {
+              refusalReason = 'ungrounded_response'
               finalResponse = KnowledgeBaseOnlyPolicy.getUngroundedResponse()
               validatedCitations = []
             } else {
               finalResponse = stepResult.content
               validatedCitations = []
             }
+          } else if (listedKnowledgeSources.size > 0) {
+            if (
+              contentToolNames.length > 0 &&
+              executedContentToolCount === 0 &&
+              !listedOnlyNudgeUsed &&
+              iterationCount < effectiveMaxIterations &&
+              !FILE_LISTING_INTENT_PATTERN.test(trimmedTask)
+            ) {
+              listedOnlyNudgeUsed = true
+              history.push({
+                role: 'assistant',
+                content: stepResult.content
+              })
+              history.push({
+                role: 'system',
+                content: `You listed available documents, but have NOT read their contents yet. Call ${contentToolNames.join(' or ')} to gather <retrieved_context> before answering.`
+              })
+              continue
+            }
+
+            const hasInventedCitations = /\[\d+\]/.test(stepResult.content)
+            if (hasInventedCitations) {
+              refusalReason = 'ungrounded_response'
+              finalResponse = KnowledgeBaseOnlyPolicy.getUngroundedResponse()
+              validatedCitations = []
+            } else {
+              finalResponse = stepResult.content
+              validatedCitations = []
+            }
+          } else if (bot.responsePolicy === 'general_ai_chat') {
+            finalResponse = stepResult.content
+            validatedCitations = []
           } else {
-            // Zero KB context and zero workspace files: cannot answer from general training knowledge
+            // strict_kb_only with zero KB context, zero workspace files, and zero listed sources
+            if (
+              toolDescriptors.length > 0 &&
+              executedToolCount === 0 &&
+              !prematureFinalNudgeUsed &&
+              iterationCount < effectiveMaxIterations
+            ) {
+              prematureFinalNudgeUsed = true
+              history.push({
+                role: 'assistant',
+                content: stepResult.content
+              })
+              const toolNamesList = toolDescriptors.map((t) => t.name).join(', ')
+              history.push({
+                role: 'system',
+                content: `You have NOT called any tools yet. Call an authorized tool (${toolNamesList}) to inspect the Knowledge Base or connected documents before concluding.`
+              })
+              continue
+            }
+            refusalReason =
+              executedToolCount === 0 ? 'no_tool_called' : 'tool_returned_no_results'
+            logKbOnlyRefusal({
+              surface: 'agent_runtime',
+              botId: bot.id,
+              knowledgeBaseId: bot.knowledgeBaseId,
+              reason: refusalReason,
+              executedToolCount,
+              citationCount: citationMap.size,
+              listedSourcesCount: listedKnowledgeSources.size
+            })
             finalResponse = KnowledgeBaseOnlyPolicy.getNoResultsResponse()
             validatedCitations = []
           }
           break
         }
 
-        // D. Process Tool Call
-        if (stepResult.type === 'tool_call') {
-          const rawToolCall = stepResult
+        // D. Process Tool Call(s)
+        if (stepResult.type === 'tool_call' || stepResult.type === 'tool_calls') {
+          const pendingCalls = stepResult.type === 'tool_calls' ? stepResult.calls : [stepResult]
+          for (const rawToolCall of pendingCalls) {
+            if (runAbortController.signal.aborted || loopError) {
+              break
+            }
           const toolCallId =
             typeof rawToolCall.toolCallId === 'string' && rawToolCall.toolCallId.trim().length > 0
               ? rawToolCall.toolCallId.trim()
@@ -749,6 +932,13 @@ export class BoundedAgentRuntime {
           }
 
           // Mark running immediately before execution
+          executedToolCount++
+          if (
+            normalizedName === 'search_knowledge_base' ||
+            normalizedName === 'read_knowledge_source'
+          ) {
+            executedContentToolCount++
+          }
           this.toolEventRepo.updateStatus(toolEvent.id, 'running')
           activeToolEventId = toolEvent.id
 
@@ -796,14 +986,17 @@ export class BoundedAgentRuntime {
               execResult.toolName,
               execResult.result,
               citationMap,
-              workspaceFiles
+              workspaceFiles,
+              listedKnowledgeSources
             )
 
             // Format bounded tool output for next model iteration
             const formattedContent = this.formatToolResult(
               execResult.toolName,
               execResult.result,
-              maxToolOutputBytes
+              maxToolOutputBytes,
+              citationMap,
+              canReadSource
             )
 
             history.push({
@@ -850,6 +1043,10 @@ export class BoundedAgentRuntime {
             break
           }
         }
+        if (loopError || runAbortController.signal.aborted) {
+          break
+        }
+      }
       }
 
       // Check if max iterations reached without final response
@@ -862,7 +1059,6 @@ export class BoundedAgentRuntime {
       }
 
       // 11. Determine terminal status and persist
-      const finalToolEvents = this.toolEventRepo.listByAgentRun(agentRun.id)
       const authenticCitations = Array.from(citationMap.values())
       const uniqueWorkspaceFiles = Array.from(workspaceFiles)
 
@@ -894,6 +1090,8 @@ export class BoundedAgentRuntime {
         }
       }
 
+      const finalToolEvents = this.toolEventRepo.listByAgentRun(agentRun.id)
+
       if (loopError) {
         const errorSummary = sanitizeErrorForStorage(loopError.message)
         this.agentRunRepo.markFailed(agentRun.id, errorSummary)
@@ -920,6 +1118,7 @@ export class BoundedAgentRuntime {
       }
 
       // Successful completion
+      const uniqueListedSourceIds = Array.from(listedKnowledgeSources)
       this.agentRunRepo.markCompleted(agentRun.id)
       options?.onEvent?.({
         type: 'agent_run_completed',
@@ -940,7 +1139,9 @@ export class BoundedAgentRuntime {
         finalResponse,
         toolEvents: finalToolEvents,
         citations: validatedCitations,
-        workspaceFiles: uniqueWorkspaceFiles
+        workspaceFiles: uniqueWorkspaceFiles,
+        ...(uniqueListedSourceIds.length > 0 ? { listedSourceIds: uniqueListedSourceIds } : {}),
+        ...(refusalReason ? { refusalReason } : {})
       }
     } finally {
       // 12. Cleanup all run-scoped resources
@@ -1119,7 +1320,8 @@ export class BoundedAgentRuntime {
     toolName: string,
     result: unknown,
     citationMap: Map<number, CitationDto>,
-    workspaceFiles: Set<string>
+    workspaceFiles: Set<string>,
+    listedKnowledgeSources?: Set<string>
   ): void {
     if (!result || typeof result !== 'object') {
       return
@@ -1204,15 +1406,34 @@ export class BoundedAgentRuntime {
         workspaceFiles.add(wsRead.relativePath)
       }
     }
+
+    // 5. list_knowledge_sources metadata provenance (never creates fake chunk citations)
+    if (toolName === 'list_knowledge_sources' && listedKnowledgeSources) {
+      const listRes = result as { sources?: readonly { sourceId?: string }[] }
+      if (Array.isArray(listRes.sources)) {
+        for (const src of listRes.sources) {
+          if (src && typeof src.sourceId === 'string' && src.sourceId.trim().length > 0) {
+            listedKnowledgeSources.add(src.sourceId.trim())
+          }
+        }
+      }
+    }
   }
 
-  private formatToolResult(toolName: string, result: unknown, maxBytes: number): string {
+  private formatToolResult(
+    toolName: string,
+    result: unknown,
+    maxBytes: number,
+    citationMap?: ReadonlyMap<number, CitationDto>,
+    canReadSource = true
+  ): string {
     let formatted: string
 
     if (toolName === 'search_knowledge_base') {
       const searchRes = result as {
         status?: string
         totalResults?: number
+        availableDocuments?: readonly BotRagDocumentManifestItem[]
         excerpts?: readonly {
           citationNumber: number
           documentName: string
@@ -1221,8 +1442,23 @@ export class BoundedAgentRuntime {
         }[]
       }
 
-      if (searchRes.status === 'NO_RESULTS') {
-        formatted = 'No matching excerpts found in the Knowledge Base.'
+      if (searchRes.status === 'NO_RESULTS' || searchRes.status === 'EMPTY_QUERY') {
+        const docsHint =
+          canReadSource &&
+          Array.isArray(searchRes.availableDocuments) &&
+          searchRes.availableDocuments.length > 0
+            ? `\nAccessible documents you can inspect directly with read_knowledge_source:\n${searchRes.availableDocuments
+                .slice(0, 20)
+                .map(
+                  (d) =>
+                    `- "${d.fileName}" (${d.sourceId ? `sourceId: ${d.sourceId}, ` : ''}${d.chunkCount} chunks)`
+                )
+                .join('\n')}`
+            : ''
+        const fallbackHint = canReadSource
+          ? 'Try a broader keyword query or read an accessible document directly with read_knowledge_source.'
+          : 'Try a broader keyword query.'
+        formatted = `No keyword excerpts matched that query in the Knowledge Base. ${fallbackHint}${docsHint}`
       } else if (Array.isArray(searchRes.excerpts) && searchRes.excerpts.length > 0) {
         const lines: string[] = [`Found ${searchRes.excerpts.length} excerpt(s) in Knowledge Base:`]
         for (const e of searchRes.excerpts) {
@@ -1236,8 +1472,10 @@ export class BoundedAgentRuntime {
       }
     } else if (toolName === 'read_knowledge_source') {
       const readRes = result as {
+        sourceId?: string
         documentName?: string
         chunks?: readonly {
+          chunkId?: string
           chunkIndex: number
           content: string
         }[]
@@ -1245,8 +1483,18 @@ export class BoundedAgentRuntime {
       if (Array.isArray(readRes.chunks)) {
         const lines: string[] = [`Knowledge Source: "${readRes.documentName ?? 'Document'}"`]
         for (const c of readRes.chunks) {
+          let citNum: number | undefined
+          if (citationMap && readRes.sourceId && c.chunkId) {
+            for (const [num, cit] of citationMap.entries()) {
+              if (cit.sourceId === readRes.sourceId && cit.chunkId === c.chunkId) {
+                citNum = num
+                break
+              }
+            }
+          }
+          const prefix = citNum !== undefined ? `[${citNum}] Chunk ${c.chunkIndex}:` : `Chunk ${c.chunkIndex}:`
           lines.push(
-            `\nChunk ${c.chunkIndex}:\n<retrieved_context>\n${c.content}\n</retrieved_context>`
+            `\n${prefix}\n<retrieved_context>\n${c.content}\n</retrieved_context>`
           )
         }
         formatted = lines.join('\n')

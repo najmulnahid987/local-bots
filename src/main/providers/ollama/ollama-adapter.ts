@@ -1,4 +1,5 @@
 import type { OllamaServerHealthDto, OllamaHealthState } from '../../../shared/ollama-runtime'
+import { toJsonSchemaParameters } from '../../agents/ai-sdk-tool-mapper'
 import type { OllamaRunningModelDto } from '../../../shared/ollama-recommendations'
 import type { LocalModelTestResultDto } from '../../../shared/ollama-onboarding'
 import type {
@@ -240,16 +241,21 @@ function mapOllamaFinishReason(
   return 'other'
 }
 
-function buildOllamaChatMessages(options: GenerateTextOptions): Array<{
+interface OllamaOutboundMessage {
   role: 'system' | 'user' | 'assistant' | 'tool'
   content: string
   images?: string[]
-}> {
-  const payloadMessages: Array<{
-    role: 'system' | 'user' | 'assistant' | 'tool'
-    content: string
-    images?: string[]
-  }> = []
+  tool_calls?: Array<{
+    function: {
+      name: string
+      arguments: Record<string, unknown>
+    }
+  }>
+  tool_name?: string
+}
+
+function buildOllamaChatMessages(options: GenerateTextOptions): OllamaOutboundMessage[] {
+  const payloadMessages: OllamaOutboundMessage[] = []
 
   const trimmedSystem = options.systemPrompt?.trim()
   if (trimmedSystem) {
@@ -260,29 +266,44 @@ function buildOllamaChatMessages(options: GenerateTextOptions): Array<{
   }
 
   for (const msg of options.messages) {
+    let contentText: string
+    let images: string[] = []
+
     if (typeof msg.content === 'string') {
-      payloadMessages.push({
-        role: msg.role,
-        content: msg.content
-      })
-      continue
-    }
-
-    const textParts: string[] = []
-    const images: string[] = []
-    for (const part of msg.content) {
-      if (part.type === 'text') {
-        textParts.push(part.text)
-      } else if (part.type === 'image') {
-        images.push(part.data)
+      contentText = msg.content
+    } else {
+      const textParts: string[] = []
+      for (const part of msg.content) {
+        if (part.type === 'text') {
+          textParts.push(part.text)
+        } else if (part.type === 'image') {
+          images.push(part.data)
+        }
       }
+      contentText = textParts.join('\n')
     }
 
-    payloadMessages.push({
+    const outbound: OllamaOutboundMessage = {
       role: msg.role,
-      content: textParts.join('\n'),
+      content: contentText,
       ...(images.length > 0 ? { images } : {})
-    })
+    }
+
+    if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
+      outbound.tool_calls = msg.toolCalls.map((tc) => ({
+        function: {
+          name: tc.name,
+          arguments:
+            tc.arguments && typeof tc.arguments === 'object' && !Array.isArray(tc.arguments)
+              ? tc.arguments
+              : {}
+        }
+      }))
+    } else if (msg.role === 'tool' && msg.name && msg.name.trim().length > 0) {
+      outbound.tool_name = msg.name.trim()
+    }
+
+    payloadMessages.push(outbound)
   }
 
   return payloadMessages
@@ -1539,7 +1560,7 @@ export class OllamaAdapter implements ProviderAdapter {
         function: {
           name: t.name,
           description: t.description,
-          parameters: typeof t.parameters === 'object' && t.parameters !== null ? t.parameters : {}
+          parameters: toJsonSchemaParameters(t.parameters)
         }
       }))
     }

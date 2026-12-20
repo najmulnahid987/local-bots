@@ -281,7 +281,8 @@ export class ConversationTurnService {
     }
     this.executionService = deps.executionService
     this.claimVerifier = deps.claimVerifier
-    const inferredDb = deps.db ?? (this.messageRepo as unknown as { db?: Database.Database })?.db
+    const inferredDb =
+      deps.db ?? (this.messageRepo as unknown as { db?: Database.Database })?.db
     this.timelineResolver =
       deps.timelineResolver ??
       (inferredDb ? new ConversationTimelineResolver(inferredDb) : undefined)
@@ -1225,13 +1226,51 @@ export class ConversationTurnService {
       return null
     }
 
+    const assessment = preparedTurn.retrievalAssessment
     if (preparedTurn.retrievalStatus === 'NO_RESULTS') {
+      const reason =
+        assessment?.outcome === 'no_usable_kb'
+          ? assessment.kbReadySourceCount > 0
+            ? 'sources_not_ready'
+            : 'no_indexed_chunks'
+          : 'fts_no_match'
+      console.warn(
+        '[KB_ONLY_REFUSAL]',
+        JSON.stringify({
+          surface: 'chat_turn',
+          botId: preparedTurn.botId,
+          knowledgeBaseId: preparedTurn.knowledgeBaseId ?? 'unknown',
+          reason,
+          kbReadySourceCount: assessment?.kbReadySourceCount ?? 0,
+          kbChunkCount: assessment?.kbChunkCount ?? 0
+        })
+      )
       return KnowledgeBaseOnlyPolicy.getNoResultsResponse()
     }
     if (preparedTurn.retrievalStatus === 'RETRIEVAL_DISABLED') {
+      console.warn(
+        '[KB_ONLY_REFUSAL]',
+        JSON.stringify({
+          surface: 'chat_turn',
+          botId: preparedTurn.botId,
+          knowledgeBaseId: preparedTurn.knowledgeBaseId ?? 'unknown',
+          reason: 'retrieval_disabled'
+        })
+      )
       return KnowledgeBaseOnlyPolicy.getRetrievalDisabledResponse()
     }
     if (preparedTurn.retrievalStatus === 'EMPTY_QUERY') {
+      console.warn(
+        '[KB_ONLY_REFUSAL]',
+        JSON.stringify({
+          surface: 'chat_turn',
+          botId: preparedTurn.botId,
+          knowledgeBaseId: preparedTurn.knowledgeBaseId ?? 'unknown',
+          reason: 'empty_query',
+          kbReadySourceCount: assessment?.kbReadySourceCount ?? 0,
+          kbChunkCount: assessment?.kbChunkCount ?? 0
+        })
+      )
       return KnowledgeBaseOnlyPolicy.getEmptyQueryResponse()
     }
 

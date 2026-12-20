@@ -1,10 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { randomUUID } from 'crypto'
 import { z } from 'zod'
-import {
-  AiSdkAgentModelStepExecutor,
-  UnsupportedParallelToolCallsError
-} from './ai-sdk-agent-model-step-executor'
+import { AiSdkAgentModelStepExecutor } from './ai-sdk-agent-model-step-executor'
 import { BoundedAgentRuntime, BoundedAgentRuntimeError } from '../services/bounded-agent-runtime'
 import { ToolRegistry } from '../tools/tool-registry'
 import { ApprovalController } from '../services/approval-controller'
@@ -287,7 +284,13 @@ describe('AiSdkAgentModelStepExecutor (Phase 8 Step 8.7)', () => {
         knowledgeBaseId: kbId,
         selectedModel: 'gpt-6.1-terra',
         history: [{ role: 'user', content: 'hello' }],
-        tools: []
+        tools: [
+          {
+            name: 'search_knowledge_base',
+            description: 'Search KB',
+            parameters: {}
+          }
+        ]
       }
 
       await expect(executor.executeStep(req)).rejects.toMatchObject({
@@ -426,7 +429,7 @@ describe('AiSdkAgentModelStepExecutor (Phase 8 Step 8.7)', () => {
       }
     })
 
-    it('strictly rejects parallel tool calls (>1) with UnsupportedParallelToolCallsError', async () => {
+    it('returns tool_calls decision when adapter requests parallel tool calls (>1)', async () => {
       mockAdapter.enqueueResult({
         text: '',
         toolCalls: [
@@ -466,16 +469,20 @@ describe('AiSdkAgentModelStepExecutor (Phase 8 Step 8.7)', () => {
         ]
       }
 
-      await expect(executor.executeStep(req)).rejects.toThrow(UnsupportedParallelToolCallsError)
-
-      try {
-        await executor.executeStep(req)
-      } catch (err: unknown) {
-        expect(err).toBeInstanceOf(UnsupportedParallelToolCallsError)
-        const typedErr = err as UnsupportedParallelToolCallsError
-        expect(typedErr.code).toBe('UNSUPPORTED_PARALLEL_TOOL_CALLS')
-        expect(typedErr.toolCallCount).toBe(2)
-        expect(typedErr.toolNames).toEqual(['search_knowledge_base', 'search_knowledge_base'])
+      const decision = await executor.executeStep(req)
+      expect(decision.type).toBe('tool_calls')
+      if (decision.type === 'tool_calls') {
+        expect(decision.calls).toHaveLength(2)
+        expect(decision.calls[0]).toEqual({
+          toolCallId: 'call_1',
+          toolName: 'search_knowledge_base',
+          rawArguments: { query: 'part 1' }
+        })
+        expect(decision.calls[1]).toEqual({
+          toolCallId: 'call_2',
+          toolName: 'search_knowledge_base',
+          rawArguments: { query: 'part 2' }
+        })
       }
     })
 

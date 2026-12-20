@@ -149,8 +149,11 @@ export class ReadKnowledgeSourceTool implements AgentTool<
       )
     }
 
-    // 3. Verify source is indexed
-    if (source.indexing_status !== 'completed') {
+    // 3. Verify source is indexed (accepts both 'completed' and legacy 'ready' status)
+    if (
+      source.indexing_status !== 'completed' &&
+      String(source.indexing_status) !== 'ready'
+    ) {
       throw new ToolExecutionError(
         `Knowledge source '${args.sourceId}' is not fully indexed (current status: '${source.indexing_status}').`,
         'EXECUTION_FAILED',

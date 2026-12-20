@@ -51,10 +51,7 @@ import type {
   AgentModelStepRequest,
   AgentModelStepResult
 } from '../agents/agent-model-step-executor'
-import {
-  AiSdkAgentModelStepExecutor,
-  UnsupportedParallelToolCallsError
-} from '../agents/ai-sdk-agent-model-step-executor'
+import { AiSdkAgentModelStepExecutor } from '../agents/ai-sdk-agent-model-step-executor'
 import type {
   ProviderAdapter,
   GenerateTextResult,
@@ -1127,16 +1124,18 @@ describe('Phase 8 — Step 8.11: Master End-to-End Agent Runtime & Security Audi
         usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 }
       })
 
-      await expect(
-        aiSdkExecutor.executeStep({
-          botId: botAId,
-          knowledgeBaseId: kbAId,
-          agentRunId: randomUUID(),
-          selectedModel: 'gpt-6-luna',
-          history: [{ role: 'user', content: 'Do multiple things' }],
-          tools: []
-        })
-      ).rejects.toThrow(UnsupportedParallelToolCallsError)
+      const parallelRes = await aiSdkExecutor.executeStep({
+        botId: botAId,
+        knowledgeBaseId: kbAId,
+        agentRunId: randomUUID(),
+        selectedModel: 'gpt-6-luna',
+        history: [{ role: 'user', content: 'Do multiple things' }],
+        tools: []
+      })
+      expect(parallelRes.type).toBe('tool_calls')
+      if (parallelRes.type === 'tool_calls') {
+        expect(parallelRes.calls).toHaveLength(2)
+      }
     })
   })
 

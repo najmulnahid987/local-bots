@@ -147,6 +147,7 @@ export interface RetrievedChunk {
 export type BotRagRetrievalStatus = 'SUCCESS' | 'NO_RESULTS' | 'EMPTY_QUERY' | 'RETRIEVAL_DISABLED'
 
 export interface BotRagDocumentManifestItem {
+  readonly sourceId?: string
   readonly fileName: string
   readonly fileType: string
   readonly status: string
@@ -166,6 +167,7 @@ export interface BotRagRetrievalResult {
 
 const QUERY_STOPWORDS = new Set<string>([
   'a',
+  'about',
   'an',
   'and',
   'any',
@@ -181,15 +183,21 @@ const QUERY_STOPWORDS = new Set<string>([
   'can',
   'could',
   'describe',
+  'details',
   'did',
   'do',
+  'document',
+  'documents',
   'does',
   'each',
   'else',
   'explain',
   'few',
+  'file',
+  'files',
   'for',
   'from',
+  'give',
   'had',
   'has',
   'have',
@@ -200,12 +208,15 @@ const QUERY_STOPWORDS = new Set<string>([
   'i',
   'if',
   'in',
+  'info',
+  'information',
   'into',
   'is',
   'it',
   'its',
   'just',
   'know',
+  'list',
   'may',
   'me',
   'might',
@@ -228,15 +239,20 @@ const QUERY_STOPWORDS = new Set<string>([
   'our',
   'out',
   'over',
+  'overview',
   'own',
   'please',
+  'read',
   'same',
   'shall',
   'she',
   'should',
+  'show',
   'so',
   'some',
   'such',
+  'summarize',
+  'summary',
   'tell',
   'than',
   'that',
@@ -400,7 +416,7 @@ function diversifyMatchesAcrossSources(
 }
 
 const OVERVIEW_INTENT_PATTERN =
-  /\b(documents?|files?|sources?|uploads?|uploaded|knowledge\s*base|all\s+data|everything|summarize\s+all|list\s+all)\b/i
+  /\b(documents?|files?|sources?|uploads?|uploaded|knowledge\s*base|all\s+data|everything|summarize(\s+all)?|summary|overview|list\s+all)\b/i
 
 function sanitizeManifestFileName(rawName: string): string {
   const cleaned = rawName.replace(/.*[/\\]/, '').trim()
@@ -719,6 +735,7 @@ export class BotRagService {
             allowedSourceIds
           )
           availableDocuments = listedSources.map((src) => ({
+            sourceId: src.id,
             fileName: sanitizeManifestFileName(src.original_file_name),
             fileType: src.file_type,
             status: src.indexing_status,

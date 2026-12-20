@@ -428,8 +428,8 @@ export function TaskActivityTimeline({
               }}
             >
               {isLive
-                ? 'Executing initial analysis...'
-                : 'No tool operations were executed in this run.'}
+                ? 'Understanding request & selecting tools...'
+                : 'Direct response (no tool operations required).'}
             </div>
           ) : (
             <div className="tool-activities-list" data-testid={`tool-activities-${agentRunId}`}>

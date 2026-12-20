@@ -8,11 +8,14 @@ import {
   MAX_MESSAGE_CONTENT_LENGTH
 } from '../../shared/conversations'
 import { type ToolEventDto } from '../../shared/agents'
+import { type BotResponsePolicy } from '../../shared/bots'
 import type { BotRepository } from '../database/repositories/bot-repository'
 import type { ConversationRepository } from '../database/repositories/conversation-repository'
 import { ConversationBranchRepository } from '../database/repositories/conversation-branch-repository'
 import type { MessageRepository } from '../database/repositories/message-repository'
 import { ConversationTimelineResolver } from './conversation-timeline-resolver'
+import { KnowledgeSourceRepository } from '../database/repositories/knowledge-source-repository'
+import type { BotRagDocumentManifestItem } from './bot-rag-service'
 import {
   BotExecutionContextError,
   BotExecutionContextResolver
@@ -136,6 +139,7 @@ export interface AgentTaskEvidence {
   readonly knowledgeBaseId: string
   readonly kbEvidence: readonly KnowledgeBaseEvidenceItem[]
   readonly workspaceEvidence: readonly WorkspaceEvidenceItem[]
+  readonly listedSourceIds?: readonly string[]
   readonly toolEventIds: readonly string[]
   readonly hasEvidence: boolean
 }
@@ -287,6 +291,7 @@ export function trimHistoryToBudget(
 export class AgentTaskService {
   private readonly branchRepo?: ConversationBranchRepository
   private readonly timelineResolver?: ConversationTimelineResolver
+  private readonly sourceRepo?: KnowledgeSourceRepository
   private readonly messageRepo: MessageRepository
   private readonly providerConnRepo: ProviderConnectionRepository
   private readonly credentialVault: CredentialVault
@@ -331,6 +336,7 @@ export class AgentTaskService {
     this.timelineResolver =
       deps.timelineResolver ??
       (inferredDb ? new ConversationTimelineResolver(inferredDb) : undefined)
+    this.sourceRepo = inferredDb ? new KnowledgeSourceRepository(inferredDb) : undefined
     this.providerConnRepo = deps.providerConnectionRepository
     this.credentialVault = deps.credentialVault
     this.runtime = deps.boundedAgentRuntime
@@ -568,6 +574,27 @@ export class AgentTaskService {
         onEvent: options?.onEvent ?? options?.runtimeOptions?.onEvent
       }
 
+      let accessibleDocuments: BotRagDocumentManifestItem[] | undefined
+      if (this.sourceRepo) {
+        try {
+          const allowedIds = resolvedContext.fileAccess?.allowedSourceIds ?? null
+          if (allowedIds === null || allowedIds.length > 0) {
+            const listed = this.sourceRepo.listWithChunkCounts(bot.knowledgeBaseId, allowedIds)
+            if (listed.length > 0) {
+              accessibleDocuments = listed.slice(0, 50).map((src) => ({
+                sourceId: src.id,
+                fileName: src.original_file_name,
+                fileType: src.file_type,
+                status: src.indexing_status,
+                chunkCount: Number(src.chunk_count ?? 0)
+              }))
+            }
+          }
+        } catch {
+          // Non-blocking manifest lookup; tools still enforce authoritative DB scope
+        }
+      }
+
       const runResult = await this.runtime.run(
         {
           id: agentRunId,
@@ -579,7 +606,8 @@ export class AgentTaskService {
           signal: taskAbortController.signal,
           maxIterations: options?.maxIterations,
           initialHistory,
-          memoryContext: resolvedContext.memoryContext
+          memoryContext: resolvedContext.memoryContext,
+          ...(accessibleDocuments ? { accessibleDocuments } : {})
         },
         effectiveRuntimeOptions
       )
@@ -607,7 +635,8 @@ export class AgentTaskService {
       if (runResult.status === 'completed') {
         const finalContent = this.validateAndSanitizeResponse(
           runResult.finalResponse ?? '',
-          evidence
+          evidence,
+          bot.responsePolicy
         )
 
         // Persist final assistant response
@@ -836,7 +865,9 @@ export class AgentTaskService {
       }
     }
 
-    const hasEvidence = kbEvidence.length > 0 || runResult.workspaceFiles.length > 0
+    const listedSourceIds = runResult.listedSourceIds ?? []
+    const hasEvidence =
+      kbEvidence.length > 0 || runResult.workspaceFiles.length > 0 || listedSourceIds.length > 0
 
     return {
       agentRunId: runResult.agentRunId,
@@ -844,20 +875,52 @@ export class AgentTaskService {
       knowledgeBaseId,
       kbEvidence,
       workspaceEvidence,
+      ...(listedSourceIds.length > 0 ? { listedSourceIds } : {}),
       toolEventIds: runResult.toolEvents.map((e) => e.id),
       hasEvidence
     }
   }
 
-  private validateAndSanitizeResponse(response: string, evidence: AgentTaskEvidence): string {
+  private validateAndSanitizeResponse(
+    response: string,
+    evidence: AgentTaskEvidence,
+    responsePolicy: BotResponsePolicy = 'strict_kb_only'
+  ): string {
+    if (responsePolicy === 'general_ai_chat') {
+      return response
+    }
+
     // 1. Zero evidence: cannot answer from general training knowledge
     if (!evidence.hasEvidence) {
+      console.warn(
+        '[KB_ONLY_REFUSAL]',
+        JSON.stringify({
+          surface: 'agent_task',
+          botId: evidence.botId,
+          knowledgeBaseId: evidence.knowledgeBaseId,
+          reason: 'tool_returned_no_results',
+          toolEventCount: evidence.toolEventIds.length
+        })
+      )
       return KnowledgeBaseOnlyPolicy.getNoResultsResponse()
     }
 
     // 2. Workspace evidence only (0 KB evidence):
     // Must not contain fake KB citation markers (e.g. [1], [2])
     if (evidence.kbEvidence.length === 0 && evidence.workspaceEvidence.length > 0) {
+      if (/\[\d+\]/.test(response)) {
+        return KnowledgeBaseOnlyPolicy.getUngroundedResponse()
+      }
+      return response
+    }
+
+    // 2b. Listed Knowledge Base metadata only (0 chunk citations, 0 workspace files):
+    // Allow authentic metadata answers without fake [n] chunk citations.
+    if (
+      evidence.kbEvidence.length === 0 &&
+      evidence.workspaceEvidence.length === 0 &&
+      (evidence.listedSourceIds?.length ?? 0) > 0
+    ) {
       if (/\[\d+\]/.test(response)) {
         return KnowledgeBaseOnlyPolicy.getUngroundedResponse()
       }

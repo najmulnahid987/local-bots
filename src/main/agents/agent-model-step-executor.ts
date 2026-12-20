@@ -35,6 +35,11 @@ export interface AgentAssistantMessage {
     readonly toolName: string
     readonly rawArguments: unknown
   }
+  readonly toolCalls?: ReadonlyArray<{
+    readonly toolCallId: string
+    readonly toolName: string
+    readonly rawArguments: unknown
+  }>
 }
 
 /**
@@ -102,6 +107,15 @@ export interface AgentToolCallDecision {
   readonly rawArguments: unknown
 }
 
+export interface AgentMultiToolCallsDecision {
+  readonly type: 'tool_calls'
+  readonly calls: ReadonlyArray<{
+    readonly toolCallId: string
+    readonly toolName: string
+    readonly rawArguments: unknown
+  }>
+}
+
 /**
  * Decision to conclude the task with a final response.
  */
@@ -119,7 +133,10 @@ export interface AgentFinalResponseDecision {
  * Result returned by an AgentModelStepExecutor for a single decision round.
  * Strictly limited to at most one tool call per iteration for MVP determinism.
  */
-export type AgentModelStepResult = AgentToolCallDecision | AgentFinalResponseDecision
+export type AgentModelStepResult =
+  | AgentToolCallDecision
+  | AgentMultiToolCallsDecision
+  | AgentFinalResponseDecision
 
 // ============================================================================
 // Executor Interface

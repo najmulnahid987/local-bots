@@ -549,7 +549,8 @@ export class ConversationService {
         query: request.question,
         topK: request.topK ?? 12,
         maxContextTokens: request.maxContextTokens,
-        enablePartialFallback: responsePolicy === 'balanced_kb_first',
+        enablePartialFallback:
+          responsePolicy === 'balanced_kb_first' || responsePolicy === 'strict_kb_only',
         preResolvedFileAccess
       })
       if (

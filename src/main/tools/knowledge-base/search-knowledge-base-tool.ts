@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { CitationDto } from '../../../shared/conversations'
 import type { AgentTool, ToolExecutionContext, ToolExecutionOutput } from '../agent-tool'
 import { ToolPermissionError } from '../agent-tool'
-import type { BotRagService } from '../../services/bot-rag-service'
+import type { BotRagDocumentManifestItem, BotRagService } from '../../services/bot-rag-service'
 
 // ============================================================================
 // Input Schema
@@ -50,6 +50,7 @@ export interface SearchKnowledgeBaseResult {
   readonly totalResults: number
   readonly excerpts: readonly SearchExcerpt[]
   readonly citations: readonly CitationDto[]
+  readonly availableDocuments?: readonly BotRagDocumentManifestItem[]
 }
 
 // ============================================================================
@@ -83,7 +84,8 @@ export class SearchKnowledgeBaseTool implements AgentTool<
       botId: context.botId,
       query: args.query,
       topK: args.topK,
-      requireToolPermission: true
+      requireToolPermission: true,
+      enablePartialFallback: true
     })
 
     if (ragResult.status === 'RETRIEVAL_DISABLED') {
@@ -99,7 +101,10 @@ export class SearchKnowledgeBaseTool implements AgentTool<
         query: args.query,
         totalResults: 0,
         excerpts: [],
-        citations: []
+        citations: [],
+        ...(ragResult.availableDocuments && ragResult.availableDocuments.length > 0
+          ? { availableDocuments: ragResult.availableDocuments }
+          : {})
       }
       return {
         result,
@@ -113,7 +118,10 @@ export class SearchKnowledgeBaseTool implements AgentTool<
         query: args.query,
         totalResults: 0,
         excerpts: [],
-        citations: []
+        citations: [],
+        ...(ragResult.availableDocuments && ragResult.availableDocuments.length > 0
+          ? { availableDocuments: ragResult.availableDocuments }
+          : {})
       }
       return {
         result,

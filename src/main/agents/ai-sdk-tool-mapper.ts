@@ -1,4 +1,4 @@
-import { tool, jsonSchema, type ModelMessage, type ToolSet } from 'ai'
+import { tool, jsonSchema, type FlexibleSchema, type ModelMessage, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { randomUUID } from 'crypto'
 import type { ToolDefinition, ChatMessage, ToolCall } from '../providers/types'
@@ -19,6 +19,26 @@ export function isZodSchema(value: unknown): value is z.ZodTypeAny {
     (value instanceof z.ZodType || '_def' in value) &&
     typeof (value as { safeParse?: unknown }).safeParse === 'function'
   )
+}
+
+/**
+ * Converts a Zod schema or plain JSON Schema object into a clean JSON Schema record
+ * suitable for non-AI-SDK adapters (e.g. Ollama) as well as AI SDK's jsonSchema().
+ */
+export function toJsonSchemaParameters(rawSchema: unknown): Record<string, unknown> {
+  if (isZodSchema(rawSchema)) {
+    try {
+      const converted = { ...(z.toJSONSchema(rawSchema) as Record<string, unknown>) }
+      delete converted.$schema
+      return converted
+    } catch {
+      return { type: 'object', properties: {} }
+    }
+  }
+  if (typeof rawSchema === 'object' && rawSchema !== null && !Array.isArray(rawSchema)) {
+    return rawSchema as Record<string, unknown>
+  }
+  return { type: 'object', properties: {} }
 }
 
 // ============================================================================
@@ -43,13 +63,13 @@ export function mapToolsToAiSdk(
       continue
     }
 
-    let parametersSchema: unknown
+    let parametersSchema: FlexibleSchema<unknown>
 
     if ('schema' in t && t.schema) {
-      parametersSchema = t.schema
+      parametersSchema = t.schema as FlexibleSchema<unknown>
     } else if ('parameters' in t && t.parameters) {
       if (isZodSchema(t.parameters)) {
-        parametersSchema = t.parameters
+        parametersSchema = t.parameters as FlexibleSchema<unknown>
       } else if (typeof t.parameters === 'object') {
         parametersSchema = jsonSchema(t.parameters as Record<string, unknown>)
       } else {
@@ -62,10 +82,10 @@ export function mapToolsToAiSdk(
     // Pure schema definition — execute callback is intentionally omitted
     const mappedTool = tool({
       description: t.description || '',
-      parameters: parametersSchema as z.ZodTypeAny
-    } as unknown as Parameters<typeof tool>[0])
+      inputSchema: parametersSchema
+    })
 
-    result[t.name] = mappedTool as unknown as ToolSet[string]
+    result[t.name] = mappedTool as ToolSet[string]
   }
 
   return result
@@ -97,17 +117,21 @@ export function mapAgentMessagesToChatMessages(history: readonly AgentMessage[])
         content: msg.content
       })
     } else if (msg.role === 'assistant') {
-      if (msg.toolCall) {
-        const toolCalls: ToolCall[] = [
-          {
-            id: msg.toolCall.toolCallId,
-            name: msg.toolCall.toolName,
-            arguments:
-              typeof msg.toolCall.rawArguments === 'object' && msg.toolCall.rawArguments !== null
-                ? (msg.toolCall.rawArguments as Record<string, unknown>)
-                : {}
-          }
-        ]
+      const rawCalls =
+        msg.toolCalls && msg.toolCalls.length > 0
+          ? msg.toolCalls
+          : msg.toolCall
+            ? [msg.toolCall]
+            : []
+      if (rawCalls.length > 0) {
+        const toolCalls: ToolCall[] = rawCalls.map((call) => ({
+          id: call.toolCallId,
+          name: call.toolName,
+          arguments:
+            typeof call.rawArguments === 'object' && call.rawArguments !== null
+              ? (call.rawArguments as Record<string, unknown>)
+              : {}
+        }))
         messages.push({
           role: 'assistant',
           content: msg.content ?? '',
@@ -156,7 +180,13 @@ export function mapAgentMessagesToModelMessages(history: readonly AgentMessage[]
         content: msg.content
       })
     } else if (msg.role === 'assistant') {
-      if (msg.toolCall) {
+      const rawCalls =
+        msg.toolCalls && msg.toolCalls.length > 0
+          ? msg.toolCalls
+          : msg.toolCall
+            ? [msg.toolCall]
+            : []
+      if (rawCalls.length > 0) {
         const contentParts: Array<
           | { type: 'text'; text: string }
           | { type: 'tool-call'; toolCallId: string; toolName: string; input: unknown }
@@ -167,12 +197,14 @@ export function mapAgentMessagesToModelMessages(history: readonly AgentMessage[]
             text: msg.content
           })
         }
-        contentParts.push({
-          type: 'tool-call',
-          toolCallId: msg.toolCall.toolCallId,
-          toolName: msg.toolCall.toolName,
-          input: msg.toolCall.rawArguments ?? {}
-        })
+        for (const call of rawCalls) {
+          contentParts.push({
+            type: 'tool-call',
+            toolCallId: call.toolCallId,
+            toolName: call.toolName,
+            input: call.rawArguments ?? {}
+          })
+        }
         messages.push({
           role: 'assistant',
           content: contentParts
