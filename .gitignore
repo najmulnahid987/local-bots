@@ -27,6 +27,8 @@ pnpm-debug.log*
 *.crt
 *.pfx
 *.p12
+*.enc
+/credentials/
 
 # Local Database & SQLite Artifacts
 *.db
@@ -36,10 +38,11 @@ pnpm-debug.log*
 *.sqlite
 *.sqlite3
 
-# Local Application Data & Runtime Cache
+# Local Application Data, Test Scratch & Runtime Cache
 userData/
 appData/
 cache/
+/test-data/
 *.local
 
 # Test Coverage & Tooling Caches

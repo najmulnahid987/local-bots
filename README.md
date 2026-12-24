@@ -61,4 +61,5 @@ npm run test
 
 - [`docs/packaging/WINDOWS_X64_PACKAGING.md`](./docs/packaging/WINDOWS_X64_PACKAGING.md) — `electron-builder.yml` architecture, `app.asar` allowlist, `extraResources` OCR layout, native module handling, and `userData` separation.
 - [`docs/packaging/WINDOWS_INSTALLATION_AND_UPGRADE.md`](./docs/packaging/WINDOWS_INSTALLATION_AND_UPGRADE.md) — Assisted NSIS installation, application identity, persistent `userData` & DPAPI credentials, manual upgrade/recovery workflow, uninstall retention policy, and Windows SmartScreen / code signing status.
-- [`docs/packaging/WINDOWS_RELEASE_CHECKLIST.md`](./docs/packaging/WINDOWS_RELEASE_CHECKLIST.md) — Pre-packaging, build inspection, clean-machine installation, data safety, and release handoff checklist.
+- [`docs/packaging/WINDOWS_RELEASE_CHECKLIST.md`](./docs/packaging/WINDOWS_RELEASE_CHECKLIST.md) — Pre-packaging, build inspection, unpacked runtime, clean-machine installation, data safety, and release handoff checklist.
+- [`docs/packaging/RELEASE_READINESS_AND_MVP_HANDOFF.md`](./docs/packaging/RELEASE_READINESS_AND_MVP_HANDOFF.md) — Consolidated release-readiness assessment, gate matrix, external prerequisites, and GO/NO-GO MVP handoff decisions.
