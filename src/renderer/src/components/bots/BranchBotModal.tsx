@@ -22,7 +22,7 @@ import {
   isOllamaChatCapableModel
 } from './ollama-bot-helpers'
 
-export const BRANCH_COLOR_PALETTE: ReadonlyArray<{ readonly label: string; readonly hex: string }> = [
+const BRANCH_COLOR_PALETTE: ReadonlyArray<{ readonly label: string; readonly hex: string }> = [
   { label: 'Blue', hex: '#4f6df0' },
   { label: 'Emerald', hex: '#10b981' },
   { label: 'Amber', hex: '#f59e0b' },
@@ -99,8 +99,11 @@ export function BranchBotModal({
     setCopyFileConnections(parentBot?.fileAccessMode === 'selected_documents')
     setErrorMessage(null)
     setIsSubmitting(false)
-    fetchedConnectionsRef.current.clear()
   }
+
+  useEffect(() => {
+    fetchedConnectionsRef.current.clear()
+  }, [sessionKey])
 
   const hasExistingOllamaConnection = useMemo(
     () => connections.some((c) => c.providerId === 'ollama' || c.authMode === 'none'),
@@ -118,6 +121,7 @@ export function BranchBotModal({
   const refreshOllamaModels = useCallback(async (): Promise<void> => {
     const listFn = window.api?.ollamaModels?.listInstalledModels
     if (!listFn) return
+    await Promise.resolve()
     setIsDetectingModels(true)
     try {
       const res = await listFn()
@@ -165,7 +169,10 @@ export function BranchBotModal({
     let active = true
 
     if (isOllamaSelected) {
-      void refreshOllamaModels()
+      void Promise.resolve().then(() => {
+        if (active) return refreshOllamaModels()
+        return undefined
+      })
       return () => {
         active = false
       }
@@ -180,8 +187,12 @@ export function BranchBotModal({
     }
 
     fetchedConnectionsRef.current.add(providerConnectionId)
-    setIsDetectingModels(true)
-    void getModelsFn({ connectionId: providerConnectionId })
+    void Promise.resolve()
+      .then(() => {
+        if (!active) return [] as readonly ModelDescriptorDto[]
+        setIsDetectingModels(true)
+        return getModelsFn({ connectionId: providerConnectionId })
+      })
       .then((models) => {
         if (active && models && models.length > 0) {
           setDiscoveredModels((prev) => ({ ...prev, [providerConnectionId]: models }))
@@ -291,17 +302,11 @@ export function BranchBotModal({
     return list
   }, [parentBot, providerConnectionId, selectableModels])
 
-  // Ensure a valid model is selected when switching provider connections
-  useEffect(() => {
-    if (!isOpen || !parentBot) return
-    if (modelOptions.length === 0) {
-      setModelId('')
-      return
-    }
-    if (!modelOptions.some((o) => o.id === modelId)) {
-      setModelId(modelOptions[0].id)
-    }
-  }, [isOpen, parentBot, modelOptions, modelId])
+  // Derive valid selected model without cascading effect state updates
+  const effectiveModelId = useMemo(() => {
+    if (modelOptions.length === 0) return ''
+    return modelOptions.some((o) => o.id === modelId) ? modelId : modelOptions[0].id
+  }, [modelOptions, modelId])
 
   if (!isOpen || !parentBot) return null
 
@@ -322,7 +327,7 @@ export function BranchBotModal({
       return
     }
 
-    if (!modelId.trim()) {
+    if (!effectiveModelId.trim()) {
       setErrorMessage('Select a model before creating the child Bot.')
       return
     }
@@ -347,7 +352,7 @@ export function BranchBotModal({
           const createdConn = await window.api.providers.createConnection({
             providerId: 'ollama',
             label: 'Local AI (Ollama)',
-            modelId
+            modelId: effectiveModelId
           })
           resolvedConnectionId = createdConn.id
           setConnections((prev) => [...prev, createdConn])
@@ -359,14 +364,14 @@ export function BranchBotModal({
         }
       }
 
-      const modelChanged = modelId !== parentBot.modelId
+      const modelChanged = effectiveModelId !== parentBot.modelId
       const connChanged = resolvedConnectionId !== parentBot.providerConnectionId
 
       const request: BranchBotRequest = {
         parentBotId: parentBot.id,
         name: trimmed,
         ...(showCopyFilesOption ? { copyFileConnections } : {}),
-        ...(modelChanged ? { modelId } : {}),
+        ...(modelChanged ? { modelId: effectiveModelId } : {}),
         ...(connChanged ? { providerConnectionId: resolvedConnectionId } : {})
       }
       const created = await executeBranch(request)
@@ -527,7 +532,7 @@ export function BranchBotModal({
               <select
                 id="branch-bot-model-select"
                 className="form-select"
-                value={modelId}
+                value={effectiveModelId}
                 onChange={(e) => setModelId(e.target.value)}
                 disabled={isSubmitting || modelOptions.length === 0}
                 data-testid="branch-bot-model-select"

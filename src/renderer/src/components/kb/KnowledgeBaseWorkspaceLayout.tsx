@@ -1,4 +1,4 @@
-import { ReactElement, useEffect, useRef, useState } from 'react'
+import { ReactElement, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useLocation, useNavigate, Link, Outlet, Navigate } from 'react-router-dom'
 import {
   FolderOpen,
@@ -190,14 +190,9 @@ export function KnowledgeBaseWorkspaceLayout(): ReactElement {
     )
   })
   const [isCreateBotOpen, setIsCreateBotOpen] = useState<boolean>(false)
-  const [botColors, setBotColors] = useState<Record<string, string>>({})
-
-  useEffect(() => {
-    if (!kb) {
-      setBotColors({})
-      return
-    }
-    setBotColors(loadCanvasBotColors(kb.id))
+  const botColors = useMemo<Record<string, string>>(() => {
+    void kbBots
+    return kb ? loadCanvasBotColors(kb.id) : {}
   }, [kb, kbBots])
 
   // Synchronize authoritative active workspace context in Main process

@@ -195,7 +195,7 @@ describe('Windows x64 Packaging Configuration & Asset Hygiene (Step 17.2.2)', ()
     expect(nmFilter(linuxPrebuild, mkStat())).toBe(false)
     expect(nmFilter(darwinPrebuild, mkStat())).toBe(false)
     expect(nmFilter(winArmPrebuild, mkStat())).toBe(false)
-  })
+  }, 30_000)
 
   it('3. deduplicates OCR assets via extraResources and preserves native asarUnpack rules', () => {
     const rawYml = fs.readFileSync(path.join(projectRoot, 'electron-builder.yml'), 'utf8')

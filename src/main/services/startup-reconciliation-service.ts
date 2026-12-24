@@ -326,8 +326,8 @@ export class StartupReconciliationService {
 
       try {
         const stat = fs.statSync(fullPath)
-        // Clean if older than or equal to TTL
-        if (now - stat.mtimeMs >= this.stagingTtlMs) {
+        // Clean if older than or equal to TTL (floor sub-millisecond NTFS mtimeMs vs Date.now())
+        if (this.stagingTtlMs <= 0 || now - Math.floor(stat.mtimeMs) >= this.stagingTtlMs) {
           fs.rmSync(fullPath, { recursive: true, force: true })
           cleaned++
         }

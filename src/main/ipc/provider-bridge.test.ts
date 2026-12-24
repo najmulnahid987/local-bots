@@ -833,10 +833,10 @@ describe('Phase 3 Step 3.7B: Secure IPC Bridge & Preload Integration', () => {
       }
     })
 
-    // Allow async stream consumption to complete
-    await new Promise((r) => setTimeout(r, 60))
-
-    expect(deliveredEvents.length).toBe(3)
+    // Deterministically await all stream events instead of relying on fixed sleep timing
+    await vi.waitFor(() => {
+      expect(deliveredEvents.length).toBe(3)
+    })
     expect(deliveredEvents[0]).toEqual({
       type: 'text-delta',
       textDelta: 'Chunk 1 '
@@ -874,11 +874,12 @@ describe('Phase 3 Step 3.7B: Secure IPC Bridge & Preload Integration', () => {
       }
     })
 
-    await new Promise((r) => setTimeout(r, 60))
-
-    const finishEvent = deliveredEvents.find((e) => e.type === 'finish')
-    expect(finishEvent).toBeDefined()
-    if (finishEvent && finishEvent.type === 'finish') {
+    const finishEvent = await vi.waitFor(() => {
+      const ev = deliveredEvents.find((e) => e.type === 'finish')
+      expect(ev).toBeDefined()
+      return ev!
+    })
+    if (finishEvent.type === 'finish') {
       expect(finishEvent.finishReason).toBe('stop')
       expect(finishEvent.usage.totalTokens).toBe(13)
     }
@@ -914,11 +915,12 @@ describe('Phase 3 Step 3.7B: Secure IPC Bridge & Preload Integration', () => {
       }
     })
 
-    await new Promise((r) => setTimeout(r, 60))
-
-    const errorEvent = deliveredEvents.find((e) => e.type === 'error')
-    expect(errorEvent).toBeDefined()
-    if (errorEvent && errorEvent.type === 'error') {
+    const errorEvent = await vi.waitFor(() => {
+      const ev = deliveredEvents.find((e) => e.type === 'error')
+      expect(ev).toBeDefined()
+      return ev!
+    })
+    if (errorEvent.type === 'error') {
       expect(errorEvent.error.message).not.toContain('sk-super-secret-error-key')
       expect(errorEvent.error.message).toContain('[REDACTED_KEY]')
     }
@@ -953,8 +955,9 @@ describe('Phase 3 Step 3.7B: Secure IPC Bridge & Preload Integration', () => {
     // Send cancellation message through client port
     clientPort!.postMessage({ type: 'cancel' })
 
-    await new Promise((r) => setTimeout(r, 30))
-    expect(streamManager.hasStream(streamId)).toBe(false)
+    await vi.waitFor(() => {
+      expect(streamManager.hasStream(streamId)).toBe(false)
+    })
   })
 
   it('35. window closure aborts active streams', async () => {
@@ -1039,8 +1042,9 @@ describe('Phase 3 Step 3.7B: Secure IPC Bridge & Preload Integration', () => {
     // Client closes the message port
     clientPort!.close()
 
-    await new Promise((r) => setTimeout(r, 30))
-    expect(streamManager.hasStream(streamId)).toBe(false)
+    await vi.waitFor(() => {
+      expect(streamManager.hasStream(streamId)).toBe(false)
+    })
   })
 
   it('38. cross-window cancellation is rejected', async () => {
@@ -1130,7 +1134,9 @@ describe('Phase 3 Step 3.7B: Secure IPC Bridge & Preload Integration', () => {
       }
     })
 
-    await new Promise((r) => setTimeout(r, 60))
+    await vi.waitFor(() => {
+      expect(deliveredEvents.some((e) => e.type === 'finish')).toBe(true)
+    })
 
     for (const event of deliveredEvents) {
       const serialized = JSON.stringify(event)

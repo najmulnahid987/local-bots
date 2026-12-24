@@ -43,7 +43,7 @@ describe('Renderer: App and Navigation Shell', () => {
     // Navigate to Settings
     fireEvent.click(settingsLink)
     expect(screen.getByRole('heading', { level: 1, name: /settings/i })).toBeTruthy()
-    expect(screen.getByText(/manage your application preferences\./i)).toBeTruthy()
+    expect(screen.getByText(/manage local ai, providers, diagnostics, and privacy\./i)).toBeTruthy()
     expect(settingsLink.className).toContain('active')
     expect(activityLink.className).not.toContain('active')
 

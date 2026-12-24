@@ -267,7 +267,7 @@ function buildOllamaChatMessages(options: GenerateTextOptions): OllamaOutboundMe
 
   for (const msg of options.messages) {
     let contentText: string
-    let images: string[] = []
+    const images: string[] = []
 
     if (typeof msg.content === 'string') {
       contentText = msg.content

@@ -44,7 +44,7 @@ describe('ai-sdk-tool-mapper (Phase 8 Step 8.7)', () => {
       expect(Object.keys(aiTools)).toEqual(['search_knowledge_base'])
       const mapped = aiTools['search_knowledge_base'] as Record<string, unknown>
       expect(mapped.description).toBe('Searches the Knowledge Base index')
-      expect(mapped.parameters).toBeDefined()
+      expect(mapped.inputSchema).toBeDefined()
       // CRITICAL SECURITY INVARIANT: execute must be undefined!
       expect(mapped.execute).toBeUndefined()
     })

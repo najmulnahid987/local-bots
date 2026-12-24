@@ -751,6 +751,7 @@ describe('Agent Tool Execution Root-Cause Regressions (Step 4)', () => {
   it('11. ReadKnowledgeSourceTool accepts legacy ready indexing_status', async () => {
     const kb = kbRepo.create({ name: 'Ready Status KB' })
     const sourceRepo = new KnowledgeSourceRepository(dbCtx.db)
+    const now = Date.now()
     const readySrc = sourceRepo.create({
       id: randomUUID(),
       knowledge_base_id: kb.id,
@@ -763,7 +764,8 @@ describe('Agent Tool Execution Root-Cause Regressions (Step 4)', () => {
       content_hash: 'c'.repeat(64),
       indexing_status: 'completed',
       error_message: null,
-      indexed_at: Date.now()
+      created_at: now,
+      indexed_at: now
     })
     // Simulate legacy 'ready' status returned by repository (matching KnowledgeSourceRepository IN ('completed', 'ready'))
     const origGetById = sourceRepo.getById.bind(sourceRepo)
@@ -821,6 +823,7 @@ describe('Agent Tool Execution Root-Cause Regressions (Step 4)', () => {
       kbRepo,
       sourceRepo
     })
+    const now = Date.now()
     const src = sourceRepo.create({
       id: randomUUID(),
       knowledge_base_id: kb.id,
@@ -833,7 +836,8 @@ describe('Agent Tool Execution Root-Cause Regressions (Step 4)', () => {
       content_hash: 'd'.repeat(64),
       indexing_status: 'completed',
       error_message: null,
-      indexed_at: Date.now()
+      created_at: now,
+      indexed_at: now
     })
     sourceRepo.insertChunks([
       {

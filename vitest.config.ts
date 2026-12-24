@@ -12,6 +12,7 @@ export default defineConfig({
   test: {
     include: ['**/*.test.{ts,tsx}'],
     environment: 'node',
-    globals: false
+    globals: false,
+    maxWorkers: 2
   }
 })
