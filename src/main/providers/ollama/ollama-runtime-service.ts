@@ -143,7 +143,9 @@ export class OllamaRuntimeService {
 
   public async detectRuntime(signal?: AbortSignal): Promise<OllamaRuntimeStatusDto> {
     const platform = this.platformProbe.platform
-    const architecture = this.platformProbe.architecture ?? process.arch
+    const inferredArch =
+      platform !== process.platform ? (platform === 'darwin' ? 'arm64' : 'x64') : process.arch
+    const architecture = this.platformProbe.architecture ?? inferredArch
     const platformTarget = resolvePlatformTarget(
       platform as NodeJS.Platform,
       architecture as NodeJS.Architecture

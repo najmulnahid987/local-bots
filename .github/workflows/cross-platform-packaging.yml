@@ -47,9 +47,9 @@ jobs:
       - name: Build and verify relocatable macOS ARM64 Tesseract 5.5.5
         run: bash scripts/packaging/build-macos-tesseract-arm64.sh
 
-      - name: Run typecheck and lint
+      - name: Run typecheck, build bundles, and lint
         run: |
-          npm run typecheck
+          npm run build
           npm run lint
 
       - name: Run cross-platform and native macOS OCR tests
@@ -58,6 +58,7 @@ jobs:
             src/main/platform.test.ts \
             src/main/app-lifecycle.test.ts \
             src/main/packaging-config.test.ts \
+            src/main/runtime-paths.test.ts \
             src/main/ci-packaging-workflow.test.ts \
             src/main/security/credential-vault/credential-vault.test.ts \
             src/main/documents/extraction/ocr/ocr-runtime-resolver.test.ts \
@@ -126,9 +127,9 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
-      - name: Run typecheck and lint
+      - name: Run typecheck, build bundles, and lint
         run: |
-          npm run typecheck
+          npm run build
           npm run lint
 
       - name: Run full test suite on Linux x64

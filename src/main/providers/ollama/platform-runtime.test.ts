@@ -20,6 +20,7 @@ describe('DefaultOllamaPlatformProbe (Windows & Platform Isolation)', () => {
 
     const probe = new DefaultOllamaPlatformProbe({
       platform: 'win32',
+      architecture: 'x64',
       env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
       statFile: async (p) => {
         if (p === appExe) return fileStat(appExe)
@@ -45,6 +46,7 @@ describe('DefaultOllamaPlatformProbe (Windows & Platform Isolation)', () => {
 
     const probe = new DefaultOllamaPlatformProbe({
       platform: 'win32',
+      architecture: 'x64',
       env: {
         LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local',
         USERPROFILE: 'C:\\Users\\Alice',
@@ -70,6 +72,7 @@ describe('DefaultOllamaPlatformProbe (Windows & Platform Isolation)', () => {
 
     const probe = new DefaultOllamaPlatformProbe({
       platform: 'win32',
+      architecture: 'x64',
       env: {
         LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local',
         PATH: rogueDir
@@ -106,6 +109,7 @@ describe('DefaultOllamaPlatformProbe (Windows & Platform Isolation)', () => {
   it('4. detects uninstall registry fallback and handles malformed/missing uninstall files safely', async () => {
     const probe = new DefaultOllamaPlatformProbe({
       platform: 'win32',
+      architecture: 'x64',
       env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
       statFile: async () => MISSING,
       readRegistryPathEntries: async () => [],
@@ -123,6 +127,7 @@ describe('DefaultOllamaPlatformProbe (Windows & Platform Isolation)', () => {
   it('5. propagates permission/filesystem errors during detection', async () => {
     const probe = new DefaultOllamaPlatformProbe({
       platform: 'win32',
+      architecture: 'x64',
       env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
       statFile: async () => ({ exists: false, isFile: false, sizeBytes: 0, errorCode: 'EACCES' }),
       readRegistryPathEntries: async () => [],
@@ -140,6 +145,7 @@ describe('DefaultOllamaPlatformProbe (Windows & Platform Isolation)', () => {
 
     const desktopProbe = new DefaultOllamaPlatformProbe({
       platform: 'win32',
+      architecture: 'x64',
       env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
       statFile: async (p) => (p === appExe ? fileStat(appExe) : MISSING),
       readRegistryPathEntries: async () => [],
@@ -157,6 +163,7 @@ describe('DefaultOllamaPlatformProbe (Windows & Platform Isolation)', () => {
     spawnSpy.mockClear()
     const cliProbe = new DefaultOllamaPlatformProbe({
       platform: 'win32',
+      architecture: 'x64',
       env: { LOCALAPPDATA: 'C:\\Users\\Alice\\AppData\\Local' },
       statFile: async (p) => (p === cliExe ? fileStat(cliExe) : MISSING),
       readRegistryPathEntries: async () => [],

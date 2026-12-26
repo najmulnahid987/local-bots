@@ -218,6 +218,7 @@ describe('OllamaRuntimeService & IPC Integration (Phase 14 Step 14.2)', () => {
   it('1. detects running server even when executable cannot be located', async () => {
     const probe: OllamaPlatformProbe = {
       platform: 'win32',
+      architecture: 'x64',
       detectInstallation: async () => notInstalled,
       isProcessRunning: async () => false,
       launchInstallation: async () => ({ spawned: false })
@@ -247,6 +248,7 @@ describe('OllamaRuntimeService & IPC Integration (Phase 14 Step 14.2)', () => {
 
     const probe: OllamaPlatformProbe = {
       platform: 'win32',
+      architecture: 'x64',
       detectInstallation: async () => {
         if (shouldThrowProbe) throw new Error('EACCES permission denied')
         return currentInstall
@@ -291,6 +293,7 @@ describe('OllamaRuntimeService & IPC Integration (Phase 14 Step 14.2)', () => {
     const launchSpy = vi.fn()
     const probe: OllamaPlatformProbe = {
       platform: 'win32',
+      architecture: 'x64',
       detectInstallation: async () => desktopInstalled,
       isProcessRunning: async () => true,
       launchInstallation: launchSpy
@@ -341,6 +344,7 @@ describe('OllamaRuntimeService & IPC Integration (Phase 14 Step 14.2)', () => {
     const launchSpy = vi.fn().mockResolvedValue({ spawned: true, pid: 9001 })
     const probe: OllamaPlatformProbe = {
       platform: 'win32',
+      architecture: 'x64',
       detectInstallation: async () => desktopInstalled,
       isProcessRunning: async () => false,
       launchInstallation: launchSpy
@@ -377,6 +381,7 @@ describe('OllamaRuntimeService & IPC Integration (Phase 14 Step 14.2)', () => {
     // 5a. Spawn failure
     const failProbe: OllamaPlatformProbe = {
       platform: 'win32',
+      architecture: 'x64',
       detectInstallation: async () => desktopInstalled,
       isProcessRunning: async () => false,
       launchInstallation: async () => ({
@@ -398,6 +403,7 @@ describe('OllamaRuntimeService & IPC Integration (Phase 14 Step 14.2)', () => {
     // 5b. Startup timeout (bounded)
     const timeoutProbe: OllamaPlatformProbe = {
       platform: 'win32',
+      architecture: 'x64',
       detectInstallation: async () => desktopInstalled,
       isProcessRunning: async () => false,
       launchInstallation: async () => ({ spawned: true, pid: 1234 })
@@ -452,6 +458,13 @@ describe('OllamaRuntimeService & IPC Integration (Phase 14 Step 14.2)', () => {
       endpointUrl: baseURL,
       adapter: new OllamaAdapter({ baseURL }),
       providerManager,
+      platformProbe: {
+        platform: 'win32',
+        architecture: 'x64',
+        detectInstallation: async () => desktopInstalled,
+        isProcessRunning: async () => true,
+        launchInstallation: async () => ({ spawned: true })
+      },
       openExternalUrl: openSpy
     })
 
@@ -504,6 +517,7 @@ describe('OllamaRuntimeService & IPC Integration (Phase 14 Step 14.2)', () => {
         providerManager,
         platformProbe: {
           platform: 'win32',
+          architecture: 'x64',
           detectInstallation: async () => desktopInstalled,
           isProcessRunning: async () => true,
           launchInstallation: async () => ({ spawned: true })

@@ -98,10 +98,14 @@ describe('Packaged Runtime Path Hardening (Step 17.2.3)', () => {
     process.chdir(unrelatedCwd)
 
     const resolvedExe = NativeTesseractEngine.resolveBundledExecutable({
-      resourcesPath: fakeResourcesRoot
+      resourcesPath: fakeResourcesRoot,
+      platform: 'win32',
+      arch: 'x64'
     })
     const resolvedTessdata = NativeTesseractEngine.resolveBundledTessdata({
-      resourcesPath: fakeResourcesRoot
+      resourcesPath: fakeResourcesRoot,
+      platform: 'win32',
+      arch: 'x64'
     })
 
     expect(resolvedExe).toBe(path.resolve(pkgExePath))
@@ -109,9 +113,30 @@ describe('Packaged Runtime Path Hardening (Step 17.2.3)', () => {
     expect(resolvedExe.startsWith(unrelatedCwd)).toBe(false)
     expect(resolvedTessdata.startsWith(unrelatedCwd)).toBe(false)
 
+    // macOS arm64 packaged bundle also resolves under resourcesPath and ignores unrelated cwd
+    const macExeDir = path.join(fakeResourcesRoot, 'bin', 'tesseract', 'darwin-arm64')
+    await fs.promises.mkdir(macExeDir, { recursive: true })
+    const macExePath = path.join(macExeDir, 'tesseract')
+    await fs.promises.writeFile(macExePath, '')
+    expect(
+      NativeTesseractEngine.resolveBundledExecutable({
+        resourcesPath: fakeResourcesRoot,
+        platform: 'darwin',
+        arch: 'arm64'
+      })
+    ).toBe(path.resolve(macExePath))
+
     // Dev fallback also resolves cleanly without cwd dependence
-    const devExe = NativeTesseractEngine.resolveBundledExecutable({ resourcesPath: '' })
-    const devTessdata = NativeTesseractEngine.resolveBundledTessdata({ resourcesPath: '' })
+    const devExe = NativeTesseractEngine.resolveBundledExecutable({
+      resourcesPath: '',
+      platform: 'win32',
+      arch: 'x64'
+    })
+    const devTessdata = NativeTesseractEngine.resolveBundledTessdata({
+      resourcesPath: '',
+      platform: 'win32',
+      arch: 'x64'
+    })
     expect(devExe).toBe(path.resolve(projectRoot, 'resources/bin/tesseract/tesseract.exe'))
     expect(devTessdata).toBe(path.resolve(projectRoot, 'resources/tessdata'))
   })
@@ -140,9 +165,10 @@ describe('Packaged Runtime Path Hardening (Step 17.2.3)', () => {
     expect((exeErr as Error).message).not.toContain(missingRoot)
     expect((exeErr as Error).message).toContain('Tesseract OCR executable is missing')
 
-    // Now create executable so tessdata check runs
+    // Now create executable with execute permission so tessdata check runs
     await fs.promises.mkdir(path.dirname(missingExePath), { recursive: true })
     await fs.promises.writeFile(missingExePath, '')
+    await fs.promises.chmod(missingExePath, 0o755)
 
     const missingTessEngine = new NativeTesseractEngine(missingExePath, missingTessdataPath)
     let tessErr: unknown

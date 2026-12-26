@@ -1301,7 +1301,13 @@ export class DefaultOllamaPlatformProbe implements OllamaPlatformProbe {
 
   constructor(deps: WindowsPlatformProbeDeps = {}) {
     this.platform = deps.platform ?? process.platform
-    this.architecture = deps.architecture ?? process.arch
+    this.architecture =
+      deps.architecture ??
+      (this.platform !== process.platform
+        ? this.platform === 'darwin'
+          ? 'arm64'
+          : 'x64'
+        : process.arch)
     this.env = deps.env ?? process.env
     this.statFile = deps.statFile ?? defaultStatFile
     this.checkExecutableFn =

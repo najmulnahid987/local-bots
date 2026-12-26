@@ -54,6 +54,7 @@ describe('NativeTesseractEngine Process Invocation & Security Hardening (Step 18
 
     await fs.promises.mkdir(fakeTessdataDir, { recursive: true })
     await fs.promises.writeFile(fakeExePath, 'stub')
+    await fs.promises.chmod(fakeExePath, 0o755)
     await fs.promises.writeFile(path.join(fakeTessdataDir, 'eng.traineddata'), 'eng-stub')
     await fs.promises.writeFile(path.join(fakeTessdataDir, 'ben.traineddata'), 'ben-stub')
     await fs.promises.writeFile(fakeImagePath, 'png-stub')
