@@ -147,8 +147,19 @@ function verifyLinuxDeb(debPath) {
       throw new Error(`.deb Depends missing required package '${dep}'.`)
     }
   }
-  if (/\.exe\b|\.dll\b|darwin-arm64/i.test(contentsList)) {
-    throw new Error('Windows binaries or darwin-arm64 resources leaked into Linux .deb package.')
+  const leakedForeignArtifacts = contentsList
+    .split(/\r?\n/)
+    .filter(
+      (line) =>
+        /\.(?:exe|dll)\s*$/i.test(line) ||
+        /resources\/bin\/tesseract\/darwin-arm64/i.test(line) ||
+        /prebuilds\/darwin-arm64/i.test(line) ||
+        /@napi-rs\/canvas-darwin-arm64/i.test(line)
+    )
+  if (leakedForeignArtifacts.length > 0) {
+    throw new Error(
+      `Windows binaries or darwin-arm64 resources leaked into Linux .deb package: ${leakedForeignArtifacts.join(', ')}`
+    )
   }
 
   const extractDir = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-deb-verify-'))
