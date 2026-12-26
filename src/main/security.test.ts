@@ -58,8 +58,17 @@ describe('Security: isTrustedRendererUrl', () => {
       expect(isTrustedRendererUrl(prodFileUrl, prodOptions)).toBe(true)
     })
 
-    it('accepts case-insensitive file URLs', () => {
-      expect(isTrustedRendererUrl(prodFileUrl.toUpperCase(), prodOptions)).toBe(true)
+    it('accepts case-insensitive file URLs on Windows and macOS, but enforces exact case on Linux', () => {
+      expect(
+        isTrustedRendererUrl(prodFileUrl.toUpperCase(), { ...prodOptions, platform: 'win32' })
+      ).toBe(true)
+      expect(
+        isTrustedRendererUrl(prodFileUrl.toUpperCase(), { ...prodOptions, platform: 'darwin' })
+      ).toBe(true)
+      expect(isTrustedRendererUrl(prodFileUrl, { ...prodOptions, platform: 'linux' })).toBe(true)
+      expect(
+        isTrustedRendererUrl(prodFileUrl.toUpperCase(), { ...prodOptions, platform: 'linux' })
+      ).toBe(false)
     })
 
     it('accepts production file URLs containing hash routes', () => {

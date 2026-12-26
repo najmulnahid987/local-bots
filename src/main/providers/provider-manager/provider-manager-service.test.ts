@@ -736,4 +736,143 @@ describe('ProviderManagerService (Phase 3 Step 3.7A)', () => {
     expect(models.length).toBeGreaterThan(0)
     expect(models.every((m) => m.providerId === 'google')).toBe(true)
   })
+
+  // 32. Reports cross-platform storage status and blocks cloud BYOK when Linux basic_text is active
+  it('32. fails closed for cloud BYOK when Linux basic_text is selected while keeping local Ollama usable', async () => {
+    const linuxAdapter: ISafeStorageAdapter = {
+      isAsyncEncryptionAvailable: async () => true,
+      encryptStringAsync: async (s) => Buffer.from(`enc:${s}`),
+      decryptStringAsync: async (b) => ({
+        shouldReEncrypt: false,
+        result: b.toString('utf8').replace(/^enc:/, '')
+      }),
+      getSelectedStorageBackend: () => 'basic_text'
+    }
+    const linuxVault = new CredentialVault({
+      vaultDir: tempVaultDir,
+      safeStorage: linuxAdapter,
+      platform: 'linux'
+    })
+    const mockOllama: ProviderAdapter = {
+      providerId: 'ollama',
+      testConnection: vi.fn(),
+      testEndpointConnection: vi.fn().mockResolvedValue({
+        success: true,
+        latencyMs: 5,
+        testedModelId: '',
+        availableModels: ['llama3.2:latest']
+      }),
+      generateText: vi.fn().mockResolvedValue({
+        text: 'Local Ollama works without keyring',
+        finishReason: 'stop',
+        usage: { promptTokens: 5, completionTokens: 7, totalTokens: 12 }
+      }),
+      streamText: vi.fn()
+    }
+    const linuxService = new ProviderManagerService({
+      credentialVault: linuxVault,
+      connectionRepo,
+      adapters: {
+        openai: mockOpenAI,
+        anthropic: mockAnthropic,
+        google: mockGoogle,
+        ollama: mockOllama
+      }
+    })
+
+    const status = await linuxService.getCredentialStorageStatus()
+    expect(status.available).toBe(false)
+    expect(status.state).toBe('basic_text_rejected')
+    expect(status.isWeakFallbackRejected).toBe(true)
+    expect(status.localOllamaAvailable).toBe(true)
+
+    await expect(
+      linuxService.createConnection({
+        providerId: 'openai',
+        label: 'Blocked Cloud Key',
+        apiKey: 'sk-proj-should-not-persist'
+      })
+    ).rejects.toThrow(/basic_text/i)
+
+    // Ensure no cloud connection or .enc file was written
+    expect(connectionRepo.list()).toHaveLength(0)
+    const vaultFiles = fs.readdirSync(tempVaultDir).filter((f) => f.endsWith('.enc'))
+    expect(vaultFiles).toHaveLength(0)
+
+    // Local Ollama connection and generation still work without any keyring!
+    const ollamaConn = await linuxService.createConnection({
+      providerId: 'ollama',
+      label: 'Local Ollama No Keyring'
+    })
+    expect(ollamaConn.providerId).toBe('ollama')
+    expect(ollamaConn.authMode).toBe('none')
+    const genRes = await linuxService.generateText(ollamaConn.id, 'llama3.2:latest', {
+      messages: [{ role: 'user', content: 'Hi' }]
+    })
+    expect(genRes.text).toBe('Local Ollama works without keyring')
+  })
+
+  // 33. Simulated restart persistence, update, revocation, and preservation on locked keyring
+  it('33. preserves BYOK credentials across simulated restart and preserves encrypted files if keyring locks', async () => {
+    let keyringAvailable = true
+    const sharedAdapter = new TestSafeStorageAdapter()
+    const lockingAdapter: ISafeStorageAdapter = {
+      isAsyncEncryptionAvailable: async () => keyringAvailable,
+      encryptStringAsync: (s) => sharedAdapter.encryptStringAsync(s),
+      decryptStringAsync: (b) => sharedAdapter.decryptStringAsync(b),
+      getSelectedStorageBackend: () => 'gnome_libsecret'
+    }
+
+    const vault1 = new CredentialVault({
+      vaultDir: tempVaultDir,
+      safeStorage: lockingAdapter,
+      platform: 'linux'
+    })
+    const svc1 = new ProviderManagerService({
+      credentialVault: vault1,
+      connectionRepo,
+      adapters: { openai: mockOpenAI, anthropic: mockAnthropic, google: mockGoogle }
+    })
+
+    const created = await svc1.createConnection({
+      providerId: 'openai',
+      label: 'Persistent Key',
+      apiKey: 'sk-persist-across-restart'
+    })
+    const vaultFilesBefore = fs.readdirSync(tempVaultDir).filter((f) => f.endsWith('.enc'))
+    expect(vaultFilesBefore).toHaveLength(1)
+
+    // Simulated restart: fresh CredentialVault & ProviderManagerService on same SQLite & vaultDir
+    const vault2 = new CredentialVault({
+      vaultDir: tempVaultDir,
+      safeStorage: lockingAdapter,
+      platform: 'linux'
+    })
+    const svc2 = new ProviderManagerService({
+      credentialVault: vault2,
+      connectionRepo,
+      adapters: { openai: mockOpenAI, anthropic: mockAnthropic, google: mockGoogle }
+    })
+    await svc2.initialize()
+
+    const testAfterRestart = await svc2.testConnection(created.id)
+    expect(testAfterRestart.success).toBe(true)
+
+    // Simulate keyring locking: retrieval must fail closed WITHOUT deleting the .enc file
+    keyringAvailable = false
+    await expect(
+      svc2.generateText(created.id, 'gpt-6-luna', {
+        messages: [{ role: 'user', content: 'hello' }]
+      })
+    ).rejects.toThrow(/locked or inaccessible/i)
+    expect(fs.readdirSync(tempVaultDir).filter((f) => f.endsWith('.enc'))).toEqual(vaultFilesBefore)
+
+    // Unlock keyring -> update & revoke cleanly
+    keyringAvailable = true
+    await svc2.replaceCredential(created.id, 'sk-updated-after-unlock')
+    const removed = await svc2.removeConnection(created.id)
+    expect(removed.success).toBe(true)
+    expect(removed.credentialCleaned).toBe(true)
+    expect(fs.readdirSync(tempVaultDir).filter((f) => f.endsWith('.enc'))).toHaveLength(0)
+  })
 })

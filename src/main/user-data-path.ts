@@ -1,5 +1,5 @@
-import fs from 'node:fs'
 import path from 'node:path'
+import { ensureSecureDirectorySync } from './platform'
 
 export const ORBIT_APP_ID = 'com.orbit.app'
 export const ORBIT_PRODUCT_NAME = 'Orbit'
@@ -40,8 +40,10 @@ export function hasExplicitUserDataDirSwitch(
 }
 
 /**
- * Resolves the stable legacy userData directory under the OS appData root
- * (`%APPDATA%\local-first-ai-workspace` on Windows).
+ * Resolves the stable legacy userData directory under the OS appData root:
+ * - Windows: `%APPDATA%\local-first-ai-workspace`
+ * - macOS: `~/Library/Application Support/local-first-ai-workspace`
+ * - Linux: `$XDG_CONFIG_HOME/local-first-ai-workspace` (or `~/.config/local-first-ai-workspace`)
  */
 export function resolveLegacyUserDataPath(appInstance: Pick<UserDataAppLike, 'getPath'>): string {
   const appDataDir = appInstance.getPath('appData')
@@ -73,8 +75,11 @@ export function configureLegacyCompatibleUserDataPath(
   }
 
   const targetUserDataPath = resolveLegacyUserDataPath(appInstance)
-  const mkdirFn = options.mkdirSync ?? fs.mkdirSync
-  mkdirFn(targetUserDataPath, { recursive: true })
+  if (options.mkdirSync) {
+    options.mkdirSync(targetUserDataPath, { recursive: true })
+  } else {
+    ensureSecureDirectorySync(targetUserDataPath)
+  }
   appInstance.setPath('userData', targetUserDataPath)
 
   return {

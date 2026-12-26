@@ -114,6 +114,10 @@ class TestSafeStorageAdapter implements ISafeStorageAdapter {
     const decrypted = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8')
     return { result: decrypted, shouldReEncrypt: false }
   }
+
+  public getSelectedStorageBackend(): LinuxStorageBackend {
+    return this.backend
+  }
 }
 
 // In-memory mock for Electron MessagePortMain
@@ -507,6 +511,7 @@ describe('Phase 3 Step 3.7B: Secure IPC Bridge & Preload Integration', () => {
 
     expect(exposedMethods).toEqual([
       'getCatalog',
+      'getCredentialStorageStatus',
       'listConnections',
       'getAvailableModels',
       'testDraftConnection',
@@ -1143,5 +1148,21 @@ describe('Phase 3 Step 3.7B: Secure IPC Bridge & Preload Integration', () => {
       expect(serialized).not.toContain(secretKey)
       expect(serialized).not.toContain('cred_')
     }
+  })
+
+  it('41. exposes credential storage availability status via IPC and typed preload bridge', async () => {
+    const mockIpc = {
+      invoke: vi.fn((channel: string, ...args: unknown[]) => invokeHandler(channel, ...args)),
+      on: vi.fn(),
+      removeListener: vi.fn()
+    } as unknown as typeof import('electron').ipcRenderer
+
+    const bridge = createProvidersApi(mockIpc)
+    const status = await bridge.getCredentialStorageStatus!()
+
+    expect(status.available).toBe(true)
+    expect(status.state).toBe('available')
+    expect(status.backend).toBe('gnome_libsecret')
+    expect(status.localOllamaAvailable).toBe(true)
   })
 })

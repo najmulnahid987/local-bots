@@ -9,6 +9,7 @@ export const IPC_CHANNELS = {
 
 export const PROVIDER_IPC_CHANNELS = {
   GET_CATALOG: 'provider:get-catalog',
+  GET_CREDENTIAL_STORAGE_STATUS: 'provider:get-credential-storage-status',
   LIST_CONNECTIONS: 'provider:list-connections',
   TEST_DRAFT_CONNECTION: 'provider:test-draft-connection',
   CREATE_CONNECTION: 'provider:create-connection',

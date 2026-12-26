@@ -1,5 +1,5 @@
 import {
-  OLLAMA_WINDOWS_DOWNLOAD_URL,
+  getOfficialOllamaDownloadUrl,
   type OllamaInstallationDto,
   type OllamaModelDiscoveryResultDto,
   type OllamaOpenDownloadResultDto,
@@ -8,6 +8,7 @@ import {
   type OllamaServerHealthDto,
   type OllamaStartResultDto
 } from '../../../shared/ollama-runtime'
+import { resolvePlatformTarget } from '../../platform'
 import type { ModelDescriptorDto } from '../../../shared/providers'
 import type { ModelDescriptor } from '../types'
 import type { ProviderManagerService } from '../provider-manager/provider-manager-service'
@@ -142,10 +143,32 @@ export class OllamaRuntimeService {
 
   public async detectRuntime(signal?: AbortSignal): Promise<OllamaRuntimeStatusDto> {
     const platform = this.platformProbe.platform
-    const platformSupported = platform === 'win32'
+    const inferredArch =
+      platform !== process.platform ? (platform === 'darwin' ? 'arm64' : 'x64') : process.arch
+    const architecture = this.platformProbe.architecture ?? inferredArch
+    const platformTarget = resolvePlatformTarget(
+      platform as NodeJS.Platform,
+      architecture as NodeJS.Architecture
+    )
+    const platformSupported = platformTarget !== 'unsupported'
 
     // 1. Always check whether a compatible Ollama server is already responding first
     const serverHealth = await this.adapter.checkServerHealth(this.endpointUrl, signal)
+
+    // 1b. Non-blocking model presence check when server responds so runtime status reflects empty vs populated
+    let modelsState: OllamaRuntimeStatusDto['modelsState'] = serverHealth.reachable
+      ? 'unknown'
+      : undefined
+    let installedModelCount: number | undefined
+    if (serverHealth.reachable && typeof this.adapter.listInstalledModelIds === 'function') {
+      try {
+        const ids = await this.adapter.listInstalledModelIds(this.endpointUrl, signal)
+        installedModelCount = ids.length
+        modelsState = ids.length > 0 ? 'has_models' : 'empty'
+      } catch {
+        modelsState = 'unknown'
+      }
+    }
 
     // 2. Separately probe installation location without letting probe failures block a running server
     let installation: OllamaInstallationDto
@@ -171,6 +194,7 @@ export class OllamaRuntimeService {
     let phase: OllamaRuntimeStatusDto['phase']
     let message: string
     let troubleshootingSteps: string[] = []
+    const officialUrl = getOfficialOllamaDownloadUrl(platform)
 
     if (serverHealth.reachable) {
       classification = 'running'
@@ -178,6 +202,14 @@ export class OllamaRuntimeService {
       message = installation.detected
         ? `Ollama server is running (v${serverHealth.version}).`
         : `Ollama server is running (v${serverHealth.version}), though its executable path could not be located.`
+    } else if (!platformSupported) {
+      classification = installation.detected ? 'installed_but_unmanageable' : 'not_installed'
+      phase = 'ollama_unavailable'
+      message = `Platform target '${platform}-${architecture}' is not supported by Orbit Local AI (supported: Windows x64, macOS Apple Silicon arm64, Linux x64).`
+      troubleshootingSteps = [
+        `Start a local Ollama server manually on ${this.endpointUrl} if available on your machine, or use BYOK cloud providers in Settings.`,
+        `Official documentation: ${officialUrl}`
+      ]
     } else if (serverHealth.state === 'incompatible' || serverHealth.state === 'invalid_response') {
       classification = 'detection_error'
       phase = 'startup_failed'
@@ -185,50 +217,98 @@ export class OllamaRuntimeService {
         serverHealth.error?.message ??
         'A local service responded on port 11434, but it is not a compatible Ollama server.'
       troubleshootingSteps = [
-        'Verify that port 11434 is not occupied by another application.',
-        'Restart Ollama from the Windows Start menu or system tray and try again.'
+        `Verify that ${this.endpointUrl} is not occupied by another application.`,
+        platform === 'darwin'
+          ? 'Restart Ollama.app from Applications and try again.'
+          : platform === 'linux'
+            ? 'Check local Ollama service logs (e.g., journalctl -u ollama) and retry.'
+            : 'Restart Ollama from the Windows Start menu or system tray and try again.'
       ]
     } else if (detectionErrorMsg) {
       classification = 'detection_error'
       phase = 'ollama_unavailable'
       message = detectionErrorMsg
       troubleshootingSteps = [
-        'Ensure your user account has read access to %LOCALAPPDATA%\\Programs\\Ollama.',
+        platform === 'darwin'
+          ? 'Ensure your user account can read /Applications/Ollama.app.'
+          : platform === 'linux'
+            ? 'Ensure your user account has read and execute access to /usr/local/bin/ollama or /usr/bin/ollama.'
+            : 'Ensure your user account has read access to %LOCALAPPDATA%\\Programs\\Ollama.',
         'If Ollama is already installed, launch Ollama manually and click Try again.'
       ]
     } else if (installation.detected && installation.launchable && platformSupported) {
       classification = 'installed_stopped'
       phase = 'ollama_detected'
       message = 'Ollama is installed, but its local AI server is not responding.'
-      troubleshootingSteps = [
-        'Click Start Ollama to open the local Ollama runtime.',
-        'Check %LOCALAPPDATA%\\Ollama\\server.log if Ollama fails to bind port 11434.',
-        'Ensure antivirus or firewall rules allow local loopback traffic on 127.0.0.1:11434.'
-      ]
+      if (platform === 'darwin') {
+        troubleshootingSteps = [
+          'Click Start Ollama to open /Applications/Ollama.app.',
+          'Check ~/.ollama/logs/server.log if Ollama fails to bind 127.0.0.1:11434.',
+          'Verify firewall or security settings allow local loopback connections on 127.0.0.1:11434.'
+        ]
+      } else if (platform === 'linux') {
+        troubleshootingSteps = [
+          'Click Start Ollama to start a user-managed `ollama serve` process, or run `ollama serve` in a terminal.',
+          'Verify no other local service occupies 127.0.0.1:11434.'
+        ]
+      } else {
+        troubleshootingSteps = [
+          'Click Start Ollama to open the local Ollama runtime.',
+          'Check %LOCALAPPDATA%\\Ollama\\server.log if Ollama fails to bind port 11434.',
+          'Ensure antivirus or firewall rules allow local loopback traffic on 127.0.0.1:11434.'
+        ]
+      }
     } else if (installation.detected) {
       classification = 'installed_but_unmanageable'
       phase = 'ollama_unavailable'
       message = installation.detail
-      troubleshootingSteps = [
-        platformSupported
-          ? 'Open Ollama manually from the Windows Start menu or reinstall from ollama.com.'
-          : `Start Ollama manually on ${platform}, then click Try again.`,
-        'Orbit will automatically connect as soon as http://127.0.0.1:11434 responds.'
-      ]
+      if (platform === 'linux' && installation.managedBySystemService) {
+        troubleshootingSteps = [
+          'Ollama is installed as a systemd service that is currently stopped.',
+          'Start it from a terminal with: sudo systemctl start ollama',
+          'Check service health with: systemctl status ollama',
+          `Orbit will connect automatically on ${this.endpointUrl} once the service is active.`
+        ]
+      } else if (platform === 'darwin') {
+        troubleshootingSteps = [
+          'Open /Applications/Ollama.app manually or verify its permissions (`chmod +x`), then click Try again.',
+          `Orbit will connect automatically as soon as ${this.endpointUrl} responds.`
+        ]
+      } else {
+        troubleshootingSteps = [
+          platform === 'win32'
+            ? 'Open Ollama manually from the Windows Start menu or reinstall from ollama.com.'
+            : `Start Ollama manually on ${platform}, then click Try again.`,
+          `Orbit will automatically connect as soon as ${this.endpointUrl} responds.`
+        ]
+      }
     } else {
       classification = 'not_installed'
       phase = 'ollama_unavailable'
       message = 'Ollama not detected.'
-      troubleshootingSteps = [
-        'Download and install Ollama from https://ollama.com/download/windows.',
-        'After installation finishes, return to Orbit and click Check again.'
-      ]
+      if (platform === 'darwin') {
+        troubleshootingSteps = [
+          'Download Ollama for macOS from https://ollama.com/download/mac and drag Ollama.app into /Applications.',
+          'Open Ollama.app once to initialize the local server, then return to Orbit and click Check again.'
+        ]
+      } else if (platform === 'linux') {
+        troubleshootingSteps = [
+          'Install Ollama for Linux using the official instructions at https://ollama.com/download/linux.',
+          'Once installed (either via systemd or standalone CLI), return to Orbit and click Check again.'
+        ]
+      } else {
+        troubleshootingSteps = [
+          'Download and install Ollama from https://ollama.com/download/windows.',
+          'After installation finishes, return to Orbit and click Check again.'
+        ]
+      }
     }
 
     const status: OllamaRuntimeStatusDto = {
       classification,
       phase,
       platform,
+      architecture,
       platformSupported,
       canManageRuntime:
         platformSupported &&
@@ -236,6 +316,8 @@ export class OllamaRuntimeService {
         installation.launchable &&
         !serverHealth.reachable,
       providerAvailable: serverHealth.reachable,
+      ...(modelsState ? { modelsState } : {}),
+      ...(installedModelCount !== undefined ? { installedModelCount } : {}),
       serverHealth,
       installation,
       message,
@@ -489,19 +571,20 @@ export class OllamaRuntimeService {
   }
 
   /**
-   * Opens only the official hardcoded Ollama Windows download page in the OS browser.
+   * Opens only the official hardcoded Ollama download page for the active platform in the OS browser.
    */
   public async openDownloadPage(): Promise<OllamaOpenDownloadResultDto> {
+    const targetUrl = getOfficialOllamaDownloadUrl(this.platformProbe.platform)
     try {
-      await this.openExternalUrl(OLLAMA_WINDOWS_DOWNLOAD_URL)
+      await this.openExternalUrl(targetUrl)
       return {
         opened: true,
-        url: OLLAMA_WINDOWS_DOWNLOAD_URL
+        url: targetUrl
       }
     } catch (err: unknown) {
       return {
         opened: false,
-        url: OLLAMA_WINDOWS_DOWNLOAD_URL,
+        url: targetUrl,
         errorMessage:
           err instanceof Error ? err.message : 'Unable to open official Ollama download page.'
       }
@@ -584,12 +667,14 @@ export class OllamaRuntimeService {
   }
 
   /**
-   * Cancels any active Orbit startup polling timers cleanly.
-   * Never stops or terminates the user's running Ollama application/server.
+   * Cancels active Orbit startup polling timers and terminates ONLY user-managed
+   * `ollama serve` child processes explicitly spawned by Orbit (never external desktop apps
+   * or systemd-managed services).
    */
   public dispose(): void {
     if (this.activeStartupController && !this.activeStartupController.signal.aborted) {
       this.activeStartupController.abort('Ollama runtime service disposed.')
     }
+    void this.platformProbe.stopOwnedProcesses?.()
   }
 }

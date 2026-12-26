@@ -279,4 +279,56 @@ describe('OllamaSetupGuide (Phase 14 Step 14.2)', () => {
     })
     expect(screen.getByTestId('btn-ollama-error-retry')).toBeTruthy()
   })
+
+  it('5. shows macOS and Linux platform-aware download and systemd guidance without Windows-only wording (Step 18.5)', async () => {
+    mockRuntimeApi.detectRuntime
+      .mockResolvedValueOnce(
+        makeStatus({
+          platform: 'darwin',
+          architecture: 'arm64',
+          classification: 'not_installed'
+        })
+      )
+      .mockResolvedValueOnce(
+        makeStatus({
+          platform: 'linux',
+          architecture: 'x64',
+          classification: 'installed_but_unmanageable',
+          phase: 'ollama_detected',
+          canManageRuntime: false,
+          installation: {
+            detected: true,
+            launchable: false,
+            installKind: 'linux_systemd_service',
+            discoverySource: 'systemd',
+            managedBySystemService: true,
+            systemdService: {
+              present: true,
+              state: 'inactive',
+              scope: 'system',
+              unitPath: '/etc/systemd/system/ollama.service'
+            },
+            detail: 'Start with: sudo systemctl start ollama'
+          },
+          troubleshootingSteps: ['sudo systemctl start ollama']
+        })
+      )
+
+    render(<OllamaSetupGuide />)
+    await waitFor(() => {
+      expect(screen.getByTestId('ollama-not-installed-state')).toBeTruthy()
+    })
+    expect(screen.getByTestId('ollama-not-installed-state').textContent).toContain('macOS')
+    expect(screen.getByTestId('ollama-not-installed-state').textContent).toContain(
+      'https://ollama.com/download'
+    )
+
+    fireEvent.click(screen.getByTestId('btn-check-ollama-again'))
+    await waitFor(() => {
+      expect(screen.getByTestId('ollama-stopped-state')).toBeTruthy()
+    })
+    expect(screen.getByTestId('ollama-stopped-state').textContent).toContain(
+      'Linux systemd service'
+    )
+  })
 })

@@ -76,8 +76,18 @@ function formatInstallSummary(status: OllamaRuntimeStatusDto | null): string {
   switch (status.installation.installKind) {
     case 'windows_desktop_app':
       return 'Installed (Windows desktop app)'
+    case 'macos_desktop_app':
+      return 'Installed (macOS desktop app)'
+    case 'linux_systemd_service':
+      return status.installation.systemdService?.state === 'active'
+        ? 'Installed (Linux systemd service — active)'
+        : 'Installed (Linux systemd service — stopped)'
     case 'standalone_cli':
-      return 'Installed (Standalone service)'
+      return status.platform === 'linux'
+        ? 'Installed (Linux CLI)'
+        : status.platform === 'darwin'
+          ? 'Installed (macOS CLI)'
+          : 'Installed (Standalone service)'
     default:
       return 'Installed (Local runtime)'
   }
@@ -109,16 +119,34 @@ function getSuggestedNextAction(
   }
   switch (runtimeStatus.classification) {
     case 'not_installed':
-      return 'Download and install Ollama for Windows, then click Check Again.'
+      if (runtimeStatus.platform === 'darwin') {
+        return 'Download Ollama for macOS from https://ollama.com/download, drag it to Applications, and click Check Again.'
+      }
+      if (runtimeStatus.platform === 'linux') {
+        return 'Install Ollama for Linux using the official guide at https://ollama.com/download, then click Check Again.'
+      }
+      return 'Download and install Ollama for Windows from https://ollama.com/download, then click Check Again.'
     case 'installed_stopped':
-      return 'Click Start Ollama to launch the local Ollama service safely.'
+      return runtimeStatus.platform === 'darwin' &&
+        runtimeStatus.installation.installKind === 'macos_desktop_app'
+        ? 'Click Start Ollama to open Ollama.app safely.'
+        : 'Click Start Ollama to launch the local Ollama service safely.'
     case 'installed_but_unmanageable':
+      if (runtimeStatus.platform === 'linux' && runtimeStatus.installation.managedBySystemService) {
+        return 'Start the Ollama systemd service with "sudo systemctl start ollama", then click Retry Connection.'
+      }
+      if (runtimeStatus.platform === 'darwin') {
+        return 'Launch Ollama from /Applications/Ollama.app, then click Retry Connection.'
+      }
+      if (runtimeStatus.platform === 'linux') {
+        return 'Run "ollama serve" or start your local Ollama service, then click Retry Connection.'
+      }
       return 'Launch Ollama from your Start Menu or desktop tray, then click Retry Connection.'
     case 'detection_error':
       return 'Review troubleshooting guidance and click Retry Connection.'
     case 'running':
       if (installedList?.status === 'empty') {
-        return 'Install a recommended chat model below so Bots can run locally.'
+        return 'Install a recommended chat model below (or pull one with Ollama) so Bots can run locally.'
       }
       if (
         installedList?.status === 'server_unavailable' ||
@@ -848,8 +876,8 @@ export function OllamaSettingsSection({
           <h3 style={{ margin: 0, fontSize: '15px' }}>Local Endpoint &amp; Connection Settings</h3>
         </div>
         <p className="form-helper" style={{ margin: '0 0 10px 0' }}>
-          Validated local loopback endpoints only (<code>127.0.0.1</code>, <code>localhost</code>
-          , or <code>[::1]</code>).
+          Validated local loopback endpoints only (<code>127.0.0.1</code>, <code>localhost</code>,
+          or <code>[::1]</code>).
         </p>
 
         <div className="settings-metadata-list" style={{ marginBottom: '12px' }}>

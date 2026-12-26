@@ -757,4 +757,71 @@ describe('OllamaSettingsSection & Settings Navigation (Phase 14 Step 14.7)', () 
       expect(screen.getByText('OpenAI Key')).toBeTruthy()
     })
   })
+
+  it('5. displays macOS and Linux platform-aware installation summaries and guidance instead of Windows-only copy (Step 18.5)', async () => {
+    window.api = {
+      ping: vi.fn(),
+      providers: {} as unknown as (typeof window.api)['providers'],
+      knowledgeBases: {} as unknown as (typeof window.api)['knowledgeBases'],
+      ollamaRuntime: {
+        detectRuntime: vi.fn().mockResolvedValue(
+          makeRuntimeStatus({
+            classification: 'installed_but_unmanageable',
+            phase: 'ollama_unavailable',
+            platform: 'linux',
+            architecture: 'x64',
+            canManageRuntime: false,
+            providerAvailable: false,
+            serverHealth: {
+              reachable: false,
+              state: 'refused',
+              endpointUrl: 'http://127.0.0.1:11434',
+              latencyMs: 2
+            },
+            installation: {
+              detected: true,
+              launchable: false,
+              installKind: 'linux_systemd_service',
+              discoverySource: 'systemd',
+              managedBySystemService: true,
+              systemdService: {
+                present: true,
+                state: 'inactive',
+                scope: 'system',
+                unitPath: '/etc/systemd/system/ollama.service'
+              },
+              detail: 'Detected systemd-managed Ollama service (stopped).'
+            },
+            troubleshootingSteps: ['Start it with: sudo systemctl start ollama']
+          })
+        ),
+        getStatus: vi.fn(),
+        checkHealth: vi.fn(),
+        startRuntime: vi.fn(),
+        onStartupProgress: vi.fn(() => vi.fn()),
+        openDownloadPage: vi.fn(),
+        connectAndDiscoverModels: vi.fn(),
+        getHardwareProfile: vi.fn(),
+        getRecommendations: vi.fn().mockResolvedValue(makeRecommendations([])),
+        getEndpoint: vi.fn().mockResolvedValue({
+          endpointUrl: 'http://127.0.0.1:11434',
+          defaultEndpointUrl: 'http://127.0.0.1:11434',
+          isDefault: true
+        }),
+        updateEndpoint: vi.fn()
+      }
+    }
+
+    render(<OllamaSettingsSection />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ollama-runtime-install-status').textContent).toContain(
+        'Linux systemd service'
+      )
+    })
+    expect(screen.getByTestId('ollama-diag-next-action').textContent).toContain(
+      'sudo systemctl start ollama'
+    )
+    expect(screen.getByTestId('ollama-diag-next-action').textContent).not.toContain('Start Menu')
+  })
 })

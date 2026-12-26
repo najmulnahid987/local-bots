@@ -3,6 +3,12 @@
  * Main-process only: never expose raw keys, decrypted secrets, or vault handles to Renderer.
  */
 
+import type {
+  CredentialBackendId,
+  CredentialStorageState,
+  CredentialStorageStatusDto
+} from '../../../shared/providers'
+
 /**
  * Opaque credential reference format: cred_<uuidv4>
  * Example: cred_550e8400-e29b-41d4-a716-446655440000
@@ -30,17 +36,22 @@ export function isValidCredentialRef(ref: unknown): ref is CredentialRef {
 export type LinuxStorageBackend =
   'basic_text' | 'gnome_libsecret' | 'kwallet' | 'kwallet5' | 'kwallet6' | 'unknown'
 
+export type { CredentialBackendId, CredentialStorageState, CredentialStorageStatusDto }
+
 /**
  * Detailed platform encryption availability status.
  */
 export interface EncryptionAvailabilityResult {
   readonly available: boolean
+  readonly state: CredentialStorageState
   readonly platform: NodeJS.Platform
-  readonly backend?: LinuxStorageBackend
+  readonly backend: CredentialBackendId
   readonly reason?:
+    | 'APP_INITIALIZING'
     | 'ASYNC_ENCRYPTION_UNAVAILABLE'
-    | 'SYNC_ENCRYPTION_UNAVAILABLE'
     | 'LINUX_WEAK_BACKEND_REJECTED'
+    | 'LINUX_KEYRING_LOCKED'
+    | 'UNKNOWN_BACKEND_REJECTED'
     | 'ENCRYPTION_INITIALIZATION_FAILED'
 }
 
@@ -53,12 +64,12 @@ export interface SafeStorageDecryptionResult {
 }
 
 /**
- * Abstraction layer for Electron safeStorage operations.
- * Allows dependency injection for automated testing and runtime decoupling.
+ * Abstraction layer for Electron asynchronous safeStorage operations.
+ * Synchronous Electron safeStorage APIs are deprecated and intentionally excluded.
  */
 export interface ISafeStorageAdapter {
+  isAppReady?(): boolean
   isAsyncEncryptionAvailable(): Promise<boolean>
-  isEncryptionAvailable?(): boolean
   encryptStringAsync(plainText: string): Promise<Buffer>
   decryptStringAsync(encrypted: Buffer): Promise<SafeStorageDecryptionResult>
   getSelectedStorageBackend?(): LinuxStorageBackend

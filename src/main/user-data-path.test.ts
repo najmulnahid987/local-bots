@@ -31,10 +31,6 @@ class InMemoryTestSafeStorageAdapter implements ISafeStorageAdapter {
     return true
   }
 
-  public isEncryptionAvailable(): boolean {
-    return true
-  }
-
   public async encryptStringAsync(plainText: string): Promise<Buffer> {
     const iv = crypto.randomBytes(12)
     const cipher = crypto.createCipheriv('aes-256-gcm', this.key, iv)
@@ -295,5 +291,20 @@ describe('Orbit Identity & Legacy User Data Path Alignment (Step 17.2.1)', () =>
     const newCredRef = await vaultAfter.store('sk-new-orbit-key-67890')
     expect(await vaultAfter.retrieve(newCredRef)).toBe('sk-new-orbit-key-67890')
     expect(fs.existsSync(path.join(credsDir, `${newCredRef}.enc`))).toBe(true)
+  })
+
+  it('7. resolves legacy userData paths cleanly under macOS and Linux appData directories', () => {
+    const macAppData = '/Users/tester/Library/Application Support'
+    const macApp = createFakeElectronApp(
+      macAppData,
+      '/Users/tester/Library/Application Support/Orbit'
+    )
+    expect(resolveLegacyUserDataPath(macApp)).toBe(path.join(macAppData, LEGACY_USER_DATA_DIR_NAME))
+
+    const linuxAppData = '/home/tester/.config'
+    const linuxApp = createFakeElectronApp(linuxAppData, '/home/tester/.config/Orbit')
+    expect(resolveLegacyUserDataPath(linuxApp)).toBe(
+      path.join(linuxAppData, LEGACY_USER_DATA_DIR_NAME)
+    )
   })
 })

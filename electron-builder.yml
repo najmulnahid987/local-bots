@@ -2,22 +2,10 @@ appId: com.orbit.app
 productName: Orbit
 directories:
   buildResources: build
-files:
-  - 'out/**/*'
-  - 'resources/icon.png'
-  - 'package.json'
-  - '!**/node_modules/better-sqlite3/prebuilds/darwin-*'
-  - '!**/node_modules/better-sqlite3/prebuilds/darwin-*/**'
-  - '!**/node_modules/better-sqlite3/prebuilds/linux*'
-  - '!**/node_modules/better-sqlite3/prebuilds/linux*/**'
-  - '!**/node_modules/better-sqlite3/prebuilds/win32-arm64*'
-  - '!**/node_modules/better-sqlite3/prebuilds/win32-arm64*/**'
 asarUnpack:
-  - '**/node_modules/better-sqlite3/**'
-  - '**/node_modules/@napi-rs/canvas*/**'
+  - "**/node_modules/better-sqlite3/**"
+  - "**/node_modules/@napi-rs/canvas*/**"
 extraResources:
-  - from: resources/bin
-    to: bin
   - from: resources/tessdata
     to: tessdata
   - from: resources/licenses
@@ -28,6 +16,31 @@ win:
     - target: nsis
       arch:
         - x64
+  files:
+    - "out/**/*"
+    - "resources/icon.png"
+    - "package.json"
+    - "!**/node_modules/better-sqlite3/prebuilds/darwin-*"
+    - "!**/node_modules/better-sqlite3/prebuilds/darwin-*/**"
+    - "!**/node_modules/better-sqlite3/prebuilds/linux*"
+    - "!**/node_modules/better-sqlite3/prebuilds/linux*/**"
+    - "!**/node_modules/better-sqlite3/prebuilds/win32-arm64*"
+    - "!**/node_modules/better-sqlite3/prebuilds/win32-arm64*/**"
+    - "!**/node_modules/@napi-rs/canvas-darwin-*"
+    - "!**/node_modules/@napi-rs/canvas-darwin-*/**"
+    - "!**/node_modules/@napi-rs/canvas-linux-*"
+    - "!**/node_modules/@napi-rs/canvas-linux-*/**"
+    - "!**/node_modules/@napi-rs/canvas-win32-arm64*"
+    - "!**/node_modules/@napi-rs/canvas-win32-arm64*/**"
+    - "!**/node_modules/@napi-rs/canvas-android-*"
+    - "!**/node_modules/@napi-rs/canvas-android-*/**"
+  extraResources:
+    - from: resources/bin
+      to: bin
+      filter:
+        - "**/*"
+        - "!**/darwin-arm64/**"
+        - "!**/linux-x64/**"
 nsis:
   oneClick: false
   perMachine: false
@@ -41,23 +54,92 @@ nsis:
   runAfterFinish: true
   artifactName: Orbit-${version}-win-x64-setup.${ext}
 mac:
+  category: public.app-category.productivity
+  icon: build/icon.icns
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
-  extendInfo:
-    - NSCameraUsageDescription: Application requests access to the device's camera.
-    - NSMicrophoneUsageDescription: Application requests access to the device's microphone.
-    - NSDocumentsFolderUsageDescription: Application requests access to the user's Documents folder.
-    - NSDownloadsFolderUsageDescription: Application requests access to the user's Downloads folder.
-  notarize: false
-dmg:
-  artifactName: ${name}-${version}.${ext}
-linux:
   target:
-    - AppImage
-    - snap
-    - deb
-  # Placeholder template metadata; replace before Linux .deb release
-  maintainer: electronjs.org
+    - target: dmg
+      arch:
+        - arm64
+  extendInfo:
+    NSDocumentsFolderUsageDescription: Orbit accesses documents only when you explicitly select files to import or grant temporary workspace folder access.
+    NSDownloadsFolderUsageDescription: Orbit accesses downloads only when you explicitly select files to import or save exported archives and reports.
+  notarize: false
+  files:
+    - "out/**/*"
+    - "resources/icon.png"
+    - "package.json"
+    - "!**/node_modules/better-sqlite3/prebuilds/win32-*"
+    - "!**/node_modules/better-sqlite3/prebuilds/win32-*/**"
+    - "!**/node_modules/better-sqlite3/prebuilds/linux*"
+    - "!**/node_modules/better-sqlite3/prebuilds/linux*/**"
+    - "!**/node_modules/better-sqlite3/prebuilds/darwin-x64*"
+    - "!**/node_modules/better-sqlite3/prebuilds/darwin-x64*/**"
+    - "!**/node_modules/@napi-rs/canvas-win32-*"
+    - "!**/node_modules/@napi-rs/canvas-win32-*/**"
+    - "!**/node_modules/@napi-rs/canvas-linux-*"
+    - "!**/node_modules/@napi-rs/canvas-linux-*/**"
+    - "!**/node_modules/@napi-rs/canvas-darwin-x64*"
+    - "!**/node_modules/@napi-rs/canvas-darwin-x64*/**"
+    - "!**/node_modules/@napi-rs/canvas-android-*"
+    - "!**/node_modules/@napi-rs/canvas-android-*/**"
+  extraResources:
+    - from: resources/bin/tesseract/darwin-arm64
+      to: bin/tesseract/darwin-arm64
+dmg:
+  artifactName: Orbit-${version}-mac-${arch}.${ext}
+linux:
+  executableName: Orbit
+  icon: build/icon.png
+  target:
+    - target: deb
+      arch:
+        - x64
+  maintainer: Orbit Desktop <orbit@users.noreply.github.com>
   category: Utility
+  files:
+    - "out/**/*"
+    - "resources/icon.png"
+    - "package.json"
+    - "!**/node_modules/better-sqlite3/prebuilds/win32-*"
+    - "!**/node_modules/better-sqlite3/prebuilds/win32-*/**"
+    - "!**/node_modules/better-sqlite3/prebuilds/darwin-*"
+    - "!**/node_modules/better-sqlite3/prebuilds/darwin-*/**"
+    - "!**/node_modules/better-sqlite3/prebuilds/linux-arm64*"
+    - "!**/node_modules/better-sqlite3/prebuilds/linux-arm64*/**"
+    - "!**/node_modules/better-sqlite3/prebuilds/linuxmusl-*"
+    - "!**/node_modules/better-sqlite3/prebuilds/linuxmusl-*/**"
+    - "!**/node_modules/@napi-rs/canvas-win32-*"
+    - "!**/node_modules/@napi-rs/canvas-win32-*/**"
+    - "!**/node_modules/@napi-rs/canvas-darwin-*"
+    - "!**/node_modules/@napi-rs/canvas-darwin-*/**"
+    - "!**/node_modules/@napi-rs/canvas-linux-arm*"
+    - "!**/node_modules/@napi-rs/canvas-linux-arm*/**"
+    - "!**/node_modules/@napi-rs/canvas-linux-riscv64*"
+    - "!**/node_modules/@napi-rs/canvas-linux-riscv64*/**"
+    - "!**/node_modules/@napi-rs/canvas-linux-x64-musl*"
+    - "!**/node_modules/@napi-rs/canvas-linux-x64-musl*/**"
+    - "!**/node_modules/@napi-rs/canvas-android-*"
+    - "!**/node_modules/@napi-rs/canvas-android-*/**"
+deb:
+  packageName: orbit
+  artifactName: Orbit-${version}-linux-${arch}.${ext}
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - tesseract-ocr
+    - tesseract-ocr-eng
+    - tesseract-ocr-ben
 appImage:
-  artifactName: ${name}-${version}.${ext}
+  artifactName: Orbit-${version}-linux-${arch}.${ext}
 npmRebuild: false

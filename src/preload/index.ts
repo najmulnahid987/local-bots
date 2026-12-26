@@ -8,6 +8,7 @@ import {
   PingResponse,
   type ProviderApi,
   type ProviderCatalogDto,
+  type CredentialStorageStatusDto,
   type ModelDescriptorDto,
   type ProviderConnectionSummary,
   type ConnectionTestResult,
@@ -222,6 +223,14 @@ export function createProvidersApi(ipc: typeof ipcRenderer): ProviderApi {
     getCatalog: async (): Promise<ProviderCatalogDto> => {
       try {
         return await ipc.invoke(PROVIDER_IPC_CHANNELS.GET_CATALOG)
+      } catch (err) {
+        throw normalizeBridgeError(err)
+      }
+    },
+
+    getCredentialStorageStatus: async (): Promise<CredentialStorageStatusDto> => {
+      try {
+        return await ipc.invoke(PROVIDER_IPC_CHANNELS.GET_CREDENTIAL_STORAGE_STATUS)
       } catch (err) {
         throw normalizeBridgeError(err)
       }

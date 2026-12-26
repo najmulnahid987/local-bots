@@ -775,7 +775,14 @@ export class OllamaAdapter implements ProviderAdapter {
     _apiKey: string,
     signal?: AbortSignal
   ): Promise<readonly string[]> {
-    const baseUrl = this.resolveTargetBaseUrl(this.baseURL)
+    return this.listInstalledModelIds(this.baseURL, signal)
+  }
+
+  public async listInstalledModelIds(
+    endpointUrl: string = this.baseURL,
+    signal?: AbortSignal
+  ): Promise<readonly string[]> {
+    const baseUrl = this.resolveTargetBaseUrl(endpointUrl)
     try {
       const { data } = await this.fetchJson<unknown>(
         baseUrl,
