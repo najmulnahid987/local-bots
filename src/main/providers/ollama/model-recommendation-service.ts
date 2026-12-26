@@ -335,7 +335,7 @@ function evaluateResourceFit(params: {
       suggestedContextTokens: contextPick.suggestedTokens,
       contextGuidance: contextPick.guidance,
       estimatedRuntimeMemoryBytes,
-      reason: `Not recommended because the estimated memory requirement (~${formatGiB(estimatedRuntimeMemoryBytes)}) exceeds what is safely available on this computer after reserving memory for Windows.`,
+      reason: `Not recommended because the estimated memory requirement (~${formatGiB(estimatedRuntimeMemoryBytes)}) exceeds what is safely available on this computer after reserving memory for the operating system.`,
       warnings,
       executionModeEstimate
     }
@@ -410,6 +410,35 @@ function evaluateResourceFit(params: {
         'May be slower because parts of this model will offload from GPU VRAM into system RAM and CPU processing.',
       warnings,
       executionModeEstimate
+    }
+  }
+
+  // Apple Silicon / Unified memory path: shares fast unified RAM between CPU and GPU
+  const isAppleUnifiedArchitecture =
+    (hardware.platform === 'darwin' && hardware.architecture === 'arm64') ||
+    hardware.memory.isUnifiedMemory ||
+    hardware.gpus.some((g) => g.vendor === 'apple' && g.unifiedMemory)
+
+  if (isAppleUnifiedArchitecture) {
+    const unifiedHeadroom =
+      Math.min(safeTotalCeiling, effectiveAvailableCeiling) / estimatedRuntimeMemoryBytes
+    if (parameterBillions <= 9.5 && unifiedHeadroom >= 1.25) {
+      const verifiedMetal = hardware.gpus.some(
+        (g) => g.vendor === 'apple' && g.accelerationStatus === 'verified_by_runtime'
+      )
+      return {
+        suitability: confidence === 'low' ? 'suitable_slower' : 'recommended',
+        score: 76 - Math.round(parameterBillions) - (confidence === 'low' ? 6 : 0),
+        confidence,
+        suggestedContextTokens: contextPick.suggestedTokens,
+        contextGuidance: contextPick.guidance,
+        estimatedRuntimeMemoryBytes,
+        reason: verifiedMetal
+          ? 'Recommended: fits comfortably in Apple Silicon unified memory with verified GPU offloading.'
+          : 'Fits within your Apple Silicon unified system memory headroom (exact Metal acceleration is verified only when Ollama runs this model).',
+        warnings,
+        executionModeEstimate
+      }
     }
   }
 

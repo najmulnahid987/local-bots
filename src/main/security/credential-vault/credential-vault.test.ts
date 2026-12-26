@@ -26,8 +26,8 @@ import {
  */
 class TestSafeStorageAdapter implements ISafeStorageAdapter {
   private key = crypto.randomBytes(32)
+  public appReady = true
   public asyncAvailable = true
-  public syncAvailable = true
   public backend: LinuxStorageBackend = 'gnome_libsecret'
   public throwOnEncrypt = false
   public throwOnDecrypt = false
@@ -35,12 +35,12 @@ class TestSafeStorageAdapter implements ISafeStorageAdapter {
   public encryptCallCount = 0
   public decryptCallCount = 0
 
-  public async isAsyncEncryptionAvailable(): Promise<boolean> {
-    return this.asyncAvailable
+  public isAppReady(): boolean {
+    return this.appReady
   }
 
-  public isEncryptionAvailable(): boolean {
-    return this.syncAvailable
+  public async isAsyncEncryptionAvailable(): Promise<boolean> {
+    return this.asyncAvailable
   }
 
   public async encryptStringAsync(plainText: string): Promise<Buffer> {
@@ -425,5 +425,124 @@ describe('CredentialVault Foundation (Phase 3 Step 3.1)', () => {
     // In vitest Node environment (outside Electron executable), isAsync should safely be false without crashing
     expect(typeof isAsync).toBe('boolean')
     expect(defaultAdapter.getSelectedStorageBackend()).toBe('unknown')
+    expect(
+      (defaultAdapter as unknown as { isEncryptionAvailable?: unknown }).isEncryptionAvailable
+    ).toBeUndefined()
+  })
+
+  // Test 20: Cross-platform backend detection (Windows DPAPI, macOS Keychain, GNOME, KWallet)
+  it('20. accurately identifies Windows DPAPI, macOS Keychain, Linux GNOME Keyring, and KDE Wallet backends', async () => {
+    const winVault = new CredentialVault({
+      vaultDir: tempDir,
+      safeStorage: adapter,
+      platform: 'win32'
+    })
+    const winStatus = await winVault.getStorageStatus()
+    expect(winStatus.available).toBe(true)
+    expect(winStatus.state).toBe('available')
+    expect(winStatus.backend).toBe('dpapi')
+    expect(winStatus.localOllamaAvailable).toBe(true)
+
+    const macVault = new CredentialVault({
+      vaultDir: tempDir,
+      safeStorage: adapter,
+      platform: 'darwin'
+    })
+    const macStatus = await macVault.getStorageStatus()
+    expect(macStatus.available).toBe(true)
+    expect(macStatus.state).toBe('available')
+    expect(macStatus.backend).toBe('keychain')
+
+    for (const linuxBackend of ['gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6'] as const) {
+      adapter.backend = linuxBackend
+      adapter.asyncAvailable = true
+      const status = await vault.getStorageStatus()
+      expect(status.available).toBe(true)
+      expect(status.state).toBe('available')
+      expect(status.backend).toBe(linuxBackend)
+    }
+  })
+
+  // Test 21: Initializing, locked keyring, unknown backend, and macOS Keychain unavailable states
+  it('21. distinguishes initializing, locked Linux keyring, unknown backend, and unavailable macOS Keychain', async () => {
+    adapter.appReady = false
+    const initStatus = await vault.getStorageStatus()
+    expect(initStatus.available).toBe(false)
+    expect(initStatus.state).toBe('initializing')
+
+    adapter.appReady = true
+    adapter.backend = 'kwallet6'
+    adapter.asyncAvailable = false
+    const lockedStatus = await vault.getStorageStatus()
+    expect(lockedStatus.available).toBe(false)
+    expect(lockedStatus.state).toBe('linux_keyring_locked')
+    expect(lockedStatus.guidance).toContain('Unlock your GNOME Keyring or KDE Wallet')
+
+    adapter.backend = 'unknown'
+    adapter.asyncAvailable = true
+    const unknownStatus = await vault.getStorageStatus()
+    expect(unknownStatus.available).toBe(false)
+    expect(unknownStatus.state).toBe('unknown_backend')
+    await expect(vault.store('sk-unknown-backend')).rejects.toThrow(EncryptionUnavailableError)
+
+    adapter.asyncAvailable = false
+    const macVault = new CredentialVault({
+      vaultDir: tempDir,
+      safeStorage: adapter,
+      platform: 'darwin'
+    })
+    const macStatus = await macVault.getStorageStatus()
+    expect(macStatus.available).toBe(false)
+    expect(macStatus.state).toBe('unavailable')
+    expect(macStatus.backend).toBe('keychain')
+    expect(macStatus.guidance).toContain('Keychain')
+  })
+
+  // Test 22: Fail-closed retrieve and replace when basic_text or locked keyring occurs, preserving .enc file
+  it('22. rejects retrieve and replace when Linux falls back to basic_text or keyring locks, preserving encrypted files', async () => {
+    adapter.backend = 'gnome_libsecret'
+    adapter.asyncAvailable = true
+    const secret = 'sk-proj-preserve-across-keyring-loss'
+    const ref = await vault.store(secret)
+    const encPath = path.join(tempDir, `${ref}.enc`)
+    const originalCiphertext = await fs.promises.readFile(encPath)
+
+    // Switch to basic_text fallback
+    adapter.backend = 'basic_text'
+    const basicStatus = await vault.getStorageStatus()
+    expect(basicStatus.isWeakFallbackRejected).toBe(true)
+    expect(basicStatus.state).toBe('basic_text_rejected')
+
+    await expect(vault.retrieve(ref)).rejects.toThrow(LinuxWeakBackendRejectedError)
+    await expect(vault.replace(ref, 'sk-replacement')).rejects.toThrow(
+      LinuxWeakBackendRejectedError
+    )
+    expect(await fs.promises.readFile(encPath)).toEqual(originalCiphertext)
+
+    // Switch to locked keyring
+    adapter.backend = 'gnome_libsecret'
+    adapter.asyncAvailable = false
+    await expect(vault.retrieve(ref)).rejects.toThrow(EncryptionUnavailableError)
+    expect(await fs.promises.readFile(encPath)).toEqual(originalCiphertext)
+
+    // Unlock keyring -> original ciphertext still decrypts cleanly
+    adapter.asyncAvailable = true
+    expect(await vault.retrieve(ref)).toBe(secret)
+  })
+
+  // Test 23: Simulated restart persistence across new CredentialVault instances
+  it('23. preserves encrypted credentials across simulated restarts and supports rotation/revocation', async () => {
+    const ref = await vault.store('sk-proj-restart-persistence')
+
+    const restartedVault = new CredentialVault({
+      vaultDir: tempDir,
+      safeStorage: adapter,
+      platform: 'linux'
+    })
+    expect(await restartedVault.retrieve(ref)).toBe('sk-proj-restart-persistence')
+    await restartedVault.replace(ref, 'sk-proj-restart-updated')
+    expect(await restartedVault.retrieve(ref)).toBe('sk-proj-restart-updated')
+    await restartedVault.delete(ref)
+    await expect(restartedVault.retrieve(ref)).rejects.toThrow(CredentialNotFoundError)
   })
 })

@@ -178,19 +178,26 @@ function resolveGpuDeviceType(
 function normalizeGpuAdapter(
   raw: RawGpuProbeEntry,
   hasRuntimeVramEvidence: boolean,
-  totalSystemRamBytes: number | undefined
+  totalSystemRamBytes: number | undefined,
+  platform: string
 ): HardwareGpuDto {
   const vendor = resolveGpuVendor(raw)
-  const dedicatedMemoryBytes =
-    sanitizePositiveBytes(raw.nvidiaSmiMemoryTotalBytes) ??
-    sanitizePositiveBytes(raw.dedicatedMemoryBytes)
-  const deviceType = resolveGpuDeviceType(raw, vendor, dedicatedMemoryBytes)
+  const isAppleUnified = vendor === 'apple' || Boolean(raw.unifiedMemory)
+  // Apple Silicon GPUs share unified memory with the OS and CPU — never treat unified RAM as discrete VRAM.
+  const dedicatedMemoryBytes = isAppleUnified
+    ? undefined
+    : (sanitizePositiveBytes(raw.nvidiaSmiMemoryTotalBytes) ??
+      sanitizePositiveBytes(raw.dedicatedMemoryBytes))
+  const deviceType = isAppleUnified
+    ? 'integrated'
+    : resolveGpuDeviceType(raw, vendor, dedicatedMemoryBytes)
 
-  const sharedMemoryBytes =
-    sanitizePositiveBytes(raw.sharedMemoryBytes) ??
-    (deviceType === 'integrated' && typeof totalSystemRamBytes === 'number'
-      ? Math.floor(totalSystemRamBytes / 2)
-      : undefined)
+  const sharedMemoryBytes = isAppleUnified
+    ? (sanitizePositiveBytes(raw.sharedMemoryBytes) ?? totalSystemRamBytes)
+    : (sanitizePositiveBytes(raw.sharedMemoryBytes) ??
+      (deviceType === 'integrated' && typeof totalSystemRamBytes === 'number'
+        ? Math.floor(totalSystemRamBytes / 2)
+        : undefined))
 
   const driverVersion = raw.nvidiaSmiDriverVersion || raw.driverVersion
   let accelerationStatus: GpuAccelerationStatus = 'detected'
@@ -201,22 +208,39 @@ function normalizeGpuAdapter(
     notes.push('Virtual or basic display adapter does not provide hardware GPU acceleration.')
   } else if (hasRuntimeVramEvidence) {
     accelerationStatus = 'verified_by_runtime'
-    notes.push('Active Ollama runtime verified GPU VRAM offloading.')
+    notes.push(
+      isAppleUnified
+        ? 'Active Ollama runtime verified GPU acceleration using Apple unified memory.'
+        : 'Active Ollama runtime verified GPU VRAM offloading.'
+    )
+  } else if (isAppleUnified) {
+    // Do not assume Metal acceleration merely because an Apple GPU exists; keep status unknown until runtime evidence confirms.
+    accelerationStatus = 'unknown'
+    notes.push(
+      'Apple Silicon shares unified system memory across CPU and GPU (no separate discrete VRAM pool). Metal acceleration status remains unverified until confirmed by active Ollama runtime.'
+    )
   } else if (vendor === 'nvidia') {
     const numericDriver = parseNvidiaDriverNumericVersion(
       raw.nvidiaSmiDriverVersion,
       raw.driverVersion
     )
     if (numericDriver !== undefined) {
-      if (numericDriver >= MINIMUM_NVIDIA_WINDOWS_DRIVER) {
+      if (platform === 'win32') {
+        if (numericDriver >= MINIMUM_NVIDIA_WINDOWS_DRIVER) {
+          accelerationStatus = 'supported_by_ollama_docs'
+          notes.push(
+            `NVIDIA driver (${numericDriver.toFixed(2)}) meets Ollama Windows requirement (>= 551.61); CUDA compute >= 5.0 required.`
+          )
+        } else {
+          accelerationStatus = 'unsupported'
+          notes.push(
+            `Detected NVIDIA driver (${numericDriver.toFixed(2)}) is below Ollama Windows minimum (551.61). Update driver for CUDA acceleration.`
+          )
+        }
+      } else {
         accelerationStatus = 'supported_by_ollama_docs'
         notes.push(
-          `NVIDIA driver (${numericDriver.toFixed(2)}) meets Ollama Windows requirement (>= 551.61); CUDA compute >= 5.0 required.`
-        )
-      } else {
-        accelerationStatus = 'unsupported'
-        notes.push(
-          `Detected NVIDIA driver (${numericDriver.toFixed(2)}) is below Ollama Windows minimum (551.61). Update driver for CUDA acceleration.`
+          `NVIDIA driver (${numericDriver.toFixed(2)}) detected; CUDA acceleration depends on supported Linux driver/CUDA compatibility.`
         )
       }
     } else if (driverVersion) {
@@ -226,12 +250,12 @@ function normalizeGpuAdapter(
       )
     }
   } else if (vendor === 'amd') {
-    if (driverVersion) {
-      accelerationStatus = 'supported_by_ollama_docs'
+    if (driverVersion || dedicatedMemoryBytes !== undefined) {
+      accelerationStatus = driverVersion ? 'supported_by_ollama_docs' : 'detected'
       notes.push(
         deviceType === 'integrated'
-          ? 'AMD integrated Radeon graphics shares system RAM (UMA); Ollama may use Vulkan backend or fall back to CPU depending on model architecture.'
-          : 'AMD Radeon adapter detected with active driver; Ollama supports ROCm (supported architectures) and Vulkan fallback on Windows.'
+          ? 'AMD integrated Radeon graphics shares system RAM (UMA); Ollama may use Vulkan/ROCm backend or fall back to CPU depending on model architecture.'
+          : 'AMD Radeon adapter detected; Ollama supports ROCm (supported architectures) or Vulkan fallback depending on OS and driver support.'
       )
     } else {
       accelerationStatus = 'detected'
@@ -251,13 +275,15 @@ function normalizeGpuAdapter(
   }
 
   let confidence: HardwareConfidence = 'medium'
-  if (dedicatedMemoryBytes !== undefined && (driverVersion || raw.nvidiaSmiDriverVersion)) {
+  if (isAppleUnified) {
+    confidence = hasRuntimeVramEvidence || totalSystemRamBytes !== undefined ? 'medium' : 'low'
+  } else if (dedicatedMemoryBytes !== undefined && (driverVersion || raw.nvidiaSmiDriverVersion)) {
     confidence = 'high'
   } else if (dedicatedMemoryBytes === undefined && !driverVersion) {
     confidence = 'low'
   }
 
-  if (dedicatedMemoryBytes === undefined && deviceType !== 'virtual') {
+  if (dedicatedMemoryBytes === undefined && deviceType !== 'virtual' && !isAppleUnified) {
     notes.push('Dedicated GPU memory size could not be read automatically.')
   }
 
@@ -265,6 +291,7 @@ function normalizeGpuAdapter(
     name: raw.name.trim() || 'Unknown GPU Adapter',
     vendor,
     deviceType,
+    ...(isAppleUnified ? { unifiedMemory: true } : {}),
     ...(dedicatedMemoryBytes !== undefined ? { dedicatedMemoryBytes } : {}),
     ...(sharedMemoryBytes !== undefined ? { sharedMemoryBytes } : {}),
     ...(driverVersion ? { driverVersion } : {}),
@@ -280,22 +307,31 @@ function buildCompatibilitySummary(
   architecture: string,
   gpus: readonly HardwareGpuDto[]
 ): HardwareCompatibilitySummaryDto {
-  const is64Bit = architecture === 'x64' || architecture === 'arm64'
   let osCompatible = true
   let osCompatibilityNote: string
   if (platform === 'win32') {
-    if (!is64Bit) {
+    if (architecture !== 'x64') {
       osCompatible = false
-      osCompatibilityNote = 'Ollama Windows desktop runtime requires a 64-bit operating system.'
+      osCompatibilityNote = 'Orbit Windows Local AI requires a 64-bit x64 operating system.'
     } else {
       osCompatibilityNote = '64-bit Windows detected (Ollama documents Windows 10 22H2 or newer).'
     }
   } else if (platform === 'darwin') {
-    osCompatibilityNote =
-      'macOS detected. Hardware acceleration follows Apple Silicon / Metal support when running Ollama locally.'
+    if (architecture !== 'arm64') {
+      osCompatible = false
+      osCompatibilityNote = `macOS '${architecture}' detected; Orbit supports Apple Silicon (arm64) only.`
+    } else {
+      osCompatibilityNote =
+        'macOS Apple Silicon (arm64) detected with unified system memory architecture.'
+    }
   } else if (platform === 'linux') {
-    osCompatibilityNote =
-      'Linux detected. GPU inspection focuses on local CPU, RAM, and available model storage.'
+    if (architecture !== 'x64') {
+      osCompatible = false
+      osCompatibilityNote = `Linux '${architecture}' detected; Orbit currently targets Linux x64 (glibc).`
+    } else {
+      osCompatibilityNote =
+        'Linux x64 detected. Hardware probing inspects CPU, /proc/meminfo RAM, optional NVIDIA/AMD DRM metadata, and local model storage.'
+    }
   } else {
     osCompatible = false
     osCompatibilityNote = `Platform '${platform}' is not an officially supported Orbit desktop target.`
@@ -310,7 +346,7 @@ function buildCompatibilitySummary(
     unknown: 0
   }
 
-  let highest: GpuAccelerationStatus = gpus.length > 0 ? 'unknown' : 'unknown'
+  let highest: GpuAccelerationStatus = 'unknown'
   for (const gpu of gpus) {
     if (rank[gpu.accelerationStatus] > rank[highest]) {
       highest = gpu.accelerationStatus
@@ -321,6 +357,9 @@ function buildCompatibilitySummary(
     'GPU acceleration status could not be confirmed; recommendations conservatively plan for system RAM / CPU execution.'
   if (highest === 'verified_by_runtime') {
     accelerationSummary = 'GPU acceleration verified directly by the active Ollama runtime.'
+  } else if (gpus.some((g) => g.unifiedMemory && g.vendor === 'apple')) {
+    accelerationSummary =
+      'Apple Silicon unified memory GPU detected; Metal acceleration status is unknown until verified by a running Ollama model, so recommendations follow unified system memory headroom.'
   } else if (
     gpus.some(
       (g) => g.deviceType === 'discrete' && g.accelerationStatus === 'supported_by_ollama_docs'
@@ -510,8 +549,17 @@ export class HardwareDetectionService {
     )
 
     const gpus: HardwareGpuDto[] = snapshot.gpu.adapters.map((rawGpu) =>
-      normalizeGpuAdapter(rawGpu, hasRuntimeVramEvidence, totalBytes)
+      normalizeGpuAdapter(rawGpu, hasRuntimeVramEvidence, totalBytes, snapshot.platform)
     )
+
+    const isUnifiedPlatform =
+      (snapshot.platform === 'darwin' && snapshot.architecture === 'arm64') ||
+      gpus.some((g) => g.unifiedMemory)
+
+    const enrichedMemory: HardwareMemoryDto = {
+      ...memory,
+      ...(isUnifiedPlatform ? { isUnifiedMemory: true } : {})
+    }
 
     if (gpus.length === 0 && snapshot.gpu.failed) {
       warnings.push(
@@ -552,7 +600,7 @@ export class HardwareDetectionService {
         ...(logicalCores !== undefined ? { logicalCores } : {}),
         architecture: snapshot.architecture
       },
-      memory,
+      memory: enrichedMemory,
       gpus,
       storage,
       compatibility: buildCompatibilitySummary(snapshot.platform, snapshot.architecture, gpus),

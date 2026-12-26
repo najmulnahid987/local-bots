@@ -548,4 +548,106 @@ describe('OllamaRuntimeService & IPC Integration (Phase 14 Step 14.2)', () => {
       }
     }
   })
+
+  it('8. detects macOS arm64 & Linux x64 targets, empty vs populated modelsState, crash/reconnect, and platform download URLs (Step 18.5)', async () => {
+    const openSpy = vi.fn().mockResolvedValue(undefined)
+    const closedPort = await getUnusedPort()
+    const deadUrl = `http://127.0.0.1:${closedPort}`
+
+    // macOS Apple Silicon (darwin-arm64) -> supported, official mac download URL
+    const stopOwnedSpy = vi.fn().mockResolvedValue(undefined)
+    const macProbe: OllamaPlatformProbe = {
+      platform: 'darwin',
+      architecture: 'arm64',
+      detectInstallation: async () => ({
+        detected: true,
+        launchable: true,
+        installKind: 'macos_desktop_app',
+        discoverySource: 'standard_dir',
+        appBundlePath: '/Applications/Ollama.app',
+        executablePath: '/Applications/Ollama.app/Contents/MacOS/Ollama',
+        detail: 'Detected official macOS Ollama.app installation.'
+      }),
+      isProcessRunning: async () => false,
+      launchInstallation: async () => ({ spawned: true }),
+      stopOwnedProcesses: stopOwnedSpy
+    }
+
+    const macSvc = new OllamaRuntimeService({
+      endpointUrl: deadUrl,
+      adapter: new OllamaAdapter({ baseURL: deadUrl }),
+      platformProbe: macProbe,
+      openExternalUrl: openSpy
+    })
+    const macStatus = await macSvc.detectRuntime()
+    expect(macStatus.platformSupported).toBe(true)
+    expect(macStatus.canManageRuntime).toBe(true)
+    expect(macStatus.classification).toBe('installed_stopped')
+    expect(macStatus.troubleshootingSteps.some((s) => s.includes('/Applications/Ollama.app'))).toBe(
+      true
+    )
+    expect(await macSvc.openDownloadPage()).toEqual({
+      opened: true,
+      url: 'https://ollama.com/download/mac'
+    })
+    macSvc.dispose()
+    expect(stopOwnedSpy).toHaveBeenCalledTimes(1)
+
+    // Linux x64 with systemd stopped -> installed_but_unmanageable, suggests sudo systemctl start ollama (never calls sudo)
+    const linuxSystemdProbe: OllamaPlatformProbe = {
+      platform: 'linux',
+      architecture: 'x64',
+      detectInstallation: async () => ({
+        detected: true,
+        launchable: false,
+        installKind: 'linux_systemd_service',
+        discoverySource: 'systemd',
+        managedBySystemService: true,
+        systemdService: {
+          present: true,
+          state: 'inactive',
+          scope: 'system',
+          unitPath: '/etc/systemd/system/ollama.service'
+        },
+        detail: 'Detected systemd-managed Ollama service (stopped).'
+      }),
+      isProcessRunning: async () => false,
+      launchInstallation: async () => ({ spawned: false })
+    }
+
+    const linuxSvc = new OllamaRuntimeService({
+      endpointUrl: deadUrl,
+      adapter: new OllamaAdapter({ baseURL: deadUrl }),
+      platformProbe: linuxSystemdProbe,
+      openExternalUrl: openSpy
+    })
+    const linuxStatus = await linuxSvc.detectRuntime()
+    expect(linuxStatus.platformSupported).toBe(true)
+    expect(linuxStatus.classification).toBe('installed_but_unmanageable')
+    expect(linuxStatus.canManageRuntime).toBe(false)
+    expect(
+      linuxStatus.troubleshootingSteps.some((s) => s.includes('sudo systemctl start ollama'))
+    ).toBe(true)
+    expect(await linuxSvc.openDownloadPage()).toEqual({
+      opened: true,
+      url: 'https://ollama.com/download/linux'
+    })
+
+    // Running server reports modelsState ('has_models' vs 'empty') and recovers cleanly after restart
+    const liveSvc = new OllamaRuntimeService({
+      endpointUrl: baseURL,
+      adapter: new OllamaAdapter({ baseURL }),
+      platformProbe: macProbe
+    })
+    const hasModels = await liveSvc.detectRuntime()
+    expect(hasModels.classification).toBe('running')
+    expect(hasModels.modelsState).toBe('has_models')
+    expect(hasModels.installedModelCount).toBe(1)
+
+    serverMode = 'empty_tags'
+    const emptyModels = await liveSvc.detectRuntime()
+    expect(emptyModels.classification).toBe('running')
+    expect(emptyModels.modelsState).toBe('empty')
+    expect(emptyModels.installedModelCount).toBe(0)
+  })
 })

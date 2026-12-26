@@ -275,7 +275,14 @@ export class PdfOcrPipeline {
 
             // When native OCR engine is unavailable, never emit synthetic text!
             if (!this.ocrEngine.isAvailable) {
-              const ocrWarn = `Page ${pageNum}: Scanned content requires OCR, but native Tesseract OCR engine is unavailable.`
+              const runtimeResolution =
+                this.ocrEngine instanceof NativeTesseractEngine
+                  ? this.ocrEngine.resolveRuntime(this.config.language ?? OCR_DEFAULTS.LANGUAGE)
+                  : null
+              const remediationSuffix = runtimeResolution?.remediation
+                ? ` ${runtimeResolution.remediation}`
+                : ''
+              const ocrWarn = `Page ${pageNum}: Scanned content requires OCR, but native Tesseract OCR engine is unavailable.${remediationSuffix}`
               warnings.push(ocrWarn)
               finalSections.push({
                 text: `[Page ${pageNum}: Scanned content - OCR unavailable]`,
@@ -414,9 +421,22 @@ export class PdfOcrPipeline {
       )
       if (!hasAnyRealText) {
         if (!this.ocrEngine.isAvailable) {
+          const runtimeResolution =
+            this.ocrEngine instanceof NativeTesseractEngine
+              ? this.ocrEngine.resolveRuntime(this.config.language ?? OCR_DEFAULTS.LANGUAGE)
+              : null
+          const remediationSuffix = runtimeResolution?.remediation
+            ? ` ${runtimeResolution.remediation}`
+            : ''
           throw DocumentErrors.extractionOcrEngineUnavailable(
-            undefined,
-            'The document consists of scanned images, but native Tesseract OCR is unavailable on this system.'
+            runtimeResolution
+              ? {
+                  status: runtimeResolution.status,
+                  target: runtimeResolution.target,
+                  remediation: runtimeResolution.remediation
+                }
+              : undefined,
+            `The document consists of scanned images, but native Tesseract OCR is unavailable on this system.${remediationSuffix}`
           )
         }
         throw DocumentErrors.extractionNoTextContent(

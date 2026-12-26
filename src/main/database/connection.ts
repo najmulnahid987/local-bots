@@ -11,6 +11,7 @@ import {
   constants
 } from 'fs'
 import { randomUUID } from 'crypto'
+import { getPlatformCapabilities } from '../platform'
 
 export interface DatabaseInitResult {
   dbPath: string
@@ -356,8 +357,9 @@ export class DatabaseManager {
       `${normDbPath}-shm`,
       `${normDbPath}-journal`
     ]
+    const isCaseInsensitive = getPlatformCapabilities().isCaseInsensitiveFilesystem
     const isSameFile = (p1: string, p2: string): boolean =>
-      process.platform === 'win32' ? p1.toLowerCase() === p2.toLowerCase() : p1 === p2
+      isCaseInsensitive ? p1.toLowerCase() === p2.toLowerCase() : p1 === p2
 
     for (const forbidden of forbiddenPaths) {
       if (isSameFile(forbidden, normalizedDestination)) {

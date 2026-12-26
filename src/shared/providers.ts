@@ -55,6 +55,40 @@ export interface ModelPricingDto {
 export const PROVIDER_CONNECTION_STATUSES = ['active', 'revoked', 'error'] as const
 export type ProviderConnectionStatus = (typeof PROVIDER_CONNECTION_STATUSES)[number]
 
+export type CredentialStorageState =
+  | 'available'
+  | 'initializing'
+  | 'unavailable'
+  | 'basic_text_rejected'
+  | 'linux_keyring_unavailable'
+  | 'linux_keyring_locked'
+  | 'unknown_backend'
+
+export type CredentialBackendId =
+  | 'dpapi'
+  | 'keychain'
+  | 'gnome_libsecret'
+  | 'kwallet'
+  | 'kwallet5'
+  | 'kwallet6'
+  | 'basic_text'
+  | 'unknown'
+
+/**
+ * Cross-platform status and recovery guidance for OS-backed BYOK credential encryption.
+ * Local Ollama remains usable regardless of keyring state.
+ */
+export interface CredentialStorageStatusDto {
+  readonly available: boolean
+  readonly state: CredentialStorageState
+  readonly platform: string
+  readonly backend: CredentialBackendId
+  readonly isWeakFallbackRejected: boolean
+  readonly localOllamaAvailable: true
+  readonly summary: string
+  readonly guidance?: string
+}
+
 /**
  * Model capabilities supported natively by the provider's underlying model.
  */
@@ -317,7 +351,8 @@ export interface OllamaTestDraftConnectionInput {
 }
 
 export type TestDraftConnectionInput =
-  CloudTestDraftConnectionInput | OllamaTestDraftConnectionInput
+  | CloudTestDraftConnectionInput
+  | OllamaTestDraftConnectionInput
 
 export interface CloudCreateProviderConnectionInput {
   readonly providerId: CloudProviderId
@@ -335,7 +370,8 @@ export interface OllamaCreateProviderConnectionInput {
 }
 
 export type CreateProviderConnectionInput =
-  CloudCreateProviderConnectionInput | OllamaCreateProviderConnectionInput
+  | CloudCreateProviderConnectionInput
+  | OllamaCreateProviderConnectionInput
 
 export interface TestProviderConnectionInput {
   readonly connectionId: string
@@ -382,6 +418,7 @@ export interface StreamStartIpcPayload extends StreamTextInput {
 
 export interface ProviderApi {
   getCatalog(): Promise<ProviderCatalogDto>
+  getCredentialStorageStatus?(): Promise<CredentialStorageStatusDto>
   listConnections(): Promise<readonly ProviderConnectionSummary[]>
   getAvailableModels(input: { connectionId: string }): Promise<readonly ModelDescriptorDto[]>
   testDraftConnection(input: TestDraftConnectionInput): Promise<ConnectionTestResult>

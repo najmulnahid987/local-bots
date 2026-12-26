@@ -8,6 +8,7 @@ import { ReplaceProviderCredentialDialog } from './ReplaceProviderCredentialDial
 import { EditProviderLabelDialog } from './EditProviderLabelDialog'
 import { RemoveProviderConnectionDialog } from './RemoveProviderConnectionDialog'
 import type {
+  CredentialStorageStatusDto,
   ProviderCatalogDto,
   ProviderConnectionSummary,
   ProviderApi,
@@ -127,6 +128,15 @@ describe('Renderer: Provider Management Settings UI (Phase 3 Step 3.8)', () => {
   beforeEach(() => {
     mockProviderApi = {
       getCatalog: vi.fn().mockResolvedValue(mockCatalog),
+      getCredentialStorageStatus: vi.fn().mockResolvedValue({
+        available: true,
+        state: 'available',
+        platform: 'win32',
+        backend: 'dpapi',
+        isWeakFallbackRejected: false,
+        localOllamaAvailable: true,
+        summary: 'OS-backed credential encryption is active (Windows DPAPI).'
+      } satisfies CredentialStorageStatusDto),
       listConnections: vi.fn().mockResolvedValue(mockConnections),
       getAvailableModels: vi.fn().mockResolvedValue([]),
       testDraftConnection: vi.fn(),
@@ -1184,5 +1194,93 @@ describe('Renderer: Provider Management Settings UI (Phase 3 Step 3.8)', () => {
       label: 'My Local Ollama',
       modelId: undefined
     })
+  })
+
+  it('displays actionable Linux keyring warning when basic_text is rejected, supports retry, and keeps local Ollama available', async () => {
+    const blockedStatus: CredentialStorageStatusDto = {
+      available: false,
+      state: 'basic_text_rejected',
+      platform: 'linux',
+      backend: 'basic_text',
+      isWeakFallbackRejected: true,
+      localOllamaAvailable: true,
+      summary:
+        'Orbit detected an insecure plaintext fallback (basic_text) on Linux and blocked saving cloud API keys.',
+      guidance:
+        'Install and unlock a Secret Service keyring (such as GNOME Keyring / libsecret or KDE Wallet) in your desktop session, then click Retry Check. Local Ollama models remain usable without an API key or keyring.'
+    }
+    const availableStatus: CredentialStorageStatusDto = {
+      available: true,
+      state: 'available',
+      platform: 'linux',
+      backend: 'gnome_libsecret',
+      isWeakFallbackRejected: false,
+      localOllamaAvailable: true,
+      summary: 'OS-backed credential encryption is active (Linux GNOME Keyring / Secret Service).'
+    }
+
+    mockProviderApi
+      .getCredentialStorageStatus!.mockResolvedValueOnce(blockedStatus)
+      .mockResolvedValueOnce(availableStatus)
+
+    render(<ProviderConnectionsSection />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('credential-storage-warning')).toBeTruthy()
+    })
+
+    const warningEl = screen.getByTestId('credential-storage-warning')
+    expect(warningEl.textContent).toContain('Insecure Plaintext Keyring Blocked')
+    expect(warningEl.textContent).toContain('GNOME Keyring')
+    expect(warningEl.textContent).toContain('Local Ollama models remain usable')
+    expect(warningEl.textContent?.toLowerCase()).not.toContain('disable security')
+
+    // Retry Check updates banner once keyring becomes available
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('btn-retry-credential-storage'))
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('credential-storage-warning')).toBeNull()
+    })
+
+    // In AddProviderConnectionDialog: cloud save blocked when storage unavailable, Ollama remains allowed
+    const ollamaCatalog: ProviderCatalogDto = {
+      providers: [
+        ...mockCatalog.providers,
+        {
+          id: 'ollama',
+          displayName: 'Ollama (Local AI)',
+          description: 'Local Ollama runtime',
+          docUrl: 'https://docs.ollama.com/api',
+          isSupported: true,
+          defaultModelId: '',
+          authMode: 'none'
+        }
+      ],
+      models: mockCatalog.models
+    }
+
+    const onSuccess = vi.fn()
+    render(
+      <AddProviderConnectionDialog
+        isOpen={true}
+        catalog={ollamaCatalog}
+        credentialStorageStatus={blockedStatus}
+        onClose={vi.fn()}
+        onSuccess={onSuccess}
+      />
+    )
+
+    expect(screen.getByTestId('add-connection-storage-warning')).toBeTruthy()
+    expect((screen.getByTestId('submit-connection-button') as HTMLButtonElement).disabled).toBe(
+      true
+    )
+
+    fireEvent.change(screen.getByLabelText('Provider'), { target: { value: 'ollama' } })
+    expect(screen.queryByTestId('add-connection-storage-warning')).toBeNull()
+    expect((screen.getByTestId('submit-connection-button') as HTMLButtonElement).disabled).toBe(
+      false
+    )
   })
 })

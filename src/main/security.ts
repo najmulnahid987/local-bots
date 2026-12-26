@@ -1,10 +1,12 @@
 import { join } from 'path'
 import { pathToFileURL } from 'url'
+import { getPlatformCapabilities } from './platform'
 
 export interface TrustedUrlOptions {
   isDev?: boolean
   devRendererUrl?: string
   prodHtmlPath?: string
+  platform?: NodeJS.Platform
 }
 
 export interface WebFrameMainLike {
@@ -58,7 +60,11 @@ export function isTrustedRendererUrl(urlStr: string, options?: TrustedUrlOptions
       if (actualUrl.protocol !== 'file:') {
         return false
       }
-      return actualUrl.pathname.toLowerCase() === expectedUrl.pathname.toLowerCase()
+      const { isCaseInsensitiveFilesystem } = getPlatformCapabilities(options?.platform)
+      if (isCaseInsensitiveFilesystem) {
+        return actualUrl.pathname.toLowerCase() === expectedUrl.pathname.toLowerCase()
+      }
+      return actualUrl.pathname === expectedUrl.pathname
     } catch {
       return false
     }

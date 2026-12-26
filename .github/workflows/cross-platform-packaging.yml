@@ -1,0 +1,166 @@
+name: Cross-Platform Unsigned Packaging (macOS arm64 & Linux x64)
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  macos-arm64-unsigned:
+    name: Build Unsigned macOS ARM64 (.dmg)
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Assert native Apple Silicon runner architecture
+        run: |
+          uname -a
+          test "$(uname -s)" = "Darwin"
+          test "$(uname -m)" = "arm64"
+
+      - name: Setup pinned Node.js 24.21.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.21.0'
+          cache: 'npm'
+
+      - name: Verify runner toolchain & lockfile baseline
+        run: node scripts/packaging/verify-runner-environment.mjs --target=darwin-arm64
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build and verify relocatable macOS ARM64 Tesseract 5.5.5
+        run: bash scripts/packaging/build-macos-tesseract-arm64.sh
+
+      - name: Run typecheck and lint
+        run: |
+          npm run typecheck
+          npm run lint
+
+      - name: Run cross-platform and native macOS OCR tests
+        run: |
+          npx vitest run \
+            src/main/platform.test.ts \
+            src/main/app-lifecycle.test.ts \
+            src/main/packaging-config.test.ts \
+            src/main/ci-packaging-workflow.test.ts \
+            src/main/security/credential-vault/credential-vault.test.ts \
+            src/main/documents/extraction/ocr/ocr-runtime-resolver.test.ts \
+            src/main/documents/extraction/ocr/tesseract-engine.test.ts \
+            src/main/documents/extraction/ocr/real-engine-ocr.test.ts \
+            src/main/providers/ollama/platform-runtime.test.ts \
+            src/main/providers/ollama/ollama-runtime-service.test.ts \
+            src/main/providers/ollama/hardware-detection-service.test.ts
+
+      - name: Package unsigned macOS ARM64 DMG and verify native Electron modules
+        run: node scripts/packaging/package-unsigned-target.mjs --target=darwin-arm64
+
+      - name: Verify unsigned artifact checksums and manifest
+        run: |
+          ls -lh dist/Orbit-1.0.0-mac-arm64.dmg dist/Orbit-1.0.0-mac-arm64.dmg.sha256 dist/build-manifest-darwin-arm64.json
+          cat dist/build-manifest-darwin-arm64.json
+
+      - name: Upload unsigned macOS ARM64 CI artifact candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orbit-macos-arm64-unsigned
+          path: |
+            dist/Orbit-1.0.0-mac-arm64.dmg
+            dist/Orbit-1.0.0-mac-arm64.dmg.sha256
+            dist/build-manifest-darwin-arm64.json
+          retention-days: 14
+          if-no-files-found: error
+
+  linux-x64-deb-unsigned:
+    name: Build Unsigned Linux x64 (.deb)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Assert native Linux x64 glibc runner architecture
+        run: |
+          uname -a
+          test "$(uname -s)" = "Linux"
+          test "$(uname -m)" = "x86_64"
+          ldd --version | head -n 1
+
+      - name: Setup pinned Node.js 24.21.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.21.0'
+          cache: 'npm'
+
+      - name: Verify runner toolchain & lockfile baseline
+        run: node scripts/packaging/verify-runner-environment.mjs --target=linux-x64
+
+      - name: Verify and install Ubuntu 24.04 build tools & Tesseract packages
+        run: |
+          sudo apt-get update
+          apt-cache policy tesseract-ocr tesseract-ocr-eng tesseract-ocr-ben libgtk-3-0t64 libsecret-1-0
+          sudo apt-get install -y --no-install-recommends \
+            build-essential python3 dpkg-dev rpm \
+            tesseract-ocr tesseract-ocr-eng tesseract-ocr-ben \
+            fonts-lohit-beng-bengali
+          /usr/bin/tesseract --version
+          /usr/bin/tesseract --list-langs
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Run typecheck and lint
+        run: |
+          npm run typecheck
+          npm run lint
+
+      - name: Run full test suite on Linux x64
+        run: npm test
+
+      - name: Package unsigned Linux x64 DEB and inspect package metadata
+        run: node scripts/packaging/package-unsigned-target.mjs --target=linux-x64
+
+      - name: Verify isolated DEB installation and OCR language packs
+        run: |
+          DEB_FILE="$(find dist -maxdepth 1 -name 'Orbit-1.0.0-linux-*.deb' | head -n 1)"
+          dpkg-deb --info "${DEB_FILE}"
+          dpkg-deb --contents "${DEB_FILE}" | grep -E 'opt/Orbit/|tessdata/(eng|ben)\.traineddata'
+          sudo apt-get install -y "./${DEB_FILE}"
+          test -x /opt/Orbit/Orbit
+          test -x /usr/bin/tesseract
+          /usr/bin/tesseract --list-langs | grep -qx 'eng'
+          /usr/bin/tesseract --list-langs | grep -qx 'ben'
+          sudo dpkg --purge orbit
+
+      - name: Verify unsigned artifact checksums and manifest
+        run: |
+          ls -lh dist/Orbit-1.0.0-linux-*.deb* dist/build-manifest-linux-x64.json
+          cat dist/build-manifest-linux-x64.json
+
+      - name: Upload unsigned Linux x64 DEB CI artifact candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orbit-linux-x64-deb-unsigned
+          path: |
+            dist/Orbit-1.0.0-linux-*.deb
+            dist/Orbit-1.0.0-linux-*.deb.sha256
+            dist/build-manifest-linux-x64.json
+          retention-days: 14
+          if-no-files-found: error

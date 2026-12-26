@@ -2,13 +2,23 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFile, spawn } from 'node:child_process'
-import type { OllamaInstallKind, OllamaInstallationDto } from '../../../shared/ollama-runtime'
+import {
+  getPlatformCapabilities,
+  isPathContainedInDirectory,
+  resolvePlatformTarget
+} from '../../platform'
+import type {
+  OllamaInstallKind,
+  OllamaInstallationDto,
+  OllamaSystemdServiceInfo
+} from '../../../shared/ollama-runtime'
 import type { ModelStoragePathStatus } from '../../../shared/ollama-recommendations'
 
 export interface FileStatResult {
   readonly exists: boolean
   readonly isFile: boolean
   readonly sizeBytes: number
+  readonly isExecutable?: boolean
   readonly canonicalPath?: string
   readonly errorCode?: string
 }
@@ -41,6 +51,7 @@ export interface RawGpuProbeEntry {
   readonly providerName?: string
   readonly driverVersion?: string
   readonly matchingDeviceId?: string
+  readonly unifiedMemory?: boolean
   readonly dedicatedMemoryBytes?: number
   readonly sharedMemoryBytes?: number
   readonly nvidiaSmiDriverVersion?: string
@@ -79,9 +90,11 @@ export interface RawHardwareProbeSnapshot {
 
 export interface OllamaPlatformProbe {
   readonly platform: string
+  readonly architecture?: string
   detectInstallation(): Promise<OllamaInstallationDto>
   isProcessRunning(processName: string): Promise<boolean>
   launchInstallation(installation: OllamaInstallationDto): Promise<SpawnOutcome>
+  stopOwnedProcesses?(): Promise<void>
   probeHardware?(): Promise<RawHardwareProbeSnapshot>
 }
 
@@ -90,6 +103,15 @@ export interface WindowsPlatformProbeDeps {
   readonly architecture?: string
   readonly env?: Record<string, string | undefined>
   readonly statFile?: (targetPath: string) => Promise<FileStatResult>
+  readonly checkExecutable?: (targetPath: string) => Promise<boolean>
+  readonly readFileText?: (targetPath: string) => Promise<string>
+  readonly listDir?: (dirPath: string) => Promise<readonly string[]>
+  readonly execCommand?: (
+    command: string,
+    args: readonly string[],
+    timeoutMs?: number
+  ) => Promise<string>
+  readonly querySystemdService?: () => Promise<OllamaSystemdServiceInfo>
   readonly readRegistryPathEntries?: () => Promise<readonly string[]>
   readonly readUninstallEntries?: () => Promise<readonly UninstallRegistryEntry[]>
   readonly checkProcessRunning?: (processName: string) => Promise<boolean>
@@ -97,6 +119,7 @@ export interface WindowsPlatformProbeDeps {
     executablePath: string,
     args: readonly string[]
   ) => Promise<SpawnOutcome>
+  readonly killProcessPid?: (pid: number, signal: NodeJS.Signals) => void
   readonly readOsInfo?: () => {
     platform: string
     architecture: string
@@ -112,8 +135,11 @@ export interface WindowsPlatformProbeDeps {
   readonly readStorageInfo?: () => Promise<RawStorageProbeResult>
 }
 
+export type PlatformProbeDeps = WindowsPlatformProbeDeps
+
 const WINDOWS_DESKTOP_EXE = 'ollama app.exe'
 const WINDOWS_CLI_EXE = 'ollama.exe'
+const MACOS_OPEN_BIN = '/usr/bin/open'
 const FORBIDDEN_EXECUTABLE_NAMES = new Set([
   'ollamasetup.exe',
   'unins000.exe',
@@ -121,7 +147,10 @@ const FORBIDDEN_EXECUTABLE_NAMES = new Set([
   'powershell.exe',
   'pwsh.exe',
   'sh',
-  'bash'
+  'bash',
+  'zsh',
+  'sudo',
+  'su'
 ])
 
 function defaultStatFile(targetPath: string): Promise<FileStatResult> {
@@ -129,10 +158,20 @@ function defaultStatFile(targetPath: string): Promise<FileStatResult> {
     try {
       const stat = await fs.promises.stat(targetPath)
       const canonicalPath = await fs.promises.realpath(targetPath)
+      let isExecutable: boolean | undefined = stat.isFile()
+      if (stat.isFile() && process.platform !== 'win32') {
+        try {
+          await fs.promises.access(canonicalPath, fs.constants.X_OK)
+          isExecutable = true
+        } catch {
+          isExecutable = false
+        }
+      }
       return {
         exists: true,
         isFile: stat.isFile(),
         sizeBytes: stat.size,
+        ...(isExecutable !== undefined ? { isExecutable } : {}),
         canonicalPath
       }
     } catch (err: unknown) {
@@ -356,7 +395,20 @@ function extractDriveLabel(targetPath: string, platform: string): string | undef
   return undefined
 }
 
-async function defaultReadCpuInfo(platform: string): Promise<RawCpuProbeResult> {
+async function defaultReadFileText(targetPath: string): Promise<string> {
+  return fs.promises.readFile(targetPath, 'utf8')
+}
+
+async function defaultListDir(dirPath: string): Promise<readonly string[]> {
+  return fs.promises.readdir(dirPath)
+}
+
+async function defaultReadCpuInfo(
+  platform: string,
+  architecture: string,
+  execCommand: (command: string, args: readonly string[], timeoutMs?: number) => Promise<string>,
+  readFileText: (targetPath: string) => Promise<string>
+): Promise<RawCpuProbeResult> {
   try {
     const cpus = os.cpus()
     let model = cpus[0]?.model?.trim() || undefined
@@ -365,7 +417,7 @@ async function defaultReadCpuInfo(platform: string): Promise<RawCpuProbeResult> 
 
     if (platform === 'win32') {
       try {
-        const out = await runExecFile(
+        const out = await execCommand(
           'reg.exe',
           ['query', 'HKLM\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0'],
           2000
@@ -383,6 +435,36 @@ async function defaultReadCpuInfo(platform: string): Promise<RawCpuProbeResult> 
         }
       } catch {
         // Fallback silently to os.cpus() metadata
+      }
+    } else if (platform === 'darwin') {
+      try {
+        const brand = (
+          await execCommand('/usr/sbin/sysctl', ['-n', 'machdep.cpu.brand_string'], 2000)
+        ).trim()
+        if (brand) {
+          model = brand
+        }
+      } catch {
+        // sysctl may not expose machdep.cpu.brand_string on all Apple Silicon VMs; os.cpus() suffices
+      }
+      if (architecture === 'arm64' && (!manufacturer || /\bapple\b/i.test(model ?? ''))) {
+        manufacturer = 'Apple'
+      }
+    } else if (platform === 'linux') {
+      try {
+        const cpuinfo = await readFileText('/proc/cpuinfo')
+        const modelLine = /^model name\s*:\s*(.+)$/im.exec(cpuinfo)
+        if (modelLine?.[1]?.trim()) {
+          model = modelLine[1].trim()
+        }
+        const vendorLine = /^vendor_id\s*:\s*(.+)$/im.exec(cpuinfo)
+        if (vendorLine?.[1]?.trim()) {
+          const v = vendorLine[1].trim()
+          if (/authenticamd/i.test(v)) manufacturer = 'AMD'
+          else if (/genuineintel/i.test(v)) manufacturer = 'Intel'
+        }
+      } catch {
+        // Fall back safely to os.cpus()
       }
     }
 
@@ -406,6 +488,250 @@ async function defaultReadCpuInfo(platform: string): Promise<RawCpuProbeResult> 
           : 'CPU detection failed unexpectedly.'
     }
   }
+}
+
+async function defaultReadLinuxMemoryInfo(
+  readFileText: (targetPath: string) => Promise<string>
+): Promise<{ totalBytes?: number; availableBytes?: number }> {
+  let totalBytes: number | undefined = os.totalmem()
+  let availableBytes: number | undefined = os.freemem()
+
+  try {
+    const meminfo = await readFileText('/proc/meminfo')
+    const totalMatch = /^MemTotal:\s*(\d+)\s*kB/im.exec(meminfo)
+    const availMatch = /^MemAvailable:\s*(\d+)\s*kB/im.exec(meminfo)
+    const freeMatch = /^MemFree:\s*(\d+)\s*kB/im.exec(meminfo)
+
+    if (totalMatch?.[1]) {
+      const parsedTotal = Number(totalMatch[1]) * 1024
+      if (Number.isFinite(parsedTotal) && parsedTotal > 0) {
+        totalBytes = parsedTotal
+      }
+    }
+    if (availMatch?.[1]) {
+      const parsedAvail = Number(availMatch[1]) * 1024
+      if (Number.isFinite(parsedAvail) && parsedAvail >= 0) {
+        availableBytes = parsedAvail
+      }
+    } else if (freeMatch?.[1]) {
+      const parsedFree = Number(freeMatch[1]) * 1024
+      if (Number.isFinite(parsedFree) && parsedFree >= 0) {
+        availableBytes = parsedFree
+      }
+    }
+  } catch {
+    // Fallback to Node os.totalmem()/os.freemem()
+  }
+
+  return { totalBytes, availableBytes }
+}
+
+async function queryLinuxNvidiaSmiGpus(
+  statFile: (targetPath: string) => Promise<FileStatResult>,
+  execCommand: (command: string, args: readonly string[], timeoutMs?: number) => Promise<string>
+): Promise<Array<{ name: string; driverVersion?: string; memoryTotalBytes?: number }>> {
+  const candidates = ['/usr/bin/nvidia-smi', '/usr/local/bin/nvidia-smi']
+  let verifiedPath: string | undefined
+  for (const candidate of candidates) {
+    const st = await statFile(candidate)
+    if (st.exists && st.isFile && st.sizeBytes > 0 && st.isExecutable !== false) {
+      verifiedPath = st.canonicalPath ?? candidate
+      break
+    }
+  }
+  if (!verifiedPath) return []
+
+  try {
+    const out = await execCommand(
+      verifiedPath,
+      ['--query-gpu=name,driver_version,memory.total', '--format=csv,noheader,nounits'],
+      2500
+    )
+    const rows: Array<{ name: string; driverVersion?: string; memoryTotalBytes?: number }> = []
+    for (const line of out.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      const parts = trimmed.split(',').map((p) => p.trim())
+      if (parts.length < 3) continue
+      const name = parts[0]
+      const driverVersion = parts[1] || undefined
+      const mib = Number(parts[2])
+      const memoryTotalBytes =
+        Number.isFinite(mib) && mib > 0 ? Math.round(mib * 1024 * 1024) : undefined
+      if (name) rows.push({ name, driverVersion, memoryTotalBytes })
+    }
+    return rows
+  } catch {
+    return []
+  }
+}
+
+async function defaultReadMacOsGpus(
+  architecture: string,
+  execCommand: (command: string, args: readonly string[], timeoutMs?: number) => Promise<string>
+): Promise<RawGpuProbeResult> {
+  try {
+    const rawJson = await execCommand(
+      '/usr/sbin/system_profiler',
+      ['SPDisplaysDataType', '-json'],
+      2500
+    )
+    const parsed = JSON.parse(rawJson) as {
+      SPDisplaysDataType?: Array<Record<string, unknown>>
+    }
+    const entries = Array.isArray(parsed?.SPDisplaysDataType) ? parsed.SPDisplaysDataType : []
+    const adapters: RawGpuProbeEntry[] = []
+
+    for (const item of entries) {
+      const name =
+        (typeof item['sppci_model'] === 'string' && item['sppci_model'].trim()) ||
+        (typeof item['_name'] === 'string' && item['_name'].trim()) ||
+        ''
+      if (!name) continue
+
+      const vendorRaw = typeof item['sppci_vendor'] === 'string' ? item['sppci_vendor'] : ''
+      const isApple =
+        /\bapple\b/i.test(name) ||
+        /\bapple\b/i.test(vendorRaw) ||
+        vendorRaw.toLowerCase().includes('0x106b')
+
+      if (isApple) {
+        adapters.push({
+          name,
+          vendorHint: 'apple',
+          providerName: 'Apple',
+          unifiedMemory: true
+        })
+      } else {
+        adapters.push({
+          name,
+          ...(vendorRaw ? { providerName: vendorRaw } : {})
+        })
+      }
+    }
+
+    if (adapters.length === 0 && architecture === 'arm64') {
+      return {
+        adapters: [
+          {
+            name: 'Apple Silicon Unified GPU',
+            vendorHint: 'apple',
+            providerName: 'Apple',
+            unifiedMemory: true
+          }
+        ],
+        warning:
+          'GPU details could not be read from system_profiler; Metal capability remains unverified until Ollama runs.'
+      }
+    }
+
+    return { adapters }
+  } catch {
+    if (architecture === 'arm64') {
+      return {
+        adapters: [
+          {
+            name: 'Apple Silicon Unified GPU',
+            vendorHint: 'apple',
+            providerName: 'Apple',
+            unifiedMemory: true
+          }
+        ],
+        warning:
+          'Unable to query system_profiler for GPU details; Apple Silicon unified memory will be conservatively evaluated.'
+      }
+    }
+    return {
+      adapters: [],
+      warning: 'macOS GPU inspection unavailable; CPU/memory heuristics apply.'
+    }
+  }
+}
+
+async function defaultReadLinuxGpus(
+  statFile: (targetPath: string) => Promise<FileStatResult>,
+  execCommand: (command: string, args: readonly string[], timeoutMs?: number) => Promise<string>,
+  readFileText: (targetPath: string) => Promise<string>,
+  listDir: (dirPath: string) => Promise<readonly string[]>
+): Promise<RawGpuProbeResult> {
+  const adapters: RawGpuProbeEntry[] = []
+
+  // 1. Optional NVIDIA probe via trusted read-only paths
+  const nvidiaRows = await queryLinuxNvidiaSmiGpus(statFile, execCommand)
+  for (const nv of nvidiaRows) {
+    adapters.push({
+      name: nv.name,
+      vendorHint: 'nvidia',
+      providerName: 'NVIDIA',
+      nvidiaSmiDriverVersion: nv.driverVersion,
+      nvidiaSmiMemoryTotalBytes: nv.memoryTotalBytes
+    })
+  }
+
+  // 2. Non-privileged DRM sysfs inspection for AMD / Intel / unreported GPUs
+  try {
+    const drmEntries = await listDir('/sys/class/drm')
+    const cardNames = drmEntries.filter((entry) => /^card\d+$/.test(entry))
+    for (const card of cardNames) {
+      const devDir = path.posix.join('/sys/class/drm', card, 'device')
+      let vendorHex = ''
+      try {
+        vendorHex = (await readFileText(path.posix.join(devDir, 'vendor'))).trim().toLowerCase()
+      } catch {
+        continue
+      }
+
+      if (vendorHex === '0x10de') {
+        if (adapters.some((a) => a.vendorHint === 'nvidia')) {
+          continue
+        }
+        adapters.push({
+          name: `NVIDIA DRM Adapter (${card})`,
+          vendorHint: 'nvidia',
+          providerName: 'NVIDIA'
+        })
+      } else if (vendorHex === '0x1002') {
+        let vramBytes: number | undefined
+        try {
+          const rawVram = (
+            await readFileText(path.posix.join(devDir, 'mem_info_vram_total'))
+          ).trim()
+          const parsedVram = Number(rawVram)
+          if (Number.isFinite(parsedVram) && parsedVram > 0) {
+            vramBytes = parsedVram
+          }
+        } catch {
+          // Integrated AMD APUs or older kernels may omit mem_info_vram_total
+        }
+        adapters.push({
+          name: `AMD Radeon Graphics (${card})`,
+          vendorHint: 'amd',
+          providerName: 'AMD',
+          matchingDeviceId: 'PCI\\VEN_1002',
+          ...(vramBytes !== undefined ? { dedicatedMemoryBytes: vramBytes } : {})
+        })
+      } else if (vendorHex === '0x8086') {
+        adapters.push({
+          name: `Intel Graphics (${card})`,
+          vendorHint: 'intel',
+          providerName: 'Intel',
+          matchingDeviceId: 'PCI\\VEN_8086'
+        })
+      }
+    }
+  } catch {
+    // /sys/class/drm unavailable in containers or sandboxed environments
+  }
+
+  if (adapters.length === 0) {
+    return {
+      adapters: [],
+      warning:
+        'No dedicated Linux GPU utility or DRM device was detected; recommendations assume CPU and system RAM execution.'
+    }
+  }
+
+  return { adapters }
 }
 
 async function queryNvidiaSmiGpus(
@@ -822,15 +1148,134 @@ function validateWindowsLaunchTarget(
   return true
 }
 
+async function defaultCheckPosixProcessRunning(
+  processName: string,
+  execCommand: (command: string, args: readonly string[], timeoutMs?: number) => Promise<string>
+): Promise<boolean> {
+  const safeName = processName.trim()
+  if (!/^[a-zA-Z0-9._-]+$/.test(safeName)) {
+    return false
+  }
+  for (const pgrepBin of ['/usr/bin/pgrep', '/bin/pgrep']) {
+    try {
+      const out = await execCommand(pgrepBin, ['-x', safeName], 2000)
+      if (out.trim().length > 0) {
+        return true
+      }
+      return false
+    } catch {
+      // pgrep exits 1 when no matching process is found, or ENOENT if binary is at another location
+    }
+  }
+  return false
+}
+
+async function defaultQueryLinuxSystemdService(
+  env: Record<string, string | undefined>,
+  statFile: (targetPath: string) => Promise<FileStatResult>,
+  execCommand: (command: string, args: readonly string[], timeoutMs?: number) => Promise<string>
+): Promise<OllamaSystemdServiceInfo> {
+  const systemUnitCandidates = [
+    '/etc/systemd/system/ollama.service',
+    '/lib/systemd/system/ollama.service',
+    '/usr/lib/systemd/system/ollama.service'
+  ]
+  const homeDir = env.HOME?.trim() || os.homedir()
+  const userUnitCandidate = homeDir
+    ? path.posix.join(homeDir, '.config', 'systemd', 'user', 'ollama.service')
+    : undefined
+
+  let foundUnitPath: string | undefined
+  let scope: 'system' | 'user' | 'unknown' = 'unknown'
+
+  for (const unitPath of systemUnitCandidates) {
+    const st = await statFile(unitPath)
+    if (st.exists && st.isFile) {
+      foundUnitPath = unitPath
+      scope = 'system'
+      break
+    }
+  }
+
+  if (!foundUnitPath && userUnitCandidate) {
+    const st = await statFile(userUnitCandidate)
+    if (st.exists && st.isFile) {
+      foundUnitPath = userUnitCandidate
+      scope = 'user'
+    }
+  }
+
+  let state: OllamaSystemdServiceInfo['state'] = 'unknown'
+  const systemctlBins = ['/bin/systemctl', '/usr/bin/systemctl']
+  let systemctlBin: string | undefined
+  for (const bin of systemctlBins) {
+    const st = await statFile(bin)
+    if (st.exists && st.isFile && st.isExecutable !== false) {
+      systemctlBin = bin
+      break
+    }
+  }
+
+  if (systemctlBin) {
+    const args = scope === 'user' ? ['--user', 'is-active', 'ollama'] : ['is-active', 'ollama']
+    try {
+      const out = (await execCommand(systemctlBin, args, 1500)).trim().toLowerCase()
+      if (out === 'active') state = 'active'
+      else if (out === 'inactive' || out === 'activating' || out === 'deactivating')
+        state = 'inactive'
+      else if (out === 'failed') state = 'failed'
+    } catch (err: unknown) {
+      const stdout =
+        err && typeof err === 'object' && 'stdout' in err && typeof err.stdout === 'string'
+          ? err.stdout.trim().toLowerCase()
+          : ''
+      if (stdout === 'inactive') state = 'inactive'
+      else if (stdout === 'failed') state = 'failed'
+      else if (stdout === 'active') state = 'active'
+    }
+  }
+
+  return {
+    present: Boolean(foundUnitPath) || state !== 'unknown',
+    state,
+    scope:
+      foundUnitPath || state !== 'unknown' ? (scope === 'unknown' ? 'system' : scope) : 'unknown',
+    ...(foundUnitPath ? { unitPath: foundUnitPath } : {})
+  }
+}
+
+function isDisallowedPosixCliDir(dirPath: string): boolean {
+  const normalized = path.posix.normalize(dirPath)
+  if (!path.posix.isAbsolute(normalized)) return true
+  if (normalized === '/tmp' || normalized.startsWith('/tmp/')) return true
+  if (normalized === '/var/tmp' || normalized.startsWith('/var/tmp/')) return true
+  const cwd = process.cwd()
+  if (cwd && isPathContainedInDirectory(cwd, normalized, { allowEqual: true })) {
+    return true
+  }
+  return false
+}
+
 /**
- * Windows-focused platform probe for Ollama installation discovery and safe process launch.
- * Never scans user model directories (~/.ollama or OLLAMA_MODELS).
- * Never uses shell execution or executes downloaded installers.
+ * Cross-platform probe for Ollama installation discovery, safe process launch, and hardware inspection.
+ * Supports Windows x64, macOS Apple Silicon (darwin-arm64), and Linux x64 (glibc).
+ * Never scans user model directories (~/.ollama/models or OLLAMA_MODELS) as executables.
+ * Never uses shell execution, never invokes sudo, and never kills external user/system Ollama services.
  */
 export class DefaultOllamaPlatformProbe implements OllamaPlatformProbe {
   public readonly platform: string
+  public readonly architecture: string
   private readonly env: Record<string, string | undefined>
   private readonly statFile: (targetPath: string) => Promise<FileStatResult>
+  private readonly checkExecutableFn: (targetPath: string) => Promise<boolean>
+  private readonly readFileTextFn: (targetPath: string) => Promise<string>
+  private readonly listDirFn: (dirPath: string) => Promise<readonly string[]>
+  private readonly execCommandFn: (
+    command: string,
+    args: readonly string[],
+    timeoutMs?: number
+  ) => Promise<string>
+  private readonly querySystemdServiceFn: () => Promise<OllamaSystemdServiceInfo>
   private readonly readRegistryPathEntries: () => Promise<readonly string[]>
   private readonly readUninstallEntries: () => Promise<readonly UninstallRegistryEntry[]>
   private readonly checkProcessRunningFn: (processName: string) => Promise<boolean>
@@ -838,17 +1283,18 @@ export class DefaultOllamaPlatformProbe implements OllamaPlatformProbe {
     executablePath: string,
     args: readonly string[]
   ) => Promise<SpawnOutcome>
-  private readonly architecture: string
+  private readonly killProcessPidFn: (pid: number, signal: NodeJS.Signals) => void
+  private readonly ownedServerPids = new Set<number>()
   private readonly readOsInfoFn: () => {
     platform: string
     architecture: string
     release?: string
     version?: string
   }
-  private readonly readMemoryInfoFn: () => {
+  private readonly readMemoryInfoFn: () => Promise<{
     totalBytes?: number
     availableBytes?: number
-  }
+  }>
   private readonly readCpuInfoFn: () => Promise<RawCpuProbeResult>
   private readonly readGpuInfoFn: () => Promise<RawGpuProbeResult>
   private readonly readStorageInfoFn: () => Promise<RawStorageProbeResult>
@@ -858,11 +1304,32 @@ export class DefaultOllamaPlatformProbe implements OllamaPlatformProbe {
     this.architecture = deps.architecture ?? process.arch
     this.env = deps.env ?? process.env
     this.statFile = deps.statFile ?? defaultStatFile
+    this.checkExecutableFn =
+      deps.checkExecutable ??
+      (async (targetPath: string) => {
+        const st = await this.statFile(targetPath)
+        return Boolean(st.exists && st.isFile && st.isExecutable !== false)
+      })
+    this.readFileTextFn = deps.readFileText ?? defaultReadFileText
+    this.listDirFn = deps.listDir ?? defaultListDir
+    this.execCommandFn = deps.execCommand ?? runExecFile
+    this.querySystemdServiceFn =
+      deps.querySystemdService ??
+      (() => defaultQueryLinuxSystemdService(this.env, this.statFile, this.execCommandFn))
     this.readRegistryPathEntries =
       deps.readRegistryPathEntries ?? (() => defaultReadRegistryPathEntries(this.env))
     this.readUninstallEntries = deps.readUninstallEntries ?? defaultReadUninstallEntries
-    this.checkProcessRunningFn = deps.checkProcessRunning ?? defaultCheckWindowsProcessRunning
+    this.checkProcessRunningFn =
+      deps.checkProcessRunning ??
+      (this.platform === 'win32'
+        ? defaultCheckWindowsProcessRunning
+        : (name) => defaultCheckPosixProcessRunning(name, this.execCommandFn))
     this.spawnDetachedFn = deps.spawnDetached ?? defaultSpawnDetached
+    this.killProcessPidFn =
+      deps.killProcessPid ??
+      ((pid: number, signal: NodeJS.Signals) => {
+        process.kill(pid, signal)
+      })
     this.readOsInfoFn =
       deps.readOsInfo ??
       (() => ({
@@ -871,28 +1338,72 @@ export class DefaultOllamaPlatformProbe implements OllamaPlatformProbe {
         release: os.release(),
         version: typeof os.version === 'function' ? os.version() : undefined
       }))
-    this.readMemoryInfoFn =
-      deps.readMemoryInfo ??
-      (() => ({
-        totalBytes: os.totalmem(),
-        availableBytes: os.freemem()
-      }))
-    this.readCpuInfoFn = deps.readCpuInfo ?? (() => defaultReadCpuInfo(this.platform))
+    this.readMemoryInfoFn = deps.readMemoryInfo
+      ? async () => deps.readMemoryInfo!()
+      : this.platform === 'linux'
+        ? () => defaultReadLinuxMemoryInfo(this.readFileTextFn)
+        : async () => ({
+            totalBytes: os.totalmem(),
+            availableBytes: os.freemem()
+          })
+    this.readCpuInfoFn =
+      deps.readCpuInfo ??
+      (() =>
+        defaultReadCpuInfo(
+          this.platform,
+          this.architecture,
+          this.execCommandFn,
+          this.readFileTextFn
+        ))
     this.readGpuInfoFn =
       deps.readGpuInfo ??
-      (() =>
-        this.platform === 'win32'
-          ? defaultReadWindowsGpus(this.env, this.statFile)
-          : Promise.resolve({
-              adapters: [],
-              warning: `Detailed GPU adapter inspection is currently prioritized for Windows; running on ${this.platform}.`
-            }))
+      (() => {
+        if (this.platform === 'win32') {
+          return defaultReadWindowsGpus(this.env, this.statFile)
+        }
+        if (this.platform === 'darwin') {
+          return defaultReadMacOsGpus(this.architecture, this.execCommandFn)
+        }
+        if (this.platform === 'linux') {
+          return defaultReadLinuxGpus(
+            this.statFile,
+            this.execCommandFn,
+            this.readFileTextFn,
+            this.listDirFn
+          )
+        }
+        return Promise.resolve({
+          adapters: [],
+          warning: `GPU inspection is unavailable on unsupported platform '${this.platform}'.`
+        })
+      })
     this.readStorageInfoFn =
       deps.readStorageInfo ?? (() => defaultReadStorageInfo(this.platform, this.env))
   }
 
+  public getOwnedServerPids(): readonly number[] {
+    return [...this.ownedServerPids]
+  }
+
+  public async stopOwnedProcesses(): Promise<void> {
+    const pids = [...this.ownedServerPids]
+    this.ownedServerPids.clear()
+    for (const pid of pids) {
+      if (!Number.isInteger(pid) || pid <= 0) continue
+      try {
+        this.killProcessPidFn(pid, 'SIGTERM')
+      } catch {
+        // Process already exited (ESRCH) or inaccessible; never throw on shutdown
+      }
+    }
+  }
+
   public async isProcessRunning(processName: string): Promise<boolean> {
-    if (this.platform !== 'win32') {
+    const capabilities = getPlatformCapabilities(
+      this.platform as NodeJS.Platform,
+      this.architecture as NodeJS.Architecture
+    )
+    if (capabilities.target === 'unsupported' && this.platform !== 'win32') {
       return false
     }
     return this.checkProcessRunningFn(processName)
@@ -1082,38 +1593,241 @@ export class DefaultOllamaPlatformProbe implements OllamaPlatformProbe {
   }
 
   private async detectPosixInstallation(): Promise<OllamaInstallationDto> {
+    const target = resolvePlatformTarget(
+      this.platform as NodeJS.Platform,
+      this.architecture as NodeJS.Architecture
+    )
+
     if (this.platform === 'darwin') {
-      const appBinary = '/Applications/Ollama.app/Contents/MacOS/Ollama'
-      const stat = await this.statFile(appBinary)
-      if (stat.exists && stat.isFile && stat.sizeBytes > 0) {
+      const homeDir = this.env.HOME?.trim() || os.homedir()
+      const bundleCandidates = [
+        '/Applications/Ollama.app',
+        ...(homeDir ? [path.posix.join(homeDir, 'Applications', 'Ollama.app')] : [])
+      ]
+
+      let blockedPermissionDetail: string | undefined
+
+      for (const bundlePath of bundleCandidates) {
+        const appBinary = path.posix.join(bundlePath, 'Contents', 'MacOS', 'Ollama')
+        const bundledCli = path.posix.join(bundlePath, 'Contents', 'Resources', 'ollama')
+        const appStat = await this.statFile(appBinary)
+        if (appStat.errorCode && appStat.errorCode !== 'ENOENT') {
+          throw new Error(
+            `Filesystem error while inspecting macOS Ollama installation (${appStat.errorCode}).`
+          )
+        }
+
+        if (appStat.exists && appStat.isFile && appStat.sizeBytes > 0) {
+          const executableOk =
+            appStat.isExecutable !== false && (await this.checkExecutableFn(appBinary))
+          const cliStat = await this.statFile(bundledCli)
+          const cliPath =
+            cliStat.exists && cliStat.isFile && cliStat.sizeBytes > 0
+              ? (cliStat.canonicalPath ?? bundledCli)
+              : undefined
+
+          if (!executableOk) {
+            blockedPermissionDetail =
+              'Detected Ollama.app, but its executable lacks execute permissions.'
+            continue
+          }
+
+          if (target !== 'darwin-arm64') {
+            return {
+              detected: true,
+              launchable: false,
+              installKind: 'macos_desktop_app',
+              discoverySource: 'standard_dir',
+              executablePath: appStat.canonicalPath ?? appBinary,
+              appBundlePath: bundlePath,
+              installDir: bundlePath,
+              ...(cliPath ? { cliPath } : {}),
+              detail: `Detected Ollama.app, but macOS '${this.architecture}' is unsupported. Orbit supports Apple Silicon (arm64).`
+            }
+          }
+
+          return {
+            detected: true,
+            launchable: true,
+            installKind: 'macos_desktop_app',
+            discoverySource: 'standard_dir',
+            executablePath: appStat.canonicalPath ?? appBinary,
+            appBundlePath: bundlePath,
+            installDir: bundlePath,
+            ...(cliPath ? { cliPath } : {}),
+            detail: 'Detected official macOS Ollama.app installation.'
+          }
+        }
+      }
+
+      const cliDirs = new Set<string>([
+        '/usr/local/bin',
+        '/opt/homebrew/bin',
+        ...(homeDir ? [path.posix.join(homeDir, '.ollama', 'bin')] : [])
+      ])
+      const pathStr = this.env.PATH ?? ''
+      for (const dir of pathStr.split(':')) {
+        const trimmed = dir.trim()
+        if (trimmed) cliDirs.add(trimmed)
+      }
+
+      for (const dir of cliDirs) {
+        if (isDisallowedPosixCliDir(dir)) continue
+        const candidate = path.posix.join(dir, 'ollama')
+        const stat = await this.statFile(candidate)
+        if (stat.errorCode && stat.errorCode !== 'ENOENT') {
+          throw new Error(`Filesystem error while inspecting macOS Ollama CLI (${stat.errorCode}).`)
+        }
+        if (stat.exists && stat.isFile && stat.sizeBytes > 0) {
+          const executableOk =
+            stat.isExecutable !== false && (await this.checkExecutableFn(candidate))
+          if (!executableOk) {
+            blockedPermissionDetail =
+              'Detected macOS Ollama CLI binary, but it lacks execute permissions.'
+            continue
+          }
+          const isLaunchable = target === 'darwin-arm64'
+          return {
+            detected: true,
+            launchable: isLaunchable,
+            installKind: 'standalone_cli',
+            discoverySource: dir === '/usr/local/bin' ? 'standard_dir' : 'path',
+            executablePath: stat.canonicalPath ?? candidate,
+            installDir: path.posix.dirname(stat.canonicalPath ?? candidate),
+            cliPath: stat.canonicalPath ?? candidate,
+            detail: isLaunchable
+              ? 'Detected macOS Ollama CLI installation.'
+              : `Detected macOS Ollama CLI, but '${this.architecture}' architecture is unsupported. Orbit supports Apple Silicon (arm64).`
+          }
+        }
+      }
+
+      if (blockedPermissionDetail) {
         return {
           detected: true,
           launchable: false,
           installKind: 'unknown',
           discoverySource: 'standard_dir',
-          executablePath: stat.canonicalPath ?? appBinary,
-          installDir: '/Applications/Ollama.app',
-          detail:
-            'Detected Ollama on macOS. Automated runtime startup is currently supported on Windows; please start Ollama.app directly.'
+          detail: blockedPermissionDetail
         }
+      }
+
+      return {
+        detected: false,
+        launchable: false,
+        installKind: 'unknown',
+        discoverySource: 'none',
+        detail:
+          target === 'darwin-arm64'
+            ? 'Ollama was not detected on this Mac. Download Ollama from https://ollama.com/download/mac.'
+            : `Unsupported macOS architecture (${this.architecture}). Orbit supports Apple Silicon (arm64).`
       }
     }
 
-    const pathStr = this.env.PATH ?? ''
-    for (const dir of pathStr.split(':')) {
-      const trimmed = dir.trim()
-      if (!trimmed) continue
-      const candidate = path.posix.join(trimmed, 'ollama')
-      const stat = await this.statFile(candidate)
-      if (stat.exists && stat.isFile && stat.sizeBytes > 0) {
+    if (this.platform === 'linux') {
+      const homeDir = this.env.HOME?.trim() || os.homedir()
+      let systemdInfo: OllamaSystemdServiceInfo
+      try {
+        systemdInfo = await this.querySystemdServiceFn()
+      } catch {
+        systemdInfo = { present: false, state: 'unknown', scope: 'unknown' }
+      }
+
+      const cliDirs = new Set<string>([
+        '/usr/local/bin',
+        '/usr/bin',
+        ...(homeDir
+          ? [path.posix.join(homeDir, '.local', 'bin'), path.posix.join(homeDir, '.ollama', 'bin')]
+          : [])
+      ])
+      const pathStr = this.env.PATH ?? ''
+      for (const dir of pathStr.split(':')) {
+        const trimmed = dir.trim()
+        if (trimmed) cliDirs.add(trimmed)
+      }
+
+      let foundCliPath: string | undefined
+      let foundCliDir: string | undefined
+      let foundCliSource: 'standard_dir' | 'path' = 'standard_dir'
+      let permissionBlocked = false
+
+      for (const dir of cliDirs) {
+        if (isDisallowedPosixCliDir(dir)) continue
+        const candidate = path.posix.join(dir, 'ollama')
+        const stat = await this.statFile(candidate)
+        if (stat.errorCode && stat.errorCode !== 'ENOENT') {
+          throw new Error(`Filesystem error while inspecting Linux Ollama CLI (${stat.errorCode}).`)
+        }
+        if (stat.exists && stat.isFile && stat.sizeBytes > 0) {
+          const executableOk =
+            stat.isExecutable !== false && (await this.checkExecutableFn(candidate))
+          if (!executableOk) {
+            permissionBlocked = true
+            continue
+          }
+          foundCliPath = stat.canonicalPath ?? candidate
+          foundCliDir = path.posix.dirname(foundCliPath)
+          foundCliSource = dir === '/usr/local/bin' || dir === '/usr/bin' ? 'standard_dir' : 'path'
+          break
+        }
+      }
+
+      const isSystemManaged = systemdInfo.present && systemdInfo.scope === 'system'
+      if (isSystemManaged) {
         return {
           detected: true,
           launchable: false,
-          installKind: 'standalone_cli',
-          discoverySource: 'path',
-          cliPath: stat.canonicalPath ?? candidate,
-          detail: `Detected Ollama CLI on ${this.platform}. Automated desktop startup is currently supported on Windows; please ensure the Ollama server is running.`
+          installKind: 'linux_systemd_service',
+          discoverySource: 'systemd',
+          ...(foundCliPath ? { executablePath: foundCliPath, cliPath: foundCliPath } : {}),
+          ...(foundCliDir ? { installDir: foundCliDir } : {}),
+          systemdService: systemdInfo,
+          managedBySystemService: true,
+          detail:
+            systemdInfo.state === 'active'
+              ? 'Detected active systemd-managed Ollama service.'
+              : 'Detected systemd-managed Ollama service (stopped). Start it cleanly with: sudo systemctl start ollama'
         }
+      }
+
+      if (foundCliPath) {
+        const isLaunchable = target === 'linux-x64'
+        return {
+          detected: true,
+          launchable: isLaunchable,
+          installKind: 'standalone_cli',
+          discoverySource: foundCliSource,
+          executablePath: foundCliPath,
+          installDir: foundCliDir,
+          cliPath: foundCliPath,
+          ...(systemdInfo.present ? { systemdService: systemdInfo } : {}),
+          managedBySystemService: false,
+          detail: isLaunchable
+            ? 'Detected Linux Ollama CLI installation ready for user-managed startup.'
+            : `Detected Linux Ollama CLI, but '${this.architecture}' architecture is unsupported. Orbit supports Linux x64 (glibc).`
+        }
+      }
+
+      if (permissionBlocked) {
+        return {
+          detected: true,
+          launchable: false,
+          installKind: 'unknown',
+          discoverySource: 'standard_dir',
+          detail: 'Found an Ollama binary on Linux, but it lacks execute permissions (chmod +x).'
+        }
+      }
+
+      return {
+        detected: false,
+        launchable: false,
+        installKind: 'unknown',
+        discoverySource: 'none',
+        ...(systemdInfo.present ? { systemdService: systemdInfo } : {}),
+        detail:
+          target === 'linux-x64'
+            ? 'Ollama was not detected on this Linux system. Install Ollama via https://ollama.com/download/linux.'
+            : `Unsupported Linux architecture (${this.architecture}). Orbit supports Linux x64 (glibc).`
       }
     }
 
@@ -1122,20 +1836,194 @@ export class DefaultOllamaPlatformProbe implements OllamaPlatformProbe {
       launchable: false,
       installKind: 'unknown',
       discoverySource: 'none',
-      detail: `Ollama was not detected. Automated Windows installer guidance is available for Windows; on ${this.platform}, install Ollama from ollama.com and run it locally.`
+      detail: `Platform '${this.platform}-${this.architecture}' is not supported. Orbit supports Windows x64, macOS Apple Silicon (arm64), and Linux x64.`
     }
   }
 
   public async launchInstallation(installation: OllamaInstallationDto): Promise<SpawnOutcome> {
-    if (this.platform !== 'win32') {
+    const target = resolvePlatformTarget(
+      this.platform as NodeJS.Platform,
+      this.architecture as NodeJS.Architecture
+    )
+    if (target === 'unsupported') {
       return {
         spawned: false,
         errorCode: 'UNSUPPORTED_PLATFORM',
-        errorMessage: `Automated Ollama startup is not supported on ${this.platform}.`
+        errorMessage: `Automated Ollama startup is not supported on ${this.platform}-${this.architecture}.`
       }
     }
 
-    if (!installation.detected || !installation.launchable || !installation.executablePath) {
+    if (!installation.detected || !installation.launchable) {
+      return {
+        spawned: false,
+        errorCode: installation.managedBySystemService
+          ? 'SYSTEMD_MANAGED_SERVICE'
+          : 'UNLAUNCHABLE_INSTALLATION',
+        errorMessage: installation.managedBySystemService
+          ? 'Ollama is managed by systemd; start it with: sudo systemctl start ollama'
+          : 'No verified launchable Ollama executable was found.'
+      }
+    }
+
+    if (this.platform === 'darwin') {
+      if (installation.installKind === 'macos_desktop_app') {
+        const bundlePath =
+          installation.appBundlePath ?? installation.installDir ?? '/Applications/Ollama.app'
+        if (!bundlePath.endsWith('.app') || isDisallowedPosixCliDir(bundlePath)) {
+          return {
+            spawned: false,
+            errorCode: 'INVALID_LAUNCH_TARGET',
+            errorMessage: 'Invalid macOS Ollama application bundle path.'
+          }
+        }
+        const appBinary =
+          installation.executablePath ?? path.posix.join(bundlePath, 'Contents', 'MacOS', 'Ollama')
+        const liveStat = await this.statFile(appBinary)
+        if (!liveStat.exists || !liveStat.isFile || liveStat.sizeBytes <= 0) {
+          return {
+            spawned: false,
+            errorCode: liveStat.errorCode ?? 'EXECUTABLE_MISSING',
+            errorMessage: 'Ollama.app could not be found in Applications.'
+          }
+        }
+        if (liveStat.isExecutable === false || !(await this.checkExecutableFn(appBinary))) {
+          return {
+            spawned: false,
+            errorCode: 'EACCES',
+            errorMessage: 'Ollama.app lacks execute permission.'
+          }
+        }
+        if ((await this.isProcessRunning('Ollama')) || (await this.isProcessRunning('ollama'))) {
+          return { spawned: true }
+        }
+        return this.spawnDetachedFn(MACOS_OPEN_BIN, ['-a', bundlePath])
+      }
+
+      if (installation.installKind === 'standalone_cli' && installation.executablePath) {
+        if (isDisallowedPosixCliDir(path.posix.dirname(installation.executablePath))) {
+          return {
+            spawned: false,
+            errorCode: 'INVALID_LAUNCH_TARGET',
+            errorMessage: 'Ollama CLI binary resides in an untrusted directory.'
+          }
+        }
+        const liveStat = await this.statFile(installation.executablePath)
+        if (!liveStat.exists || !liveStat.isFile || liveStat.sizeBytes <= 0) {
+          return {
+            spawned: false,
+            errorCode: liveStat.errorCode ?? 'EXECUTABLE_MISSING',
+            errorMessage: 'Ollama CLI binary is missing.'
+          }
+        }
+        if (
+          liveStat.isExecutable === false ||
+          !(await this.checkExecutableFn(installation.executablePath))
+        ) {
+          return {
+            spawned: false,
+            errorCode: 'EACCES',
+            errorMessage: 'Ollama CLI binary lacks execute permission.'
+          }
+        }
+        const verifiedPath = liveStat.canonicalPath ?? installation.executablePath
+        if (
+          path.posix.basename(verifiedPath) !== 'ollama' ||
+          FORBIDDEN_EXECUTABLE_NAMES.has(path.posix.basename(verifiedPath).toLowerCase())
+        ) {
+          return {
+            spawned: false,
+            errorCode: 'INVALID_LAUNCH_TARGET',
+            errorMessage: 'Launch target failed verified macOS Ollama CLI checks.'
+          }
+        }
+        if ((await this.isProcessRunning('ollama')) || (await this.isProcessRunning('Ollama'))) {
+          return { spawned: true }
+        }
+        const outcome = await this.spawnDetachedFn(verifiedPath, ['serve'])
+        if (outcome.spawned && typeof outcome.pid === 'number' && outcome.pid > 0) {
+          this.ownedServerPids.add(outcome.pid)
+        }
+        return outcome
+      }
+
+      return {
+        spawned: false,
+        errorCode: 'UNLAUNCHABLE_INSTALLATION',
+        errorMessage: 'No verified macOS Ollama launch target was found.'
+      }
+    }
+
+    if (this.platform === 'linux') {
+      if (
+        installation.managedBySystemService ||
+        installation.installKind === 'linux_systemd_service'
+      ) {
+        return {
+          spawned: false,
+          errorCode: 'SYSTEMD_MANAGED_SERVICE',
+          errorMessage: 'Ollama is managed by systemd; start it with: sudo systemctl start ollama'
+        }
+      }
+
+      if (installation.installKind !== 'standalone_cli' || !installation.executablePath) {
+        return {
+          spawned: false,
+          errorCode: 'UNLAUNCHABLE_INSTALLATION',
+          errorMessage: 'No verified Linux Ollama executable was found.'
+        }
+      }
+
+      if (isDisallowedPosixCliDir(path.posix.dirname(installation.executablePath))) {
+        return {
+          spawned: false,
+          errorCode: 'INVALID_LAUNCH_TARGET',
+          errorMessage: 'Linux Ollama binary resides in an untrusted directory.'
+        }
+      }
+
+      const liveStat = await this.statFile(installation.executablePath)
+      if (!liveStat.exists || !liveStat.isFile || liveStat.sizeBytes <= 0) {
+        return {
+          spawned: false,
+          errorCode: liveStat.errorCode ?? 'EXECUTABLE_MISSING',
+          errorMessage: 'Linux Ollama executable is missing or inaccessible.'
+        }
+      }
+      if (
+        liveStat.isExecutable === false ||
+        !(await this.checkExecutableFn(installation.executablePath))
+      ) {
+        return {
+          spawned: false,
+          errorCode: 'EACCES',
+          errorMessage: 'Linux Ollama binary lacks execute permission (chmod +x).'
+        }
+      }
+
+      const verifiedPath = liveStat.canonicalPath ?? installation.executablePath
+      if (
+        path.posix.basename(verifiedPath) !== 'ollama' ||
+        FORBIDDEN_EXECUTABLE_NAMES.has(path.posix.basename(verifiedPath).toLowerCase())
+      ) {
+        return {
+          spawned: false,
+          errorCode: 'INVALID_LAUNCH_TARGET',
+          errorMessage: 'Launch target failed verified Linux Ollama CLI checks.'
+        }
+      }
+
+      if (await this.isProcessRunning('ollama')) {
+        return { spawned: true }
+      }
+
+      const outcome = await this.spawnDetachedFn(verifiedPath, ['serve'])
+      if (outcome.spawned && typeof outcome.pid === 'number' && outcome.pid > 0) {
+        this.ownedServerPids.add(outcome.pid)
+      }
+      return outcome
+    }
+
+    if (!installation.executablePath) {
       return {
         spawned: false,
         errorCode: 'UNLAUNCHABLE_INSTALLATION',
@@ -1205,7 +2093,7 @@ export class DefaultOllamaPlatformProbe implements OllamaPlatformProbe {
     let availableMemoryBytes: number | undefined
 
     try {
-      const mem = this.readMemoryInfoFn()
+      const mem = await this.readMemoryInfoFn()
       totalMemoryBytes = mem.totalBytes
       availableMemoryBytes = mem.availableBytes
     } catch (err: unknown) {

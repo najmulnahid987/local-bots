@@ -1,5 +1,6 @@
 import path from 'node:path'
 import fs from 'node:fs'
+import { getPlatformCapabilities } from '../platform'
 
 // ============================================================================
 // Constants & Configurations
@@ -275,7 +276,7 @@ export class WorkspacePathGuard {
 
   /**
    * Asserts that a candidate path is strictly contained within the canonical root.
-   * Handles platform case-sensitivity (Windows case-insensitive comparison).
+   * Handles platform case-sensitivity (Windows and default macOS APFS case-insensitive comparison).
    */
   public static assertContainsPath(canonicalRoot: string, targetPath: string): void {
     const rel = path.relative(canonicalRoot, targetPath)
@@ -287,7 +288,7 @@ export class WorkspacePathGuard {
       )
     }
 
-    if (process.platform === 'win32') {
+    if (getPlatformCapabilities().isCaseInsensitiveFilesystem) {
       const lowerRoot = canonicalRoot.toLowerCase()
       const lowerTarget = targetPath.toLowerCase()
       const lowerRel = path.relative(lowerRoot, lowerTarget)
