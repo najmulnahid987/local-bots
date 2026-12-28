@@ -471,4 +471,69 @@ describe('ModelRecommendationService, LocalModelCatalog & /api/ps (Phase 14 Step
     expect(result.existingModels[0].isCurrentlyLoaded).toBe(true)
     expect(result.existingModels[0].loadedSizeVramBytes).toBe(2147483648)
   })
+
+  it('21. recommends safely for Apple Silicon unified memory while still blocking oversized models on 8 GB Macs (Step 18.5)', () => {
+    const svc = makeService()
+
+    const mac24 = svc.evaluateRecommendations({
+      hardware: makeHardware({
+        platform: 'darwin',
+        architecture: 'arm64',
+        osName: 'macOS',
+        memory: {
+          totalBytes: 24 * GIB,
+          availableBytes: 17 * GIB,
+          isUnifiedMemory: true,
+          confidence: 'high'
+        },
+        gpus: [
+          {
+            name: 'Apple M4 Pro GPU',
+            vendor: 'apple',
+            deviceType: 'integrated',
+            unifiedMemory: true,
+            sharedMemoryBytes: 24 * GIB,
+            accelerationStatus: 'unknown',
+            detectionConfidence: 'medium'
+          }
+        ]
+      }),
+      runtimeStatus: makeRuntimeStatus({ platform: 'darwin', architecture: 'arm64' }),
+      installedModels: []
+    })
+
+    const qwen8b = mac24.recommendations.find((r) => r.entry.id === 'qwen3:8b')
+    expect(qwen8b?.suitability).toBe('recommended')
+    expect(qwen8b?.reason).toContain('unified system memory')
+
+    const mac8 = svc.evaluateRecommendations({
+      hardware: makeHardware({
+        platform: 'darwin',
+        architecture: 'arm64',
+        osName: 'macOS',
+        memory: {
+          totalBytes: 8 * GIB,
+          availableBytes: 4.5 * GIB,
+          isUnifiedMemory: true,
+          confidence: 'high'
+        },
+        gpus: [
+          {
+            name: 'Apple M2 GPU',
+            vendor: 'apple',
+            deviceType: 'integrated',
+            unifiedMemory: true,
+            sharedMemoryBytes: 8 * GIB,
+            accelerationStatus: 'unknown',
+            detectionConfidence: 'medium'
+          }
+        ]
+      }),
+      runtimeStatus: makeRuntimeStatus({ platform: 'darwin', architecture: 'arm64' }),
+      installedModels: []
+    })
+    const qwen14b = mac8.recommendations.find((r) => r.entry.id === 'qwen3:14b')
+    expect(qwen14b?.suitability).toBe('not_recommended')
+    expect(qwen14b?.reason).not.toContain('Windows')
+  })
 })

@@ -1,6 +1,10 @@
 import { ReactElement, useState, useEffect, useCallback } from 'react'
-import { Plus, RefreshCw, Loader2, AlertCircle, CheckCircle2, Cpu } from 'lucide-react'
-import type { ProviderCatalogDto, ProviderConnectionSummary } from '../../../../shared/providers'
+import { Plus, RefreshCw, Loader2, AlertCircle, CheckCircle2, Cpu, ShieldAlert } from 'lucide-react'
+import type {
+  CredentialStorageStatusDto,
+  ProviderCatalogDto,
+  ProviderConnectionSummary
+} from '../../../../shared/providers'
 import { ProviderConnectionCard } from './ProviderConnectionCard'
 import { AddProviderConnectionDialog } from './AddProviderConnectionDialog'
 import { TestProviderConnectionDialog } from './TestProviderConnectionDialog'
@@ -12,6 +16,9 @@ import { ProviderPrivacyInformation } from './ProviderPrivacyInformation'
 export function ProviderConnectionsSection(): ReactElement {
   const [catalog, setCatalog] = useState<ProviderCatalogDto | null>(null)
   const [connections, setConnections] = useState<readonly ProviderConnectionSummary[]>([])
+  const [credentialStorageStatus, setCredentialStorageStatus] =
+    useState<CredentialStorageStatusDto | null>(null)
+  const [isCheckingStorageStatus, setIsCheckingStorageStatus] = useState<boolean>(false)
   const [isLoading, setIsLoading] = useState<boolean>(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [notification, setNotification] = useState<{
@@ -47,13 +54,17 @@ export function ProviderConnectionsSection(): ReactElement {
         throw new Error('AI provider service bridge is not available in this window.')
       }
 
-      const [loadedCatalog, loadedConnections] = await Promise.all([
+      const [loadedCatalog, loadedConnections, storageStatus] = await Promise.all([
         window.api.providers.getCatalog(),
-        window.api.providers.listConnections()
+        window.api.providers.listConnections(),
+        typeof window.api.providers.getCredentialStorageStatus === 'function'
+          ? window.api.providers.getCredentialStorageStatus().catch(() => null)
+          : Promise.resolve(null)
       ])
 
       setCatalog(loadedCatalog)
       setConnections(loadedConnections)
+      setCredentialStorageStatus(storageStatus)
     } catch (err: unknown) {
       const msg =
         err instanceof Error ? err.message : 'Failed to connect to the local provider manager.'
@@ -72,14 +83,18 @@ export function ProviderConnectionsSection(): ReactElement {
           throw new Error('AI provider service bridge is not available in this window.')
         }
 
-        const [loadedCatalog, loadedConnections] = await Promise.all([
+        const [loadedCatalog, loadedConnections, storageStatus] = await Promise.all([
           window.api.providers.getCatalog(),
-          window.api.providers.listConnections()
+          window.api.providers.listConnections(),
+          typeof window.api.providers.getCredentialStorageStatus === 'function'
+            ? window.api.providers.getCredentialStorageStatus().catch(() => null)
+            : Promise.resolve(null)
         ])
 
         if (isMounted) {
           setCatalog(loadedCatalog)
           setConnections(loadedConnections)
+          setCredentialStorageStatus(storageStatus)
         }
       } catch (err: unknown) {
         if (isMounted) {
@@ -111,6 +126,24 @@ export function ProviderConnectionsSection(): ReactElement {
       setLoadError(msg)
     }
   }, [])
+
+  const retryCredentialStorageCheck = useCallback(async (): Promise<void> => {
+    if (typeof window.api?.providers?.getCredentialStorageStatus !== 'function') {
+      return
+    }
+    setIsCheckingStorageStatus(true)
+    try {
+      const nextStatus = await window.api.providers.getCredentialStorageStatus()
+      setCredentialStorageStatus(nextStatus)
+      if (nextStatus.available) {
+        showNotification('OS-backed credential storage is now available.')
+      }
+    } catch {
+      // Keep prior warning if re-probe fails
+    } finally {
+      setIsCheckingStorageStatus(false)
+    }
+  }, [showNotification])
 
   return (
     <section className="settings-section" aria-labelledby="provider-connections-heading">
@@ -209,6 +242,34 @@ export function ProviderConnectionsSection(): ReactElement {
         </div>
       )}
 
+      {credentialStorageStatus && !credentialStorageStatus.available && (
+        <div
+          className="section-alert section-alert-error"
+          role="alert"
+          data-testid="credential-storage-warning"
+        >
+          <ShieldAlert size={18} className="alert-icon" aria-hidden="true" />
+          <div className="alert-body">
+            <strong>
+              {credentialStorageStatus.isWeakFallbackRejected
+                ? 'Insecure Plaintext Keyring Blocked'
+                : 'Secure Credential Storage Unavailable'}
+            </strong>
+            <p>{credentialStorageStatus.summary}</p>
+            {credentialStorageStatus.guidance && <p>{credentialStorageStatus.guidance}</p>}
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm retry-btn"
+              onClick={() => void retryCredentialStorageCheck()}
+              disabled={isCheckingStorageStatus}
+              data-testid="btn-retry-credential-storage"
+            >
+              {isCheckingStorageStatus ? 'Checking...' : 'Retry Check'}
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="section-content">
         {isLoading && connections.length === 0 ? (
           <div className="section-loading-state" data-testid="providers-loading">
@@ -261,6 +322,7 @@ export function ProviderConnectionsSection(): ReactElement {
         <AddProviderConnectionDialog
           isOpen={isAddOpen}
           catalog={catalog}
+          credentialStorageStatus={credentialStorageStatus}
           onClose={() => setIsAddOpen(false)}
           onSuccess={(created) => {
             refreshConnections()
@@ -286,6 +348,7 @@ export function ProviderConnectionsSection(): ReactElement {
           isOpen={replacingConnection !== null}
           connection={replacingConnection}
           catalog={catalog}
+          credentialStorageStatus={credentialStorageStatus}
           onClose={() => setReplacingConnection(null)}
           onSuccess={(updated) => {
             refreshConnections()

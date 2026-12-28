@@ -2,6 +2,7 @@ import * as path from 'node:path'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { ensureSecureDirectorySync, isPathContainedInDirectory } from '../../../platform'
 
 export interface OcrJobDirectory {
   readonly jobId: string
@@ -12,13 +13,20 @@ export interface OcrJobDirectory {
   readonly cleanup: () => Promise<void>
 }
 
+function assertValidPageNumber(pageNumber: number): void {
+  if (!Number.isInteger(pageNumber) || pageNumber < 1) {
+    throw new Error(`Invalid OCR page number: ${String(pageNumber)}`)
+  }
+}
+
 /**
  * Manages isolated, bounded temporary directories for OCR raster images and TSV outputs.
  *
  * Invariants:
- * 1. Directory path strictly contained within application temp root.
+ * 1. Directory path strictly contained within canonicalized application temp root
+ *    (handles macOS `/tmp` -> `/private/tmp` and `/var` -> `/private/var` symlinks safely).
  * 2. Uses cryptographic randomUUID for job identification; never interpolates user filenames.
- * 3. Atomic recursive deletion on cleanup, ignoring non-fatal removal errors.
+ * 3. Enforces restrictive POSIX permissions (`0o700`) and atomic recursive deletion on cleanup.
  */
 export class OcrTempStorageManager {
   private readonly baseTempDir: string
@@ -33,35 +41,38 @@ export class OcrTempStorageManager {
   }
 
   /**
-   * Creates an isolated job temporary directory with containment validation.
+   * Creates an isolated job temporary directory with canonical containment validation.
    */
   public async createJobDirectory(): Promise<OcrJobDirectory> {
     const jobId = randomUUID()
-    const dirPath = path.resolve(this.baseTempDir, jobId)
 
-    // Ensure base directory exists
-    if (!fs.existsSync(this.baseTempDir)) {
-      fs.mkdirSync(this.baseTempDir, { recursive: true })
-    }
+    // Ensure base directory exists with restrictive permissions on POSIX
+    ensureSecureDirectorySync(this.baseTempDir)
 
-    // Verify canonical path containment before creating
+    // Canonicalize base first so macOS symlinked temp roots (/tmp -> /private/tmp, /var -> /private/var)
+    // share the same canonical prefix as job directory path.
     const canonicalBase = fs.realpathSync(this.baseTempDir)
-    if (!dirPath.startsWith(canonicalBase)) {
+    const dirPath = path.resolve(canonicalBase, jobId)
+
+    if (!isPathContainedInDirectory(canonicalBase, dirPath)) {
       throw new Error('Directory traversal attempt detected in OCR temporary storage allocation.')
     }
 
-    fs.mkdirSync(dirPath, { recursive: true })
+    ensureSecureDirectorySync(dirPath)
 
     const getPageImagePath = (pageNumber: number): string => {
+      assertValidPageNumber(pageNumber)
       return path.join(dirPath, `page_${pageNumber}.png`)
     }
 
     const getPageTsvBasePath = (pageNumber: number): string => {
+      assertValidPageNumber(pageNumber)
       // Tesseract automatically appends .tsv to output base
       return path.join(dirPath, `page_${pageNumber}_out`)
     }
 
     const getPageTsvPath = (pageNumber: number): string => {
+      assertValidPageNumber(pageNumber)
       return path.join(dirPath, `page_${pageNumber}_out.tsv`)
     }
 

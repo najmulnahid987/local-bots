@@ -794,7 +794,7 @@ describe('Phase 3 Step 3.9: End-to-End BYOK Provider Integration & Gate Verifica
       providerManager.generateText(created.id, 'gpt-6-luna', {
         messages: [{ role: 'user', content: 'test' }]
       })
-    ).rejects.toThrow(/credential missing or corrupted/i)
+    ).rejects.toThrow(/credential missing, locked, or could not be decrypted/i)
   })
 
   // 14. Prevent unsupported capability execution before decrypting credentials or making requests

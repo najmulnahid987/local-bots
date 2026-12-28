@@ -6,6 +6,7 @@ import {
   type StorageTarget,
   STORAGE_TARGETS
 } from '../../shared/privacy'
+import { isPathContainedInDirectory, resolveAppStoragePaths } from '../platform'
 import type { CredentialVault } from '../security/credential-vault/credential-vault'
 
 export class PrivacyServiceError extends Error {
@@ -79,11 +80,11 @@ export class PrivacyService {
    * Retrieves authoritative local storage paths, database file sizes, and OS encryption status.
    */
   public async getStorageInfo(): Promise<LocalStorageInfoDto> {
-    const databaseDir = path.join(this.userDataPath, 'database')
-    const databasePath = path.join(databaseDir, 'app.sqlite')
-    const walPath = path.join(databaseDir, 'app.sqlite-wal')
-    const documentsPath = path.join(this.userDataPath, 'documents')
-    const credentialsPath = path.join(this.userDataPath, 'credentials')
+    const storagePaths = resolveAppStoragePaths(this.userDataPath)
+    const databasePath = storagePaths.databasePath
+    const walPath = storagePaths.walPath
+    const documentsPath = storagePaths.documentsDir
+    const credentialsPath = storagePaths.credentialsDir
 
     let databaseSizeBytes = 0
     let walSizeBytes = 0
@@ -117,7 +118,8 @@ export class PrivacyService {
         encryptionBackend = 'unknown'
       }
     } else {
-      // Fallback check based on platform defaults
+      // Without an injected CredentialVault, report unavailability conservatively on Linux
+      // and platform defaults on Windows/macOS until runtime vault checks run.
       encryptionAvailable = this.platform === 'win32' || this.platform === 'darwin'
       encryptionBackend =
         this.platform === 'win32' ? 'dpapi' : this.platform === 'darwin' ? 'keychain' : 'unknown'
@@ -170,7 +172,12 @@ export class PrivacyService {
     const resolvedRoot = path.resolve(this.userDataPath)
 
     // Security guard: Ensure target is strictly inside or equal to userDataPath
-    if (!resolved.startsWith(resolvedRoot)) {
+    if (
+      !isPathContainedInDirectory(resolvedRoot, resolved, {
+        allowEqual: true,
+        platform: this.platform as NodeJS.Platform
+      })
+    ) {
       throw new PrivacyServiceError(
         'Path traversal detected: storage folder escapes application data directory.',
         'ACCESS_DENIED'

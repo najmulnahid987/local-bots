@@ -1,6 +1,7 @@
 import { ReactElement, useState, useMemo, FormEvent, KeyboardEvent } from 'react'
 import { X, Loader2, KeyRound } from 'lucide-react'
 import type {
+  CredentialStorageStatusDto,
   ProviderConnectionSummary,
   ProviderCatalogDto,
   ModelDescriptorDto
@@ -10,6 +11,7 @@ export interface ReplaceProviderCredentialDialogProps {
   readonly isOpen?: boolean
   readonly connection: ProviderConnectionSummary | null
   readonly catalog: ProviderCatalogDto | null
+  readonly credentialStorageStatus?: CredentialStorageStatusDto | null
   readonly onClose: () => void
   readonly onSuccess: (updated: ProviderConnectionSummary) => void
 }
@@ -18,6 +20,7 @@ export function ReplaceProviderCredentialDialog({
   isOpen = true,
   connection,
   catalog,
+  credentialStorageStatus = null,
   onClose,
   onSuccess
 }: ReplaceProviderCredentialDialogProps): ReactElement | null {
@@ -49,9 +52,18 @@ export function ReplaceProviderCredentialDialog({
     }
   }
 
+  const isStorageBlocked = Boolean(credentialStorageStatus && !credentialStorageStatus.available)
+
   const handleSubmit = async (e: FormEvent): Promise<void> => {
     e.preventDefault()
     setErrorMessage(null)
+
+    if (isStorageBlocked && credentialStorageStatus) {
+      setErrorMessage(
+        `${credentialStorageStatus.summary} ${credentialStorageStatus.guidance ?? ''}`.trim()
+      )
+      return
+    }
 
     const trimmedKey = apiKey.trim()
     if (!trimmedKey) {
@@ -135,6 +147,19 @@ export function ReplaceProviderCredentialDialog({
               </div>
             )}
 
+            {isStorageBlocked && credentialStorageStatus && (
+              <div
+                className="form-alert form-alert-error"
+                role="alert"
+                data-testid="replace-key-storage-warning"
+              >
+                <div>{credentialStorageStatus.summary}</div>
+                {credentialStorageStatus.guidance && (
+                  <div className="alert-footnote">{credentialStorageStatus.guidance}</div>
+                )}
+              </div>
+            )}
+
             <div className="form-group">
               <label htmlFor="replace-model-select" className="form-label">
                 Verification Model
@@ -193,7 +218,7 @@ export function ReplaceProviderCredentialDialog({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isStorageBlocked}
               data-testid="submit-replace-button"
             >
               {isSubmitting ? (

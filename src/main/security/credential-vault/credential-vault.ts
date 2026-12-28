@@ -2,7 +2,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
+  type CredentialBackendId,
   type CredentialRef,
+  type CredentialStorageStatusDto,
   type CredentialVaultOptions,
   type EncryptionAvailabilityResult,
   type ISafeStorageAdapter,
@@ -72,31 +74,60 @@ export class CredentialVault {
 
   /**
    * Verifies operating-system encryption availability and evaluates platform-specific backends.
-   * On Linux: strictly rejects `basic_text` obfuscation.
+   * On Linux: strictly rejects `basic_text` obfuscation and unverified backends.
    */
   public async checkAvailability(): Promise<EncryptionAvailabilityResult> {
     const platform = this.platform
 
     try {
+      if (typeof this.safeStorage.isAppReady === 'function' && !this.safeStorage.isAppReady()) {
+        return {
+          available: false,
+          state: 'initializing',
+          platform,
+          backend: platform === 'win32' ? 'dpapi' : platform === 'darwin' ? 'keychain' : 'unknown',
+          reason: 'APP_INITIALIZING'
+        }
+      }
+
       const isAsyncAvailable = await this.safeStorage.isAsyncEncryptionAvailable()
 
       if (platform === 'linux') {
-        const backend = this.safeStorage.getSelectedStorageBackend
-          ? this.safeStorage.getSelectedStorageBackend()
+        const hasBackendProbe = typeof this.safeStorage.getSelectedStorageBackend === 'function'
+        const backend: CredentialBackendId = hasBackendProbe
+          ? this.safeStorage.getSelectedStorageBackend!()
           : 'unknown'
 
         if (backend === 'basic_text') {
           return {
             available: false,
+            state: 'basic_text_rejected',
             platform: 'linux',
             backend: 'basic_text',
             reason: 'LINUX_WEAK_BACKEND_REJECTED'
           }
         }
 
+        if (hasBackendProbe && backend === 'unknown') {
+          return {
+            available: false,
+            state: 'unknown_backend',
+            platform: 'linux',
+            backend: 'unknown',
+            reason: isAsyncAvailable ? 'UNKNOWN_BACKEND_REJECTED' : 'ASYNC_ENCRYPTION_UNAVAILABLE'
+          }
+        }
+
         if (!isAsyncAvailable) {
           return {
             available: false,
+            state:
+              backend === 'gnome_libsecret' ||
+              backend === 'kwallet' ||
+              backend === 'kwallet5' ||
+              backend === 'kwallet6'
+                ? 'linux_keyring_locked'
+                : 'linux_keyring_unavailable',
             platform: 'linux',
             backend,
             reason: 'ASYNC_ENCRYPTION_UNAVAILABLE'
@@ -105,31 +136,185 @@ export class CredentialVault {
 
         return {
           available: true,
+          state: 'available',
           platform: 'linux',
           backend
         }
       }
 
-      // Windows and macOS
-      if (!isAsyncAvailable) {
+      if (platform === 'win32' || platform === 'darwin') {
+        const backend: CredentialBackendId = platform === 'win32' ? 'dpapi' : 'keychain'
+        if (!isAsyncAvailable) {
+          return {
+            available: false,
+            state: 'unavailable',
+            platform,
+            backend,
+            reason: 'ASYNC_ENCRYPTION_UNAVAILABLE'
+          }
+        }
+
         return {
-          available: false,
+          available: true,
+          state: 'available',
           platform,
-          reason: 'ASYNC_ENCRYPTION_UNAVAILABLE'
+          backend
         }
       }
 
       return {
-        available: true,
-        platform
+        available: false,
+        state: 'unknown_backend',
+        platform,
+        backend: 'unknown',
+        reason: 'UNKNOWN_BACKEND_REJECTED'
       }
     } catch {
       return {
         available: false,
+        state: 'unavailable',
         platform,
+        backend: platform === 'win32' ? 'dpapi' : platform === 'darwin' ? 'keychain' : 'unknown',
         reason: 'ENCRYPTION_INITIALIZATION_FAILED'
       }
     }
+  }
+
+  /**
+   * Returns a cross-platform status summary and non-secret remediation guidance
+   * suitable for Settings UI and diagnostics.
+   */
+  public async getStorageStatus(): Promise<CredentialStorageStatusDto> {
+    const check = await this.checkAvailability()
+    const base = {
+      available: check.available,
+      state: check.state,
+      platform: check.platform,
+      backend: check.backend,
+      isWeakFallbackRejected: check.state === 'basic_text_rejected',
+      localOllamaAvailable: true as const
+    }
+
+    if (check.available) {
+      const backendLabel =
+        check.backend === 'dpapi'
+          ? 'Windows DPAPI'
+          : check.backend === 'keychain'
+            ? 'macOS Keychain'
+            : check.backend === 'gnome_libsecret'
+              ? 'Linux GNOME Keyring / Secret Service'
+              : check.backend.startsWith('kwallet')
+                ? `Linux KDE Wallet (${check.backend})`
+                : 'OS Credential Storage'
+      return {
+        ...base,
+        summary: `OS-backed credential encryption is active (${backendLabel}).`
+      }
+    }
+
+    if (check.state === 'initializing') {
+      return {
+        ...base,
+        summary: 'OS credential storage is initializing.',
+        guidance:
+          'Wait for Orbit startup to finish, then click Retry Check. Local Ollama models do not require a keyring.'
+      }
+    }
+
+    if (check.state === 'basic_text_rejected') {
+      return {
+        ...base,
+        summary:
+          'Orbit detected an insecure plaintext fallback (basic_text) on Linux and blocked saving cloud API keys.',
+        guidance:
+          'Install and unlock a Secret Service keyring (such as GNOME Keyring / libsecret or KDE Wallet) in your desktop session, then click Retry Check. Local Ollama models remain usable without an API key or keyring.'
+      }
+    }
+
+    if (check.state === 'linux_keyring_locked') {
+      return {
+        ...base,
+        summary: `Your Linux keyring (${check.backend}) is currently locked or inaccessible.`,
+        guidance:
+          'Unlock your GNOME Keyring or KDE Wallet in your desktop session, then click Retry Check. Existing encrypted credentials were preserved untouched, and local Ollama models remain usable.'
+      }
+    }
+
+    if (check.state === 'linux_keyring_unavailable' || check.state === 'unknown_backend') {
+      if (check.platform === 'linux') {
+        return {
+          ...base,
+          summary: 'No supported Linux OS keyring backend was detected for storing cloud API keys.',
+          guidance:
+            'Start a desktop session with GNOME Keyring (libsecret) or KDE Wallet (kwallet5/kwallet6), then click Retry Check. Local Ollama models remain usable without a keyring.'
+        }
+      }
+      return {
+        ...base,
+        summary: `Operating system '${check.platform}' credential storage backend is unsupported or unavailable.`,
+        guidance:
+          'Cloud API keys cannot be stored securely without a supported OS vault. Local Ollama models remain usable without an API key.'
+      }
+    }
+
+    if (check.platform === 'darwin') {
+      return {
+        ...base,
+        summary: 'macOS Keychain encryption is currently unavailable.',
+        guidance:
+          'Ensure your macOS login Keychain is unlocked in Keychain Access and allow Orbit access if prompted, then click Retry Check. Local Ollama models remain usable.'
+      }
+    }
+
+    return {
+      ...base,
+      summary: 'OS-backed credential encryption is currently unavailable on this system.',
+      guidance:
+        'Verify your operating system user profile credential protection is active, then click Retry Check. Local Ollama models remain usable without an API key.'
+    }
+  }
+
+  /**
+   * Ensures a verified OS-backed encryption backend is available before encrypting or decrypting.
+   */
+  private async assertSecureStorageReady(
+    operation: 'store' | 'retrieve' | 'replace'
+  ): Promise<void> {
+    const availability = await this.checkAvailability()
+    if (availability.available) {
+      return
+    }
+
+    const preservedNotice =
+      operation === 'store' ? '' : ' Existing encrypted credentials were preserved untouched.'
+
+    if (availability.reason === 'LINUX_WEAK_BACKEND_REJECTED') {
+      throw new LinuxWeakBackendRejectedError(
+        `Linux basic_text storage backend was detected and rejected. Secure OS keyring (GNOME Keyring or KDE Wallet) is required.${preservedNotice}`
+      )
+    }
+
+    if (availability.state === 'linux_keyring_locked') {
+      throw new EncryptionUnavailableError(
+        `Linux keyring (${availability.backend}) is locked or inaccessible. Unlock your desktop keyring and retry.${preservedNotice}`
+      )
+    }
+
+    if (availability.platform === 'linux') {
+      throw new EncryptionUnavailableError(
+        `No supported Linux OS keyring backend is available (GNOME Keyring or KDE Wallet required). Local Ollama remains usable without a keyring.${preservedNotice}`
+      )
+    }
+
+    if (availability.platform === 'darwin') {
+      throw new EncryptionUnavailableError(
+        `macOS Keychain encryption is unavailable (${availability.reason ?? 'UNKNOWN'}). Unlock your login Keychain and retry.${preservedNotice}`
+      )
+    }
+
+    throw new EncryptionUnavailableError(
+      `Encryption is unavailable on this system: ${availability.reason ?? 'UNKNOWN'}.${preservedNotice}`
+    )
   }
 
   /**
@@ -141,17 +326,7 @@ export class CredentialVault {
       throw new CredentialVaultError('Credential cannot be empty', 'INVALID_CREDENTIAL_INPUT')
     }
 
-    const availability = await this.checkAvailability()
-    if (!availability.available) {
-      if (availability.reason === 'LINUX_WEAK_BACKEND_REJECTED') {
-        throw new LinuxWeakBackendRejectedError(
-          'Linux basic_text storage backend was detected and rejected. Secure OS keyring required.'
-        )
-      }
-      throw new EncryptionUnavailableError(
-        `Encryption is unavailable on this system: ${availability.reason ?? 'UNKNOWN'}`
-      )
-    }
+    await this.assertSecureStorageReady('store')
 
     await this.ensureVaultDir()
 
@@ -243,12 +418,16 @@ export class CredentialVault {
       )
     }
 
+    await this.assertSecureStorageReady('retrieve')
+
     let decryptResult: SafeStorageDecryptionResult
     try {
       decryptResult = await this.safeStorage.decryptStringAsync(encryptedBuffer)
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unknown decryption failure'
-      throw new DecryptionFailureError(`Failed to decrypt credential file: ${message}`)
+      throw new DecryptionFailureError(
+        `Failed to decrypt credential file (existing encrypted file preserved): ${message}`
+      )
     }
 
     // Handle shouldReEncrypt rotation
@@ -298,17 +477,7 @@ export class CredentialVault {
       throw new CredentialVaultError('Credential cannot be empty', 'INVALID_CREDENTIAL_INPUT')
     }
 
-    const availability = await this.checkAvailability()
-    if (!availability.available) {
-      if (availability.reason === 'LINUX_WEAK_BACKEND_REJECTED') {
-        throw new LinuxWeakBackendRejectedError(
-          'Linux basic_text storage backend was detected and rejected. Secure OS keyring required.'
-        )
-      }
-      throw new EncryptionUnavailableError(
-        `Encryption is unavailable on this system: ${availability.reason ?? 'UNKNOWN'}`
-      )
-    }
+    await this.assertSecureStorageReady('replace')
 
     return this.withMutationLock(credentialRef, async () => {
       const finalPath = this.getCredentialFilePath(credentialRef)

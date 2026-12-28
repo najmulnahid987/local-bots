@@ -2,6 +2,7 @@ import { ReactElement, useState, useMemo, FormEvent, KeyboardEvent } from 'react
 import { X, Loader2, KeyRound } from 'lucide-react'
 import { OllamaSetupGuide } from '../ollama/OllamaSetupGuide'
 import type {
+  CredentialStorageStatusDto,
   ProviderCatalogDto,
   ProviderId,
   ModelDescriptorDto,
@@ -11,6 +12,7 @@ import type {
 export interface AddProviderConnectionDialogProps {
   readonly isOpen?: boolean
   readonly catalog: ProviderCatalogDto | null
+  readonly credentialStorageStatus?: CredentialStorageStatusDto | null
   readonly onClose: () => void
   readonly onSuccess: (connection: ProviderConnectionSummary) => void
 }
@@ -18,6 +20,7 @@ export interface AddProviderConnectionDialogProps {
 export function AddProviderConnectionDialog({
   isOpen = true,
   catalog,
+  credentialStorageStatus = null,
   onClose,
   onSuccess
 }: AddProviderConnectionDialogProps): ReactElement | null {
@@ -77,6 +80,10 @@ export function AddProviderConnectionDialog({
     }
   }
 
+  const isCloudStorageBlocked =
+    selectedProviderId !== 'ollama' &&
+    Boolean(credentialStorageStatus && !credentialStorageStatus.available)
+
   const handleSubmit = async (e: FormEvent): Promise<void> => {
     e.preventDefault()
     setErrorMessage(null)
@@ -84,6 +91,13 @@ export function AddProviderConnectionDialog({
     const trimmedLabel = label.trim()
     const trimmedKey = apiKey.trim()
     const isOllama = selectedProviderId === 'ollama'
+
+    if (isCloudStorageBlocked && credentialStorageStatus) {
+      setErrorMessage(
+        `${credentialStorageStatus.summary} ${credentialStorageStatus.guidance ?? ''}`.trim()
+      )
+      return
+    }
 
     if (!trimmedLabel) {
       setErrorMessage('Please provide a connection label.')
@@ -163,6 +177,19 @@ export function AddProviderConnectionDialog({
                 data-testid="add-connection-error"
               >
                 {errorMessage}
+              </div>
+            )}
+
+            {isCloudStorageBlocked && credentialStorageStatus && (
+              <div
+                className="form-alert form-alert-error"
+                role="alert"
+                data-testid="add-connection-storage-warning"
+              >
+                <div>{credentialStorageStatus.summary}</div>
+                {credentialStorageStatus.guidance && (
+                  <div className="alert-footnote">{credentialStorageStatus.guidance}</div>
+                )}
               </div>
             )}
 
@@ -318,7 +345,7 @@ export function AddProviderConnectionDialog({
             <button
               type="submit"
               className="btn btn-primary"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isCloudStorageBlocked}
               data-testid="submit-connection-button"
             >
               {isSubmitting ? (

@@ -414,4 +414,71 @@ describe('HardwareDetectionService (Phase 14 Step 14.3)', () => {
     await service.detectHardware()
     expect(probeCalls).toBe(3)
   })
+
+  it('21. handles Apple Silicon unified memory (without overclaiming Metal or discrete VRAM) and Linux GPU/CPU-only parity (Step 18.5)', async () => {
+    const macProbe = makeProbe({
+      platform: 'darwin',
+      architecture: 'arm64',
+      osVersion: undefined,
+      osRelease: '24.1.0',
+      totalMemoryBytes: 24 * GIB,
+      availableMemoryBytes: 16 * GIB,
+      cpu: { model: 'Apple M4 Pro', manufacturer: 'Apple', logicalCores: 12 },
+      gpu: {
+        adapters: [
+          {
+            name: 'Apple M4 Pro GPU',
+            vendorHint: 'apple',
+            providerName: 'Apple',
+            unifiedMemory: true
+          }
+        ]
+      }
+    })
+
+    // Without active runtime /api/ps evidence, Apple Silicon GPU status remains 'unknown' and has no fake discrete VRAM
+    const noRuntimeSvc = new HardwareDetectionService({ platformProbe: macProbe })
+    const macProfile = await noRuntimeSvc.detectHardware()
+    expect(macProfile.osName).toBe('macOS')
+    expect(macProfile.compatibility.osCompatible).toBe(true)
+    expect(macProfile.memory.isUnifiedMemory).toBe(true)
+    expect(macProfile.gpus[0].vendor).toBe('apple')
+    expect(macProfile.gpus[0].unifiedMemory).toBe(true)
+    expect(macProfile.gpus[0].dedicatedMemoryBytes).toBeUndefined()
+    expect(macProfile.gpus[0].accelerationStatus).toBe('unknown')
+
+    // With /api/ps runtime evidence, Apple Silicon status upgrades to verified_by_runtime
+    const macAdapter = {
+      listRunningModels: vi.fn().mockResolvedValue([
+        {
+          name: 'qwen3.5:4b',
+          model: 'qwen3.5:4b',
+          sizeBytes: 3.1 * GIB,
+          sizeVramBytes: 2.8 * GIB
+        }
+      ])
+    } as unknown as OllamaAdapter
+    const verifiedMacProfile = await new HardwareDetectionService({
+      platformProbe: macProbe,
+      adapter: macAdapter
+    }).detectHardware()
+    expect(verifiedMacProfile.gpus[0].accelerationStatus).toBe('verified_by_runtime')
+
+    // Linux CPU-only missing GPU tools still preserves CPU + RAM and unsupported architectures flag osCompatible=false
+    const linuxCpuProfile = await new HardwareDetectionService({
+      platformProbe: makeProbe({
+        platform: 'linux',
+        architecture: 'x64',
+        gpu: { adapters: [], warning: 'No Linux GPU detected.' }
+      })
+    }).detectHardware()
+    expect(linuxCpuProfile.compatibility.osCompatible).toBe(true)
+    expect(linuxCpuProfile.gpus).toEqual([])
+    expect(linuxCpuProfile.memory.totalBytes).toBe(16 * GIB)
+
+    const unsupportedArch = await new HardwareDetectionService({
+      platformProbe: makeProbe({ platform: 'linux', architecture: 'arm64' })
+    }).detectHardware()
+    expect(unsupportedArch.compatibility.osCompatible).toBe(false)
+  })
 })

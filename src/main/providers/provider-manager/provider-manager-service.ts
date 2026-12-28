@@ -17,9 +17,14 @@ import {
   updateConnectionLabelSchema,
   replaceCredentialSchema
 } from './types'
+import type { CredentialStorageStatusDto } from '../../../shared/providers'
 import { ProviderManagerError } from './errors'
 import { CredentialVault } from '../../security/credential-vault/credential-vault'
-import { type CredentialRef } from '../../security/credential-vault/types'
+import {
+  type CredentialRef,
+  EncryptionUnavailableError,
+  LinuxWeakBackendRejectedError
+} from '../../security/credential-vault/types'
 import { ProviderConnectionRepository } from '../../database/repositories/provider-connection-repository'
 import { type ProviderConnection } from '../../database/repositories/types'
 import { ProviderRegistry, providerRegistry } from '../provider-registry'
@@ -165,6 +170,13 @@ export class ProviderManagerService {
       providers: this.registry.getProviders(),
       models: this.registry.getModels()
     }
+  }
+
+  /**
+   * Returns current OS-backed BYOK credential storage availability and remediation guidance.
+   */
+  public async getCredentialStorageStatus(): Promise<CredentialStorageStatusDto> {
+    return this.vault.getStorageStatus()
   }
 
   /**
@@ -322,11 +334,7 @@ export class ProviderManagerService {
     try {
       credentialRef = await this.vault.store(apiKey)
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err)
-      throw new ProviderManagerError(
-        `Failed to persist credential: ${message}`,
-        'CREDENTIAL_STORAGE_FAILURE'
-      )
+      throw this.toVaultStorageError(err, 'store')
     }
 
     // 3. Persist connection metadata in SQLite
@@ -410,12 +418,9 @@ export class ProviderManagerService {
       let apiKey: string
       try {
         apiKey = await this.vault.retrieve(connection.credentialRef)
-      } catch {
+      } catch (err: unknown) {
         this.connectionRepo.updateStatus(connectionId, 'error')
-        throw new ProviderManagerError(
-          'Failed to retrieve credential: file missing or corrupted.',
-          'CONNECTION_STATUS_ERROR'
-        )
+        throw this.toVaultRetrievalError(err, 'test')
       }
 
       testResult = await adapter.testConnection(apiKey, targetModelId)
@@ -548,11 +553,7 @@ export class ProviderManagerService {
       try {
         await this.vault.replace(connection.credentialRef, newApiKey)
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err)
-        throw new ProviderManagerError(
-          `Failed to replace credential file: ${message}`,
-          'CREDENTIAL_STORAGE_FAILURE'
-        )
+        throw this.toVaultStorageError(err, 'replace')
       }
 
       // 3. Update status to active
@@ -676,12 +677,9 @@ export class ProviderManagerService {
       // Decrypt credential just-in-time
       try {
         apiKey = await this.vault.retrieve(connection.credentialRef)
-      } catch {
+      } catch (err: unknown) {
         this.connectionRepo.updateStatus(connectionId, 'error')
-        throw new ProviderManagerError(
-          'Failed to retrieve credential for generation: credential missing or corrupted.',
-          'CONNECTION_STATUS_ERROR'
-        )
+        throw this.toVaultRetrievalError(err, 'generate')
       }
     }
 
@@ -787,13 +785,13 @@ export class ProviderManagerService {
       }
       try {
         apiKey = await this.vault.retrieve(connection.credentialRef)
-      } catch {
+      } catch (err: unknown) {
         this.connectionRepo.updateStatus(connectionId, 'error')
         yield {
           type: 'error',
           error: {
             code: 'AUTHENTICATION_FAILED',
-            message: 'Failed to retrieve credential: file missing or corrupted.',
+            message: this.toVaultRetrievalError(err, 'stream').message,
             retryable: false
           }
         }
@@ -1206,6 +1204,30 @@ export class ProviderManagerService {
       updatedAt: connection.updatedAt,
       availableModels: persisted && persisted.length > 0 ? persisted : undefined
     }
+  }
+
+  private toVaultStorageError(err: unknown, action: 'store' | 'replace'): ProviderManagerError {
+    const rawMsg = err instanceof Error ? err.message : String(err)
+    if (err instanceof LinuxWeakBackendRejectedError || err instanceof EncryptionUnavailableError) {
+      return new ProviderManagerError(rawMsg, 'CREDENTIAL_STORAGE_FAILURE')
+    }
+    const prefix =
+      action === 'replace' ? 'Failed to replace credential file' : 'Failed to persist credential'
+    return new ProviderManagerError(`${prefix}: ${rawMsg}`, 'CREDENTIAL_STORAGE_FAILURE')
+  }
+
+  private toVaultRetrievalError(
+    err: unknown,
+    context: 'test' | 'generate' | 'stream'
+  ): ProviderManagerError {
+    if (err instanceof LinuxWeakBackendRejectedError || err instanceof EncryptionUnavailableError) {
+      return new ProviderManagerError(err.message, 'CONNECTION_STATUS_ERROR')
+    }
+    const message =
+      context === 'generate'
+        ? 'Failed to retrieve credential for generation: credential missing, locked, or could not be decrypted.'
+        : 'Failed to retrieve credential: file missing, locked, or could not be decrypted.'
+    return new ProviderManagerError(message, 'CONNECTION_STATUS_ERROR')
   }
 
   private async withConnectionLock<T>(connectionId: string, fn: () => Promise<T>): Promise<T> {

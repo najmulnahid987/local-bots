@@ -1,6 +1,7 @@
 import { ipcMain, BrowserWindow } from 'electron'
 import { PROVIDER_IPC_CHANNELS } from '../../shared/ipc'
 import {
+  type CredentialStorageStatusDto,
   type ProviderCatalogDto,
   type ProviderConnectionSummary,
   type ConnectionTestResult,
@@ -93,6 +94,20 @@ export function registerProviderIpcHandlers(
       throw formatIpcError(err)
     }
   })
+
+  // 1B. Get Credential Storage Status
+  ipcMain.removeHandler(PROVIDER_IPC_CHANNELS.GET_CREDENTIAL_STORAGE_STATUS)
+  ipcMain.handle(
+    PROVIDER_IPC_CHANNELS.GET_CREDENTIAL_STORAGE_STATUS,
+    async (event): Promise<CredentialStorageStatusDto> => {
+      try {
+        assertAuthorizedSender(event)
+        return await providerManager.getCredentialStorageStatus()
+      } catch (err) {
+        throw formatIpcError(err)
+      }
+    }
+  )
 
   // 2. List Connections
   ipcMain.removeHandler(PROVIDER_IPC_CHANNELS.LIST_CONNECTIONS)

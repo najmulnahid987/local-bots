@@ -3,7 +3,13 @@ import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
 import { configureLegacyCompatibleUserDataPath, ORBIT_APP_ID } from './user-data-path'
-import { setupSingleInstanceLock, type SingleInstanceController } from './single-instance'
+import {
+  focusExistingWindow,
+  setupSingleInstanceLock,
+  type SingleInstanceController
+} from './single-instance'
+import { getPlatformCapabilities, resolveAppStoragePaths } from './platform'
+import { handleAppActivate, handleWindowAllClosed } from './app-lifecycle'
 import {
   registerIpcHandlers,
   registerProviderIpcHandlers,
@@ -123,7 +129,12 @@ configureLegacyCompatibleUserDataPath(app)
 // Acquire single-instance lock before app.whenReady() and before opening SQLite or CredentialVault.
 const singleInstance = setupSingleInstanceLock(app, () => mainWindow)
 
-function createWindow(): void {
+function createWindow(): BrowserWindow {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    focusExistingWindow(mainWindow)
+    return mainWindow
+  }
+
   // Create the browser window.
   mainWindow = new BrowserWindow({
     width: 900,
@@ -353,6 +364,8 @@ function createWindow(): void {
   } else {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
   }
+
+  return mainWindow
 }
 
 function registerPrimaryInstanceLifecycle(instanceController: SingleInstanceController): void {
@@ -366,9 +379,7 @@ function registerPrimaryInstanceLifecycle(instanceController: SingleInstanceCont
   // for applications and their menu bar to stay active until the user quits
   // explicitly with Cmd + Q.
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') {
-      app.quit()
-    }
+    handleWindowAllClosed(app)
   })
 
   // Orderly shutdown: execute passive checkpoint before database closes
@@ -390,8 +401,12 @@ function registerPrimaryInstanceLifecycle(instanceController: SingleInstanceCont
 }
 
 async function onAppReady(): Promise<void> {
+  const platformCapabilities = getPlatformCapabilities()
+
   // Set app user model id for windows
-  electronApp.setAppUserModelId(ORBIT_APP_ID)
+  if (platformCapabilities.supportsAppUserModelId) {
+    electronApp.setAppUserModelId(ORBIT_APP_ID)
+  }
 
   // Deny all browser permission requests (camera, microphone, geolocation, notifications, etc.)
   session.defaultSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
@@ -463,6 +478,7 @@ async function onAppReady(): Promise<void> {
   let deletionRecoveryRepo: DeletionRecoveryRepository | null = null
   try {
     const userDataPath = app.getPath('userData')
+    const storagePaths = resolveAppStoragePaths(userDataPath)
     botRepo = new BotRepository(db)
     botMemoryRepo = new BotMemoryRepository(db)
     conversationRepo = new ConversationRepository(db)
@@ -471,8 +487,8 @@ async function onAppReady(): Promise<void> {
     deletionRecoveryRepo = new DeletionRecoveryRepository(db)
     storageManager = new DocumentStorageManager({ userDataPath })
 
-    vault = new CredentialVault({ vaultDir: join(userDataPath, 'credentials') })
-    providerRegistry.configurePersistence(join(userDataPath, 'discovered-models-cache.json'))
+    vault = new CredentialVault({ vaultDir: storagePaths.credentialsDir })
+    providerRegistry.configurePersistence(storagePaths.discoveredModelsCachePath)
     providerManager = new ProviderManagerService({
       credentialVault: vault,
       connectionRepo,
@@ -1096,8 +1112,12 @@ async function onAppReady(): Promise<void> {
 
   createWindow()
 
-  app.on('activate', function () {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  app.on('activate', () => {
+    handleAppActivate({
+      getMainWindow: () => mainWindow,
+      getWindowCount: () => BrowserWindow.getAllWindows().length,
+      createWindow
+    })
   })
 }
 

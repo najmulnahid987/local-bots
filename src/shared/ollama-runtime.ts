@@ -7,7 +7,24 @@ import type {
   ModelRecommendationsRequest
 } from './ollama-recommendations'
 
+export const OLLAMA_DOWNLOAD_URL = 'https://ollama.com/download' as const
 export const OLLAMA_WINDOWS_DOWNLOAD_URL = 'https://ollama.com/download/windows' as const
+export const OLLAMA_MACOS_DOWNLOAD_URL = 'https://ollama.com/download/mac' as const
+export const OLLAMA_LINUX_DOWNLOAD_URL = 'https://ollama.com/download/linux' as const
+
+export const OLLAMA_DOWNLOAD_URLS = {
+  win32: OLLAMA_WINDOWS_DOWNLOAD_URL,
+  darwin: OLLAMA_MACOS_DOWNLOAD_URL,
+  linux: OLLAMA_LINUX_DOWNLOAD_URL,
+  default: OLLAMA_DOWNLOAD_URL
+} as const
+
+export function getOfficialOllamaDownloadUrl(platform: string = process.platform): string {
+  if (platform === 'win32') return OLLAMA_DOWNLOAD_URLS.win32
+  if (platform === 'darwin') return OLLAMA_DOWNLOAD_URLS.darwin
+  if (platform === 'linux') return OLLAMA_DOWNLOAD_URLS.linux
+  return OLLAMA_DOWNLOAD_URLS.default
+}
 
 export const OLLAMA_RUNTIME_CLASSIFICATIONS = [
   'running',
@@ -18,8 +35,21 @@ export const OLLAMA_RUNTIME_CLASSIFICATIONS = [
 ] as const
 export type OllamaRuntimeClassification = (typeof OLLAMA_RUNTIME_CLASSIFICATIONS)[number]
 
-export const OLLAMA_INSTALL_KINDS = ['windows_desktop_app', 'standalone_cli', 'unknown'] as const
+export const OLLAMA_INSTALL_KINDS = [
+  'windows_desktop_app',
+  'macos_desktop_app',
+  'standalone_cli',
+  'linux_systemd_service',
+  'unknown'
+] as const
 export type OllamaInstallKind = (typeof OLLAMA_INSTALL_KINDS)[number]
+
+export interface OllamaSystemdServiceInfo {
+  readonly present: boolean
+  readonly state: 'active' | 'inactive' | 'failed' | 'unknown'
+  readonly scope: 'system' | 'user' | 'unknown'
+  readonly unitPath?: string
+}
 
 export const OLLAMA_HEALTH_STATES = [
   'healthy',
@@ -61,10 +91,13 @@ export interface OllamaInstallationDto {
   readonly detected: boolean
   readonly launchable: boolean
   readonly installKind: OllamaInstallKind
-  readonly discoverySource: 'standard_dir' | 'path' | 'registry' | 'none'
+  readonly discoverySource: 'standard_dir' | 'path' | 'registry' | 'systemd' | 'none'
   readonly executablePath?: string
   readonly installDir?: string
+  readonly appBundlePath?: string
   readonly cliPath?: string
+  readonly systemdService?: OllamaSystemdServiceInfo
+  readonly managedBySystemService?: boolean
   readonly detail: string
 }
 
@@ -72,9 +105,12 @@ export interface OllamaRuntimeStatusDto {
   readonly classification: OllamaRuntimeClassification
   readonly phase: OllamaStartupPhase
   readonly platform: string
+  readonly architecture?: string
   readonly platformSupported: boolean
   readonly canManageRuntime: boolean
   readonly providerAvailable: boolean
+  readonly modelsState?: 'empty' | 'has_models' | 'unknown'
+  readonly installedModelCount?: number
   readonly serverHealth: OllamaServerHealthDto
   readonly installation: OllamaInstallationDto
   readonly message: string
@@ -93,7 +129,7 @@ export interface OllamaStartResultDto {
 
 export interface OllamaOpenDownloadResultDto {
   readonly opened: boolean
-  readonly url: typeof OLLAMA_WINDOWS_DOWNLOAD_URL
+  readonly url: string
   readonly errorMessage?: string
 }
 

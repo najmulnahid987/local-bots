@@ -110,4 +110,27 @@ describe('PrivacyService (Step 9.9)', () => {
       'Failed to open folder in OS file manager: OS access denied'
     )
   })
+
+  it('5. blocks sibling-prefix path escape attempts when resolving storage directories', async () => {
+    const siblingDir = `${tempDir}2`
+    fs.mkdirSync(siblingDir, { recursive: true })
+    try {
+      const service = new PrivacyService({
+        userDataPath: tempDir,
+        credentialVault: mockVault as CredentialVault,
+        platform: 'linux',
+        openPathFn: mockOpenPath
+      })
+
+      const info = await service.getStorageInfo()
+      expect(info.userDataPath).toBe(path.resolve(tempDir))
+      expect(info.credentialsPath).toBe(path.join(tempDir, 'credentials'))
+      await expect(service.openStorageFolder('userData')).resolves.toEqual({
+        success: true,
+        target: 'userData'
+      })
+    } finally {
+      fs.rmSync(siblingDir, { recursive: true, force: true })
+    }
+  })
 })

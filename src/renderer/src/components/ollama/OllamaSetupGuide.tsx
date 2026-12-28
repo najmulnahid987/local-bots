@@ -432,8 +432,11 @@ export function OllamaSetupGuide({
           </div>
 
           <p className="form-helper" style={{ margin: 0 }}>
-            Download and install Ollama from its official website, then return to Orbit and select
-            Check again.
+            {status.platform === 'darwin'
+              ? 'Download Ollama for macOS from https://ollama.com/download, drag Ollama.app to Applications, then return to Orbit and select Check again.'
+              : status.platform === 'linux'
+                ? 'Install Ollama for Linux via https://ollama.com/download (systemd service or standalone CLI), then return to Orbit and select Check again.'
+                : 'Download and install Ollama from https://ollama.com/download, then return to Orbit and select Check again.'}
           </p>
 
           {downloadOpenedNotice && (
@@ -474,7 +477,9 @@ export function OllamaSetupGuide({
             </div>
 
             <p className="privacy-block-text" style={{ margin: '0 0 10px 0' }}>
-              Ollama is installed, but its local AI server is not responding.
+              {status.installation.managedBySystemService
+                ? 'Ollama is installed as a Linux systemd service, and the local server is currently stopped.'
+                : 'Ollama is installed, but its local AI server is not responding.'}
             </p>
 
             {status.classification === 'installed_but_unmanageable' && (

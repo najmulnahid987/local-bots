@@ -61,6 +61,7 @@ export interface HardwareCpuDto {
 export interface HardwareMemoryDto {
   readonly totalBytes?: number
   readonly availableBytes?: number
+  readonly isUnifiedMemory?: boolean
   readonly confidence: HardwareConfidence
   readonly note?: string
 }
@@ -69,6 +70,7 @@ export interface HardwareGpuDto {
   readonly name: string
   readonly vendor: GpuVendor
   readonly deviceType: GpuDeviceType
+  readonly unifiedMemory?: boolean
   readonly dedicatedMemoryBytes?: number
   readonly sharedMemoryBytes?: number
   readonly driverVersion?: string
