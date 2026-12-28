@@ -2,9 +2,9 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 /**
  * Orchestrates reproducible unsigned packaging for a single native target
- * (`darwin-arm64` .dmg or `linux-x64` .deb). Must execute on the native target OS/arch.
+ * (`win32-x64` .exe, `darwin-arm64` .dmg, or `linux-x64` .deb). Must execute on the native target OS/arch.
  *
- * Never signs with Developer ID, never notarizes, and never touches Windows release artifacts.
+ * Never uses code-signing credentials, never notarizes, and never alters package versions.
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -14,21 +14,37 @@ import { verifyEnvironment } from './verify-runner-environment.mjs'
 
 function runStep(cmd, args, extraEnv = {}) {
   console.log(`\n==> ${cmd} ${args.join(' ')}`)
+  if (process.platform === 'win32' && (cmd === 'npm' || cmd === 'npx')) {
+    execFileSync('cmd.exe', ['/c', cmd, ...args], {
+      stdio: 'inherit',
+      env: { ...process.env, ...extraEnv }
+    })
+    return
+  }
   execFileSync(cmd, args, {
     stdio: 'inherit',
     env: { ...process.env, ...extraEnv }
   })
 }
 
-function parseTarget(argv) {
-  const arg = argv.find((a) => a.startsWith('--target='))
-  return arg ? arg.slice('--target='.length).trim() : undefined
+function parseOptions(argv) {
+  const opts = {}
+  for (const arg of argv) {
+    if (arg.startsWith('--target=')) opts.target = arg.slice('--target='.length).trim()
+    else if (arg.startsWith('--runner-label='))
+      opts.runnerLabel = arg.slice('--runner-label='.length).trim()
+    else if (arg.startsWith('--tag=')) opts.gitTag = arg.slice('--tag='.length).trim()
+  }
+  return opts
 }
 
 function main() {
-  const target = parseTarget(process.argv.slice(2))
-  if (target !== 'darwin-arm64' && target !== 'linux-x64') {
-    throw new Error(`Specify --target=darwin-arm64 or --target=linux-x64 (got '${target ?? ''}').`)
+  const opts = parseOptions(process.argv.slice(2))
+  const target = opts.target
+  if (target !== 'win32-x64' && target !== 'darwin-arm64' && target !== 'linux-x64') {
+    throw new Error(
+      `Specify --target=win32-x64, --target=darwin-arm64, or --target=linux-x64 (got '${target ?? ''}').`
+    )
   }
 
   const projectRoot = process.cwd()
@@ -37,6 +53,45 @@ function main() {
 
   // Build compiled out/ bundles
   runStep('npm', ['run', 'build'])
+
+  const manifestCommonArgs = []
+  if (opts.runnerLabel) manifestCommonArgs.push(`--runner-label=${opts.runnerLabel}`)
+  if (opts.gitTag) manifestCommonArgs.push(`--tag=${opts.gitTag}`)
+
+  if (target === 'win32-x64') {
+    runStep('npx', ['electron-builder', '--win', '--x64', '--publish=never'], {
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    })
+
+    const unpackedDir = path.join(projectRoot, 'dist', 'win-unpacked')
+    const installerPath = path.join(
+      projectRoot,
+      'dist',
+      `Orbit-${envSummary.appVersion}-win-x64-setup.exe`
+    )
+    if (!fs.existsSync(installerPath)) {
+      throw new Error(`Expected Windows NSIS installer not found at ${installerPath}`)
+    }
+
+    runStep('node', [
+      'scripts/packaging/verify-electron-native-deps.mjs',
+      '--target=win32-x64',
+      `--unpacked-dir=${unpackedDir}`,
+      `--installer=${installerPath}`
+    ])
+
+    runStep('node', [
+      'scripts/packaging/generate-build-manifest.mjs',
+      '--target=win32-x64',
+      `--artifact=${installerPath}`,
+      ...manifestCommonArgs
+    ])
+    runStep('node', [
+      'scripts/packaging/generate-build-manifest.mjs',
+      `--verify=${path.join(projectRoot, 'dist', 'build-manifest-win32-x64.json')}`
+    ])
+    return
+  }
 
   if (target === 'darwin-arm64') {
     const tesseractBin = path.join(
@@ -143,7 +198,8 @@ function main() {
     runStep('node', [
       'scripts/packaging/generate-build-manifest.mjs',
       '--target=darwin-arm64',
-      `--artifact=${dmgPath}`
+      `--artifact=${dmgPath}`,
+      ...manifestCommonArgs
     ])
     runStep('node', [
       'scripts/packaging/generate-build-manifest.mjs',
@@ -178,7 +234,8 @@ function main() {
     'scripts/packaging/generate-build-manifest.mjs',
     '--target=linux-x64',
     `--tesseract-version=${tessVer}`,
-    `--artifact=${resolvedDebPath}`
+    `--artifact=${resolvedDebPath}`,
+    ...manifestCommonArgs
   ])
   runStep('node', [
     'scripts/packaging/generate-build-manifest.mjs',
