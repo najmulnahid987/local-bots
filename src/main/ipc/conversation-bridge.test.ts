@@ -1579,18 +1579,22 @@ describe('Conversation IPC Bridge & Preload Integration', () => {
         title: 'Bridge Canonical'
       })
       const baseTs = 1700000000000
-      for (let i = 0; i < 110; i++) {
-        const created = msgRepo.create({
-          conversationId: canonical.id,
-          botId: bot1Id,
-          knowledgeBaseId: kb1Id,
-          role: 'user',
-          content: `Msg ${i}`
-        })
-        dbContext.db
-          .prepare('UPDATE messages SET created_at = ? WHERE id = ?')
-          .run(baseTs + i, created.id)
-      }
+      const updateCreatedAtStmt = dbContext.db.prepare(
+        'UPDATE messages SET created_at = ? WHERE id = ?'
+      )
+      const seedMessages = dbContext.db.transaction(() => {
+        for (let i = 0; i < 110; i++) {
+          const created = msgRepo.create({
+            conversationId: canonical.id,
+            botId: bot1Id,
+            knowledgeBaseId: kb1Id,
+            role: 'user',
+            content: `Msg ${i}`
+          })
+          updateCreatedAtStmt.run(baseTs + i, created.id)
+        }
+      })
+      seedMessages()
 
       const api = createBridgeApi()
       const workspace: BotConversationWorkspaceDto = await api.getConversationForBot({
@@ -1599,13 +1603,17 @@ describe('Conversation IPC Bridge & Preload Integration', () => {
       expect(workspace.conversation.id).toBe(canonical.id)
       expect(workspace.segments).toHaveLength(1)
       expect(workspace.messages).toHaveLength(110)
+      expect(workspace.messages[0].content).toBe('Msg 0')
+      expect(workspace.messages[0].createdAt).toBe(baseTs)
+      expect(workspace.messages[109].content).toBe('Msg 109')
+      expect(workspace.messages[109].createdAt).toBe(baseTs + 109)
 
       const segments: readonly ConversationSegmentDto[] = await api.getSegments({
         conversationId: canonical.id
       })
       expect(segments).toHaveLength(1)
       expect(segments[0].conversationId).toBe(canonical.id)
-    })
+    }, 20_000)
 
     it('executes getClearPreview and clearConversation end-to-end while acquiring locks and preserving agent_runs', async () => {
       const canonical = convRepo.create({
