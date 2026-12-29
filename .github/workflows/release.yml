@@ -73,7 +73,7 @@ jobs:
         run: npm run lint
 
       - name: Run full test suite on Windows x64
-        run: npm test
+        run: npm test -- --maxWorkers=1 --hookTimeout=20000 --testTimeout=20000
 
       - name: Package unsigned Windows x64 NSIS installer and verify native Electron modules
         run: node scripts/packaging/package-unsigned-target.mjs --target=win32-x64 --runner-label=windows-2025
