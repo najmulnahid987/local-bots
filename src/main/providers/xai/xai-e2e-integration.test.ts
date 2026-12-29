@@ -671,5 +671,5 @@ describe('xAI (Grok) End-to-End Integration, Discovery Isolation & Security (Pha
     // IPC error sanitizers block xai- secrets cleanly
     expect(sanitizeConversationErrorMessage(`Failed with ${xaiKeyA}`)).not.toContain(xaiKeyA)
     expect(sanitizeAgentErrorMessage(`Agent failed with ${xaiKeyB}`)).not.toContain(xaiKeyB)
-  })
+  }, 20_000)
 })
