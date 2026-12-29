@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 /**
- * Verifies that packaged macOS (.app) or Linux (.deb) native Electron dependencies match
- * the target OS/architecture, exclude Windows binaries, and load cleanly inside the
- * packaged Electron runtime (Node-API / Electron 44 ABI).
+ * Verifies that packaged Windows (.exe / win-unpacked), macOS (.app), or Linux (.deb)
+ * native Electron dependencies match the target OS/architecture, exclude foreign OS
+ * binaries, include required OCR resources, and load cleanly inside Electron (ABI 149).
  *
  * Usage:
+ *   node scripts/packaging/verify-electron-native-deps.mjs --target=win32-x64 --unpacked-dir="dist/win-unpacked" --installer="dist/Orbit-1.0.0-win-x64-setup.exe"
  *   node scripts/packaging/verify-electron-native-deps.mjs --target=darwin-arm64 --app-dir="dist/mac-arm64/Orbit.app"
- *   node scripts/packaging/verify-electron-native-deps.mjs --target=linux-x64 --deb="dist/Orbit-1.0.0-linux-x64.deb"
+ *   node scripts/packaging/verify-electron-native-deps.mjs --target=linux-x64 --deb="dist/Orbit-1.0.0-linux-amd64.deb"
  */
 import fs from 'node:fs'
 import os from 'node:os'
@@ -32,6 +33,9 @@ function parseArgs(argv) {
   const opts = {}
   for (const arg of argv) {
     if (arg.startsWith('--target=')) opts.target = arg.slice('--target='.length)
+    else if (arg.startsWith('--unpacked-dir='))
+      opts.unpackedDir = arg.slice('--unpacked-dir='.length)
+    else if (arg.startsWith('--installer=')) opts.installerPath = arg.slice('--installer='.length)
     else if (arg.startsWith('--app-dir=')) opts.appDir = arg.slice('--app-dir='.length)
     else if (arg.startsWith('--deb=')) opts.debPath = arg.slice('--deb='.length)
   }
@@ -74,6 +78,107 @@ function verifyNativeModulesInsideElectron(electronBin, unpackedRoot, expectedTa
     )
   }
   return JSON.parse(result.stdout.trim())
+}
+
+function verifyWindowsPackage(unpackedDir, installerPath) {
+  if (!fs.existsSync(unpackedDir)) {
+    throw new Error(`Missing Windows unpacked directory at ${unpackedDir}`)
+  }
+  if (installerPath) {
+    if (!fs.existsSync(installerPath)) {
+      throw new Error(`Missing Windows NSIS installer at ${installerPath}`)
+    }
+    const stat = fs.statSync(installerPath)
+    if (stat.size <= 10_000_000) {
+      throw new Error(
+        `Windows NSIS installer appears truncated (${stat.size} bytes): ${installerPath}`
+      )
+    }
+  }
+
+  const electronBin = path.join(unpackedDir, 'Orbit.exe')
+  const resourcesDir = path.join(unpackedDir, 'resources')
+  const unpackedAsarDir = path.join(resourcesDir, 'app.asar.unpacked')
+
+  if (!fs.existsSync(electronBin)) {
+    throw new Error(`Missing Windows Orbit executable at ${electronBin}`)
+  }
+
+  const allFiles = walkFiles(unpackedDir).map((f) =>
+    path.relative(unpackedDir, f).replace(/\\/g, '/')
+  )
+  const foreignFiles = allFiles.filter(
+    (f) =>
+      f.endsWith('.dylib') ||
+      f.endsWith('.so') ||
+      /prebuilds\/(?:darwin|linux)/i.test(f) ||
+      /resources\/bin\/tesseract\/(?:darwin-arm64|linux-x64)/i.test(f) ||
+      /@napi-rs\/canvas-(?:darwin|linux)/i.test(f)
+  )
+  if (foreignFiles.length > 0) {
+    throw new Error(
+      `Foreign macOS/Linux binaries leaked into win-unpacked: ${foreignFiles.join(', ')}`
+    )
+  }
+
+  const sqliteNodes = allFiles.filter((f) => f.includes('better-sqlite3') && f.endsWith('.node'))
+  const canvasNodes = allFiles.filter((f) => f.includes('@napi-rs/canvas') && f.endsWith('.node'))
+
+  if (!sqliteNodes.some((f) => f.includes('win32-x64'))) {
+    throw new Error(`Missing win32-x64 better-sqlite3 prebuild. Found: ${sqliteNodes.join(', ')}`)
+  }
+  if (
+    sqliteNodes.some(
+      (f) => f.includes('darwin') || f.includes('linux') || f.includes('win32-arm64')
+    )
+  ) {
+    throw new Error(
+      `Unexpected cross-platform better-sqlite3 prebuild in Windows build: ${sqliteNodes.join(', ')}`
+    )
+  }
+  if (!canvasNodes.some((f) => f.includes('win32-x64'))) {
+    throw new Error(`Missing win32-x64 @napi-rs/canvas prebuild. Found: ${canvasNodes.join(', ')}`)
+  }
+
+  const winTesseract = path.join(resourcesDir, 'bin', 'tesseract', 'tesseract.exe')
+  const tessdataDir = path.join(resourcesDir, 'tessdata')
+  const engTrained = path.join(tessdataDir, 'eng.traineddata')
+  const benTrained = path.join(tessdataDir, 'ben.traineddata')
+  for (const required of [winTesseract, engTrained, benTrained]) {
+    if (!fs.existsSync(required)) {
+      throw new Error(`Missing required Windows resource: ${required}`)
+    }
+  }
+
+  const tesseractVersion = execFileSync(winTesseract, ['--version'], {
+    encoding: 'utf8',
+    windowsHide: true
+  })
+    .split(/\r?\n/)[0]
+    .trim()
+  const tesseractLangs = execFileSync(winTesseract, ['--list-langs'], {
+    encoding: 'utf8',
+    env: { ...process.env, TESSDATA_PREFIX: tessdataDir },
+    windowsHide: true
+  })
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  if (!tesseractLangs.includes('eng') || !tesseractLangs.includes('ben')) {
+    throw new Error(
+      `Packaged Windows Tesseract missing eng/ben langs: ${tesseractLangs.join(', ')}`
+    )
+  }
+
+  const runtimeCheck = verifyNativeModulesInsideElectron(electronBin, unpackedAsarDir, 'win32-x64')
+  return {
+    target: 'win32-x64',
+    sqliteNodes,
+    canvasNodes,
+    tesseractVersion,
+    tesseractLangs,
+    runtimeCheck
+  }
 }
 
 function verifyMacApp(appDir) {
@@ -220,12 +325,19 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   try {
     const opts = parseArgs(process.argv.slice(2))
     let report
-    if (opts.target === 'darwin-arm64' && opts.appDir) {
+    if (opts.target === 'win32-x64' && opts.unpackedDir) {
+      report = verifyWindowsPackage(
+        path.resolve(opts.unpackedDir),
+        opts.installerPath ? path.resolve(opts.installerPath) : undefined
+      )
+    } else if (opts.target === 'darwin-arm64' && opts.appDir) {
       report = verifyMacApp(path.resolve(opts.appDir))
     } else if (opts.target === 'linux-x64' && opts.debPath) {
       report = verifyLinuxDeb(path.resolve(opts.debPath))
     } else {
-      throw new Error('Specify --target=darwin-arm64 --app-dir=... OR --target=linux-x64 --deb=...')
+      throw new Error(
+        'Specify --target=win32-x64 --unpacked-dir=... OR --target=darwin-arm64 --app-dir=... OR --target=linux-x64 --deb=...'
+      )
     }
     console.log(JSON.stringify(report, null, 2))
   } catch (err) {

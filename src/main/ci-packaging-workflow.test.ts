@@ -15,6 +15,8 @@ interface WorkflowConfig {
     string,
     {
       'runs-on': string
+      needs?: string[]
+      if?: string
       permissions?: Record<string, string>
       env?: Record<string, string>
       steps: Array<{
@@ -27,10 +29,13 @@ interface WorkflowConfig {
   >
 }
 
-describe('Cross-Platform CI Packaging Workflow & Scripts (Step 18.6)', () => {
-  it('1. validates GitHub Actions YAML structure, triggers, minimal permissions, and SHA-pinned actions', () => {
-    const wfPath = path.join(projectRoot, '.github/workflows/cross-platform-packaging.yml')
+describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18 / Step 2)', () => {
+  it('1. validates unified release.yml YAML structure, triggers, least-privilege permissions, and SHA-pinned actions', () => {
+    const wfPath = path.join(projectRoot, '.github/workflows/release.yml')
     expect(fs.existsSync(wfPath)).toBe(true)
+    expect(
+      fs.existsSync(path.join(projectRoot, '.github/workflows/cross-platform-packaging.yml'))
+    ).toBe(false)
 
     const raw = fs.readFileSync(wfPath, 'utf8')
     const wf = parseYaml(raw) as WorkflowConfig
@@ -40,41 +45,73 @@ describe('Cross-Platform CI Packaging Workflow & Scripts (Step 18.6)', () => {
     expect('workflow_dispatch' in wf.on).toBe(true)
     expect(wf.on.pull_request_target).toBeUndefined()
 
+    const pushCfg = wf.on.push as { tags?: string[]; branches?: string[] }
+    expect(pushCfg.tags).toBeDefined()
+    expect(pushCfg.branches).toBeUndefined()
+
     expect(wf.permissions).toEqual({})
     expect(wf.concurrency?.group).toContain('github.workflow')
 
     const jobs = wf.jobs
-    expect(Object.keys(jobs)).toEqual(['macos-arm64-unsigned', 'linux-x64-deb-unsigned'])
+    expect(Object.keys(jobs)).toEqual([
+      'windows-x64',
+      'linux-x64',
+      'macos-arm64',
+      'verify-release-assets',
+      'prepare-draft-release'
+    ])
 
-    expect(jobs['macos-arm64-unsigned']['runs-on']).toBe('macos-15')
-    expect(jobs['macos-arm64-unsigned'].permissions).toEqual({ contents: 'read' })
-    expect(jobs['macos-arm64-unsigned'].env?.CSC_IDENTITY_AUTO_DISCOVERY).toBe('false')
+    expect(jobs['windows-x64']['runs-on']).toBe('windows-2025')
+    expect(jobs['windows-x64'].permissions).toEqual({ contents: 'read' })
+    expect(jobs['windows-x64'].env?.CSC_IDENTITY_AUTO_DISCOVERY).toBe('false')
 
-    expect(jobs['linux-x64-deb-unsigned']['runs-on']).toBe('ubuntu-24.04')
-    expect(jobs['linux-x64-deb-unsigned'].permissions).toEqual({ contents: 'read' })
+    expect(jobs['linux-x64']['runs-on']).toBe('ubuntu-24.04')
+    expect(jobs['linux-x64'].permissions).toEqual({ contents: 'read' })
 
-    // Every third-party action must be pinned to an exact 40-char commit SHA with version comment
+    expect(jobs['macos-arm64']['runs-on']).toBe('macos-15')
+    expect(jobs['macos-arm64'].permissions).toEqual({ contents: 'read' })
+    expect(jobs['macos-arm64'].env?.CSC_IDENTITY_AUTO_DISCOVERY).toBe('false')
+
+    expect(jobs['verify-release-assets']['runs-on']).toBe('ubuntu-24.04')
+    expect(jobs['verify-release-assets'].permissions).toEqual({ contents: 'read' })
+    expect(jobs['verify-release-assets'].needs).toEqual(['windows-x64', 'linux-x64', 'macos-arm64'])
+    expect(jobs['verify-release-assets'].if).toContain("github.event_name == 'pull_request'")
+    expect(jobs['verify-release-assets'].if).toContain("github.event_name == 'workflow_dispatch'")
+
+    expect(jobs['prepare-draft-release']['runs-on']).toBe('ubuntu-24.04')
+    expect(jobs['prepare-draft-release'].permissions).toEqual({ contents: 'write' })
+    expect(jobs['prepare-draft-release'].needs).toEqual(['windows-x64', 'linux-x64', 'macos-arm64'])
+    expect(jobs['prepare-draft-release'].if).toContain("github.event_name == 'push'")
+    expect(jobs['prepare-draft-release'].if).toContain("startsWith(github.ref, 'refs/tags/v')")
+    expect(jobs['prepare-draft-release'].if).toContain("needs.windows-x64.result == 'success'")
+    expect(jobs['prepare-draft-release'].if).toContain("needs.linux-x64.result == 'success'")
+
+    // Every third-party action must be pinned to an exact 40-char commit SHA
     const shaRegex = /^[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+@[0-9a-f]{40}$/
     for (const [jobName, job] of Object.entries(jobs)) {
       for (const step of job.steps) {
         if (step.uses) {
           expect(step.uses, `${jobName} step '${step.name}' not SHA-pinned`).toMatch(shaRegex)
-          expect(step.uses).not.toMatch(/gh-release|release/i)
+          expect(step.uses).not.toMatch(/gh-release|action-gh-release/i)
         }
       }
     }
 
-    // Must never invoke release publication, Developer ID certs, or notarization
-    expect(raw).not.toMatch(/APPLE_ID|APPLE_API_KEY|CSC_LINK|gh release create|action-gh-release/i)
+    // Must never use signing/notarization credentials or publish releases automatically
+    expect(raw).not.toMatch(/APPLE_ID|APPLE_API_KEY|CSC_LINK|WIN_CSC_LINK/i)
+    expect(raw).toContain('--draft')
+    expect(raw).toContain('--verify-tag')
   })
 
   it('2. validates packaging scripts exist and macOS Tesseract builder pins upstream SHAs cleanly', () => {
     const requiredScripts = [
       'scripts/packaging/verify-runner-environment.mjs',
+      'scripts/packaging/verify-release-tag.mjs',
       'scripts/packaging/build-macos-tesseract-arm64.sh',
       'scripts/packaging/verify-electron-native-deps.mjs',
       'scripts/packaging/generate-build-manifest.mjs',
-      'scripts/packaging/package-unsigned-target.mjs'
+      'scripts/packaging/package-unsigned-target.mjs',
+      'scripts/packaging/prepare-release-assets.mjs'
     ]
     for (const rel of requiredScripts) {
       expect(fs.existsSync(path.join(projectRoot, rel)), `Missing script ${rel}`).toBe(true)
@@ -144,7 +181,28 @@ describe('Cross-Platform CI Packaging Workflow & Scripts (Step 18.6)', () => {
     expect(linuxRes.glibcVersion).toBe('2.39')
   })
 
-  it('4. verifies buildManifestData() and verifyManifestIntegrity() produce tamper-evident unsigned manifests', async () => {
+  it('4. verifies verifyReleaseTag() enforces package.json, package-lock.json, and semver tag parity', async () => {
+    const { verifyReleaseTag } = await import('../../scripts/packaging/verify-release-tag.mjs')
+
+    expect(verifyReleaseTag({ projectRoot, refType: 'branch', refName: 'main' })).toEqual({
+      verified: true,
+      mode: 'non-tag',
+      appVersion: '1.0.0',
+      gitTag: null
+    })
+
+    expect(verifyReleaseTag({ projectRoot, tag: 'v1.0.0' })).toEqual({
+      verified: true,
+      mode: 'tag',
+      appVersion: '1.0.0',
+      gitTag: 'v1.0.0'
+    })
+
+    expect(() => verifyReleaseTag({ projectRoot, tag: 'v1.0.1' })).toThrow(/does not match/)
+    expect(() => verifyReleaseTag({ projectRoot, tag: '1.0.0' })).toThrow(/Invalid release tag/)
+  })
+
+  it('5. verifies buildManifestData() and verifyManifestIntegrity() produce complete tamper-evident manifests', async () => {
     const { buildManifestData, verifyManifestIntegrity } =
       await import('../../scripts/packaging/generate-build-manifest.mjs')
 
@@ -167,13 +225,20 @@ describe('Cross-Platform CI Packaging Workflow & Scripts (Step 18.6)', () => {
         projectRoot: tmpRoot,
         target: 'linux-x64',
         artifacts: [fakeDeb],
-        commitSha: 'ab3d0e3c52c46f852aafb75bab35e1d8c2d5ca22',
+        commitSha: '38ab6d31cd82286de6a8845848344a9a9d85b0d8',
         npmVersion: '11.19.0',
+        runnerLabel: 'ubuntu-24.04',
         linuxTesseractVersion: 'tesseract 5.3.4'
       })
 
       expect(manifest.candidateStatus).toBe('UNSIGNED_INTERNAL_CI_CANDIDATE')
       expect(manifest.appVersion).toBe('1.0.0')
+      expect(manifest.gitTag).toBeNull()
+      expect(manifest.operatingSystem).toBe('linux')
+      expect(manifest.architecture).toBe('x64')
+      expect(manifest.signingStatus).toBe('unsigned')
+      expect(manifest.runner.runnerImageLabel).toBe('ubuntu-24.04')
+      expect(manifest.buildLimitations.length).toBeGreaterThan(0)
       expect(manifest.artifacts[0].signed).toBe(false)
       expect(manifest.artifacts[0].notarized).toBe(false)
 
@@ -184,6 +249,101 @@ describe('Cross-Platform CI Packaging Workflow & Scripts (Step 18.6)', () => {
       // Tampering detection
       fs.writeFileSync(fakeDeb, Buffer.from('tampered'))
       expect(() => verifyManifestIntegrity(manifestPath, tmpRoot)).toThrow(/Checksum mismatch/)
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('6. verifies prepareReleaseAssets() validates bundles, excludes SHA256SUMS.txt from itself, and handles optional macOS cleanly', async () => {
+    const { buildManifestData } =
+      await import('../../scripts/packaging/generate-build-manifest.mjs')
+    const { prepareReleaseAssets } =
+      await import('../../scripts/packaging/prepare-release-assets.mjs')
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-release-assets-test-'))
+    try {
+      const commitSha = '38ab6d31cd82286de6a8845848344a9a9d85b0d8'
+      const artifactsDir = path.join(tmpRoot, 'downloaded-artifacts')
+      const outWithMac = path.join(tmpRoot, 'release-with-mac')
+      const outWithoutMac = path.join(tmpRoot, 'release-without-mac')
+
+      fs.writeFileSync(
+        path.join(tmpRoot, 'package.json'),
+        fs.readFileSync(path.join(projectRoot, 'package.json'))
+      )
+      fs.writeFileSync(
+        path.join(tmpRoot, 'package-lock.json'),
+        fs.readFileSync(path.join(projectRoot, 'package-lock.json'))
+      )
+
+      const setupBundle = (
+        subDir: string,
+        target: string,
+        filename: string,
+        runnerLabel: string
+      ): void => {
+        const dir = path.join(artifactsDir, subDir)
+        fs.mkdirSync(dir, { recursive: true })
+        const filePath = path.join(dir, filename)
+        fs.writeFileSync(filePath, Buffer.from(`payload-${target}`))
+        const manifest = buildManifestData({
+          projectRoot: tmpRoot,
+          target,
+          artifacts: [filePath],
+          commitSha,
+          npmVersion: '11.19.0',
+          gitTag: 'v1.0.0',
+          runnerLabel
+        })
+        fs.writeFileSync(
+          path.join(dir, `build-manifest-${target}.json`),
+          JSON.stringify(manifest, null, 2)
+        )
+      }
+
+      setupBundle('windows', 'win32-x64', 'Orbit-1.0.0-win-x64-setup.exe', 'windows-2025')
+      setupBundle('linux', 'linux-x64', 'Orbit-1.0.0-linux-amd64.deb', 'ubuntu-24.04')
+      setupBundle('macos', 'darwin-arm64', 'Orbit-1.0.0-mac-arm64.dmg', 'macos-15')
+
+      const resWithMac = prepareReleaseAssets({
+        artifactsDir,
+        outDir: outWithMac,
+        version: '1.0.0',
+        commitSha,
+        gitTag: 'v1.0.0',
+        macosResult: 'success'
+      })
+      expect(resWithMac.macosIncluded).toBe(true)
+      expect(resWithMac.assetFiles).toContain('Orbit-1.0.0-win-x64-setup.exe')
+      expect(resWithMac.assetFiles).toContain('Orbit-1.0.0-linux-amd64.deb')
+      expect(resWithMac.assetFiles).toContain('Orbit-1.0.0-mac-arm64.dmg')
+
+      const sumsWithMac = fs.readFileSync(path.join(outWithMac, 'SHA256SUMS.txt'), 'utf8')
+      expect(sumsWithMac).not.toContain('SHA256SUMS.txt')
+      expect(sumsWithMac).toContain('Orbit-1.0.0-win-x64-setup.exe')
+      expect(sumsWithMac).toContain('Orbit-1.0.0-linux-amd64.deb')
+      expect(sumsWithMac).toContain('Orbit-1.0.0-mac-arm64.dmg')
+
+      const notesWithMac = fs.readFileSync(path.join(outWithMac, 'RELEASE_NOTES.md'), 'utf8')
+      expect(notesWithMac).toContain('SmartScreen')
+      expect(notesWithMac).toContain('Unsigned')
+      expect(notesWithMac).toContain('Gatekeeper')
+      expect(notesWithMac).toContain('Ubuntu 24.04 LTS')
+
+      // Optional macOS failure must not block Windows/Linux release and must not claim macOS availability
+      const resWithoutMac = prepareReleaseAssets({
+        artifactsDir,
+        outDir: outWithoutMac,
+        version: '1.0.0',
+        commitSha,
+        gitTag: 'v1.0.0',
+        macosResult: 'failure'
+      })
+      expect(resWithoutMac.macosIncluded).toBe(false)
+      expect(resWithoutMac.assetFiles).not.toContain('Orbit-1.0.0-mac-arm64.dmg')
+      const notesWithoutMac = fs.readFileSync(path.join(outWithoutMac, 'RELEASE_NOTES.md'), 'utf8')
+      expect(notesWithoutMac).toContain('Unavailable for this build')
+      expect(notesWithoutMac).not.toContain('Orbit-1.0.0-mac-arm64.dmg')
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true })
     }

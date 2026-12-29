@@ -322,8 +322,10 @@ describe('Phase 8 — Step 8.11: Master End-to-End Agent Runtime & Security Audi
 
     approvalController = new ApprovalController()
 
-    // Isolated Workspace Directory for Testing
-    tempWorkspaceDir = mkdtempSync(join(tmpdir(), 'phase8-workspace-test-'))
+    // Isolated Workspace Directory for Testing (canonicalized via validateRootDirectory for Windows 8.3 short-path runners)
+    tempWorkspaceDir = WorkspacePathGuard.validateRootDirectory(
+      mkdtempSync(join(tmpdir(), 'phase8-workspace-test-'))
+    )
     mkdirSync(join(tempWorkspaceDir, 'src'), { recursive: true })
     mkdirSync(join(tempWorkspaceDir, 'docs'), { recursive: true })
     mkdirSync(join(tempWorkspaceDir, '.git'), { recursive: true })

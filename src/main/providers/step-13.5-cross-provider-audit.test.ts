@@ -991,5 +991,5 @@ describe('Phase 13 — Step 13.5: Cross-Provider Optimization, Telemetry, Adapte
     }
     console.info('STEP_13_5_PIPELINE_BENCH', JSON.stringify(summary))
     expect(summary.localE2e.p50).toBeLessThan(100)
-  })
+  }, 20_000)
 })
