@@ -227,6 +227,7 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
         artifacts: [fakeDeb],
         commitSha: '38ab6d31cd82286de6a8845848344a9a9d85b0d8',
         npmVersion: '11.19.0',
+        gitTag: null,
         runnerLabel: 'ubuntu-24.04',
         linuxTesseractVersion: 'tesseract 5.3.4'
       })
@@ -254,7 +255,81 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
     }
   })
 
-  it('6. verifies prepareReleaseAssets() validates bundles, excludes SHA256SUMS.txt from itself, and handles optional macOS cleanly', async () => {
+  it('6. verifies tagged official release manifests (explicit gitTag and tag-runner env) and integrity verification', async () => {
+    const { buildManifestData, verifyManifestIntegrity } =
+      await import('../../scripts/packaging/generate-build-manifest.mjs')
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-tagged-manifest-test-'))
+    const prevRefType = process.env.GITHUB_REF_TYPE
+    const prevRefName = process.env.GITHUB_REF_NAME
+    try {
+      fs.writeFileSync(
+        path.join(tmpRoot, 'package.json'),
+        fs.readFileSync(path.join(projectRoot, 'package.json'))
+      )
+      fs.writeFileSync(
+        path.join(tmpRoot, 'package-lock.json'),
+        fs.readFileSync(path.join(projectRoot, 'package-lock.json'))
+      )
+      const distDir = path.join(tmpRoot, 'dist')
+      fs.mkdirSync(distDir, { recursive: true })
+      const fakeExe = path.join(distDir, 'Orbit-1.0.0-win-x64-setup.exe')
+      fs.writeFileSync(fakeExe, Buffer.from('fake-win-installer-payload'))
+
+      const explicitTaggedManifest = buildManifestData({
+        projectRoot: tmpRoot,
+        target: 'win32-x64',
+        artifacts: [fakeExe],
+        commitSha: '9e06f9d7b03c807db4fab27f793161afbf69f2f6',
+        npmVersion: '11.19.0',
+        gitTag: 'v1.0.0',
+        runnerLabel: 'windows-2025'
+      })
+
+      expect(explicitTaggedManifest.candidateStatus).toBe('OFFICIAL_RELEASE_CANDIDATE_UNSIGNED')
+      expect(explicitTaggedManifest.appVersion).toBe('1.0.0')
+      expect(explicitTaggedManifest.gitTag).toBe('v1.0.0')
+      expect(explicitTaggedManifest.operatingSystem).toBe('win32')
+      expect(explicitTaggedManifest.architecture).toBe('x64')
+      expect(explicitTaggedManifest.signingStatus).toBe('unsigned')
+
+      const explicitManifestPath = path.join(distDir, 'build-manifest-win32-x64.json')
+      fs.writeFileSync(explicitManifestPath, JSON.stringify(explicitTaggedManifest, null, 2))
+      expect(verifyManifestIntegrity(explicitManifestPath, tmpRoot)).toEqual({
+        verified: true,
+        count: 1
+      })
+
+      // Also verify tag-triggered CI environment inheritance when gitTag is omitted
+      process.env.GITHUB_REF_TYPE = 'tag'
+      process.env.GITHUB_REF_NAME = 'v1.0.0'
+      const envTaggedManifest = buildManifestData({
+        projectRoot: tmpRoot,
+        target: 'win32-x64',
+        artifacts: [fakeExe],
+        commitSha: '9e06f9d7b03c807db4fab27f793161afbf69f2f6',
+        npmVersion: '11.19.0',
+        runnerLabel: 'windows-2025'
+      })
+      expect(envTaggedManifest.candidateStatus).toBe('OFFICIAL_RELEASE_CANDIDATE_UNSIGNED')
+      expect(envTaggedManifest.gitTag).toBe('v1.0.0')
+
+      const envManifestPath = path.join(distDir, 'build-manifest-env-win32-x64.json')
+      fs.writeFileSync(envManifestPath, JSON.stringify(envTaggedManifest, null, 2))
+      expect(verifyManifestIntegrity(envManifestPath, tmpRoot)).toEqual({
+        verified: true,
+        count: 1
+      })
+    } finally {
+      if (prevRefType === undefined) delete process.env.GITHUB_REF_TYPE
+      else process.env.GITHUB_REF_TYPE = prevRefType
+      if (prevRefName === undefined) delete process.env.GITHUB_REF_NAME
+      else process.env.GITHUB_REF_NAME = prevRefName
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
+  })
+
+  it('7. verifies prepareReleaseAssets() validates bundles, excludes SHA256SUMS.txt from itself, and handles optional macOS cleanly', async () => {
     const { buildManifestData } =
       await import('../../scripts/packaging/generate-build-manifest.mjs')
     const { prepareReleaseAssets } =
