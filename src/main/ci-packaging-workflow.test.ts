@@ -6,6 +6,33 @@ import { parse as parseYaml } from 'yaml'
 
 const projectRoot = path.resolve(__dirname, '../..')
 
+function readProjectVersion(): string {
+  const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'))
+  return pkg.version as string
+}
+
+function createTempProjectWithVersion(
+  version: string,
+  options: { lockVersion?: string; lockRootVersion?: string; electronOverride?: string } = {}
+): string {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-ci-version-test-'))
+  const pkg = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8'))
+  const lock = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package-lock.json'), 'utf8'))
+
+  pkg.version = version
+  lock.version = options.lockVersion ?? version
+  if (lock.packages?.['']) {
+    lock.packages[''].version = options.lockRootVersion ?? version
+  }
+  if (options.electronOverride && lock.packages?.['node_modules/electron']) {
+    lock.packages['node_modules/electron'].version = options.electronOverride
+  }
+
+  fs.writeFileSync(path.join(tmpRoot, 'package.json'), JSON.stringify(pkg, null, 2))
+  fs.writeFileSync(path.join(tmpRoot, 'package-lock.json'), JSON.stringify(lock, null, 2))
+  return tmpRoot
+}
+
 interface WorkflowConfig {
   name: string
   on: Record<string, unknown>
@@ -132,9 +159,12 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
     expect(macScript).toContain("! -name 'README.md'")
   })
 
-  it('3. verifies verifyEnvironment() validates baseline versions and rejects mismatched architectures', async () => {
+  it('3. verifies verifyEnvironment() reads appVersion dynamically while enforcing pinned toolchain versions', async () => {
     const { verifyEnvironment, EXPECTED_TOOLCHAIN } =
       await import('../../scripts/packaging/verify-runner-environment.mjs')
+    const currentVersion = readProjectVersion()
+
+    expect('appVersion' in EXPECTED_TOOLCHAIN).toBe(false)
 
     const winRes = verifyEnvironment({
       projectRoot,
@@ -144,7 +174,7 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
       npmVersion: EXPECTED_TOOLCHAIN.npmVersion
     })
     expect(winRes.verified).toBe(true)
-    expect(winRes.appVersion).toBe('1.0.0')
+    expect(winRes.appVersion).toBe(currentVersion)
     expect(winRes.dependencies.electron).toBe('44.10.2')
     expect(winRes.dependencies['electron-builder']).toBe('26.18.0')
     expect(winRes.dependencies['better-sqlite3']).toBe('13.0.3')
@@ -179,46 +209,145 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
     })
     expect(linuxRes.verified).toBe(true)
     expect(linuxRes.glibcVersion).toBe('2.39')
+
+    // Simulate future valid and invalid SemVer 2.0.0 app versions without mutating package.json
+    const validVersions = [
+      '1.0.0',
+      '1.0.1',
+      '1.1.0',
+      '2.0.0',
+      '1.0.0-alpha',
+      '1.0.0-alpha.1',
+      '1.0.0+build.1',
+      '1.0.0-beta+build.5'
+    ]
+    const invalidVersions = [
+      'not-a-semver',
+      '01.0.0',
+      '1.01.0',
+      '1.0.01',
+      '1.0',
+      '1.0.0-',
+      '1.0.0-..',
+      '1.0.0-01',
+      '1.0.0+'
+    ]
+
+    const tempDirs: string[] = []
+    try {
+      for (const version of validVersions) {
+        const root = createTempProjectWithVersion(version)
+        tempDirs.push(root)
+        const res = verifyEnvironment({
+          projectRoot: root,
+          platform: 'win32',
+          arch: 'x64',
+          target: 'win32-x64',
+          npmVersion: EXPECTED_TOOLCHAIN.npmVersion
+        })
+        expect(res.verified).toBe(true)
+        expect(res.appVersion).toBe(version)
+        expect(res.dependencies.electron).toBe('44.10.2')
+      }
+
+      for (const badVersion of invalidVersions) {
+        const root = createTempProjectWithVersion(badVersion)
+        tempDirs.push(root)
+        expect(
+          () =>
+            verifyEnvironment({
+              projectRoot: root,
+              platform: 'win32',
+              arch: 'x64',
+              target: 'win32-x64',
+              npmVersion: EXPECTED_TOOLCHAIN.npmVersion
+            }),
+          `Expected invalid SemVer '${badVersion}' to be rejected`
+        ).toThrow(/Invalid or missing package\.json version/)
+      }
+
+      const badToolchainRoot = createTempProjectWithVersion('1.0.1', {
+        electronOverride: '44.0.0'
+      })
+      tempDirs.push(badToolchainRoot)
+      expect(() =>
+        verifyEnvironment({
+          projectRoot: badToolchainRoot,
+          platform: 'win32',
+          arch: 'x64',
+          target: 'win32-x64',
+          npmVersion: EXPECTED_TOOLCHAIN.npmVersion
+        })
+      ).toThrow(/Lockfile version mismatch for electron/)
+    } finally {
+      for (const dir of tempDirs) {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    }
   })
 
-  it('4. verifies verifyReleaseTag() enforces package.json, package-lock.json, and semver tag parity', async () => {
+  it('4. verifies verifyReleaseTag() enforces package.json, package-lock.json, and semver tag parity across versions', async () => {
     const { verifyReleaseTag } = await import('../../scripts/packaging/verify-release-tag.mjs')
+    const currentVersion = readProjectVersion()
+    const currentTag = `v${currentVersion}`
 
     expect(verifyReleaseTag({ projectRoot, refType: 'branch', refName: 'main' })).toEqual({
       verified: true,
       mode: 'non-tag',
-      appVersion: '1.0.0',
+      appVersion: currentVersion,
       gitTag: null
     })
 
-    expect(verifyReleaseTag({ projectRoot, tag: 'v1.0.0' })).toEqual({
+    expect(verifyReleaseTag({ projectRoot, tag: currentTag })).toEqual({
       verified: true,
       mode: 'tag',
-      appVersion: '1.0.0',
-      gitTag: 'v1.0.0'
+      appVersion: currentVersion,
+      gitTag: currentTag
     })
 
-    expect(() => verifyReleaseTag({ projectRoot, tag: 'v1.0.1' })).toThrow(/does not match/)
-    expect(() => verifyReleaseTag({ projectRoot, tag: '1.0.0' })).toThrow(/Invalid release tag/)
+    expect(() => verifyReleaseTag({ projectRoot, tag: 'v999.0.0' })).toThrow(/does not match/)
+    expect(() => verifyReleaseTag({ projectRoot, tag: currentVersion })).toThrow(
+      /Invalid release tag/
+    )
+    expect(() => verifyReleaseTag({ projectRoot, tag: 'v1.0' })).toThrow(/Invalid release tag/)
+
+    // Simulate future 1.0.1 release and mismatch guards in isolated temp fixtures
+    const futureValid = createTempProjectWithVersion('1.0.1')
+    const futureLockMismatch = createTempProjectWithVersion('1.0.1', { lockVersion: '1.0.0' })
+    const futureRootMismatch = createTempProjectWithVersion('1.0.1', { lockRootVersion: '1.0.0' })
+    try {
+      expect(verifyReleaseTag({ projectRoot: futureValid, tag: 'v1.0.1' })).toEqual({
+        verified: true,
+        mode: 'tag',
+        appVersion: '1.0.1',
+        gitTag: 'v1.0.1'
+      })
+      expect(() => verifyReleaseTag({ projectRoot: futureValid, tag: 'v1.0.2' })).toThrow(
+        /does not match/
+      )
+      expect(() => verifyReleaseTag({ projectRoot: futureLockMismatch, tag: 'v1.0.1' })).toThrow(
+        /Version mismatch between package\.json/
+      )
+      expect(() => verifyReleaseTag({ projectRoot: futureRootMismatch, tag: 'v1.0.1' })).toThrow(
+        /Version mismatch between package\.json/
+      )
+    } finally {
+      fs.rmSync(futureValid, { recursive: true, force: true })
+      fs.rmSync(futureLockMismatch, { recursive: true, force: true })
+      fs.rmSync(futureRootMismatch, { recursive: true, force: true })
+    }
   })
 
   it('5. verifies buildManifestData() and verifyManifestIntegrity() produce complete tamper-evident manifests', async () => {
     const { buildManifestData, verifyManifestIntegrity } =
       await import('../../scripts/packaging/generate-build-manifest.mjs')
+    const currentVersion = readProjectVersion()
 
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-manifest-test-'))
+    const tmpRoot = createTempProjectWithVersion(currentVersion)
     try {
-      fs.writeFileSync(
-        path.join(tmpRoot, 'package.json'),
-        fs.readFileSync(path.join(projectRoot, 'package.json'))
-      )
-      fs.writeFileSync(
-        path.join(tmpRoot, 'package-lock.json'),
-        fs.readFileSync(path.join(projectRoot, 'package-lock.json'))
-      )
       const distDir = path.join(tmpRoot, 'dist')
       fs.mkdirSync(distDir, { recursive: true })
-      const fakeDeb = path.join(distDir, 'Orbit-1.0.0-linux-amd64.deb')
+      const fakeDeb = path.join(distDir, `Orbit-${currentVersion}-linux-amd64.deb`)
       fs.writeFileSync(fakeDeb, Buffer.from('fake-deb-payload'))
 
       const manifest = buildManifestData({
@@ -233,7 +362,7 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
       })
 
       expect(manifest.candidateStatus).toBe('UNSIGNED_INTERNAL_CI_CANDIDATE')
-      expect(manifest.appVersion).toBe('1.0.0')
+      expect(manifest.appVersion).toBe(currentVersion)
       expect(manifest.gitTag).toBeNull()
       expect(manifest.operatingSystem).toBe('linux')
       expect(manifest.architecture).toBe('x64')
@@ -255,25 +384,19 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
     }
   })
 
-  it('6. verifies tagged official release manifests (explicit gitTag and tag-runner env) and integrity verification', async () => {
+  it('6. verifies tagged official release manifests (including simulated future v1.0.1) and integrity verification', async () => {
     const { buildManifestData, verifyManifestIntegrity } =
       await import('../../scripts/packaging/generate-build-manifest.mjs')
+    const futureVersion = '1.0.1'
+    const futureTag = 'v1.0.1'
 
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-tagged-manifest-test-'))
+    const tmpRoot = createTempProjectWithVersion(futureVersion)
     const prevRefType = process.env.GITHUB_REF_TYPE
     const prevRefName = process.env.GITHUB_REF_NAME
     try {
-      fs.writeFileSync(
-        path.join(tmpRoot, 'package.json'),
-        fs.readFileSync(path.join(projectRoot, 'package.json'))
-      )
-      fs.writeFileSync(
-        path.join(tmpRoot, 'package-lock.json'),
-        fs.readFileSync(path.join(projectRoot, 'package-lock.json'))
-      )
       const distDir = path.join(tmpRoot, 'dist')
       fs.mkdirSync(distDir, { recursive: true })
-      const fakeExe = path.join(distDir, 'Orbit-1.0.0-win-x64-setup.exe')
+      const fakeExe = path.join(distDir, `Orbit-${futureVersion}-win-x64-setup.exe`)
       fs.writeFileSync(fakeExe, Buffer.from('fake-win-installer-payload'))
 
       const explicitTaggedManifest = buildManifestData({
@@ -282,13 +405,13 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
         artifacts: [fakeExe],
         commitSha: '9e06f9d7b03c807db4fab27f793161afbf69f2f6',
         npmVersion: '11.19.0',
-        gitTag: 'v1.0.0',
+        gitTag: futureTag,
         runnerLabel: 'windows-2025'
       })
 
       expect(explicitTaggedManifest.candidateStatus).toBe('OFFICIAL_RELEASE_CANDIDATE_UNSIGNED')
-      expect(explicitTaggedManifest.appVersion).toBe('1.0.0')
-      expect(explicitTaggedManifest.gitTag).toBe('v1.0.0')
+      expect(explicitTaggedManifest.appVersion).toBe(futureVersion)
+      expect(explicitTaggedManifest.gitTag).toBe(futureTag)
       expect(explicitTaggedManifest.operatingSystem).toBe('win32')
       expect(explicitTaggedManifest.architecture).toBe('x64')
       expect(explicitTaggedManifest.signingStatus).toBe('unsigned')
@@ -302,7 +425,7 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
 
       // Also verify tag-triggered CI environment inheritance when gitTag is omitted
       process.env.GITHUB_REF_TYPE = 'tag'
-      process.env.GITHUB_REF_NAME = 'v1.0.0'
+      process.env.GITHUB_REF_NAME = futureTag
       const envTaggedManifest = buildManifestData({
         projectRoot: tmpRoot,
         target: 'win32-x64',
@@ -312,7 +435,8 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
         runnerLabel: 'windows-2025'
       })
       expect(envTaggedManifest.candidateStatus).toBe('OFFICIAL_RELEASE_CANDIDATE_UNSIGNED')
-      expect(envTaggedManifest.gitTag).toBe('v1.0.0')
+      expect(envTaggedManifest.appVersion).toBe(futureVersion)
+      expect(envTaggedManifest.gitTag).toBe(futureTag)
 
       const envManifestPath = path.join(distDir, 'build-manifest-env-win32-x64.json')
       fs.writeFileSync(envManifestPath, JSON.stringify(envTaggedManifest, null, 2))
@@ -329,27 +453,20 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
     }
   })
 
-  it('7. verifies prepareReleaseAssets() validates bundles, excludes SHA256SUMS.txt from itself, and handles optional macOS cleanly', async () => {
+  it('7. verifies prepareReleaseAssets() validates bundles for future versions, excludes SHA256SUMS.txt, and handles optional macOS cleanly', async () => {
     const { buildManifestData } =
       await import('../../scripts/packaging/generate-build-manifest.mjs')
     const { prepareReleaseAssets } =
       await import('../../scripts/packaging/prepare-release-assets.mjs')
+    const simulatedVersion = '1.0.1'
+    const simulatedTag = 'v1.0.1'
 
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'orbit-release-assets-test-'))
+    const tmpRoot = createTempProjectWithVersion(simulatedVersion)
     try {
       const commitSha = '38ab6d31cd82286de6a8845848344a9a9d85b0d8'
       const artifactsDir = path.join(tmpRoot, 'downloaded-artifacts')
       const outWithMac = path.join(tmpRoot, 'release-with-mac')
       const outWithoutMac = path.join(tmpRoot, 'release-without-mac')
-
-      fs.writeFileSync(
-        path.join(tmpRoot, 'package.json'),
-        fs.readFileSync(path.join(projectRoot, 'package.json'))
-      )
-      fs.writeFileSync(
-        path.join(tmpRoot, 'package-lock.json'),
-        fs.readFileSync(path.join(projectRoot, 'package-lock.json'))
-      )
 
       const setupBundle = (
         subDir: string,
@@ -367,7 +484,7 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
           artifacts: [filePath],
           commitSha,
           npmVersion: '11.19.0',
-          gitTag: 'v1.0.0',
+          gitTag: simulatedTag,
           runnerLabel
         })
         fs.writeFileSync(
@@ -376,30 +493,36 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
         )
       }
 
-      setupBundle('windows', 'win32-x64', 'Orbit-1.0.0-win-x64-setup.exe', 'windows-2025')
-      setupBundle('linux', 'linux-x64', 'Orbit-1.0.0-linux-amd64.deb', 'ubuntu-24.04')
-      setupBundle('macos', 'darwin-arm64', 'Orbit-1.0.0-mac-arm64.dmg', 'macos-15')
+      setupBundle(
+        'windows',
+        'win32-x64',
+        `Orbit-${simulatedVersion}-win-x64-setup.exe`,
+        'windows-2025'
+      )
+      setupBundle('linux', 'linux-x64', `Orbit-${simulatedVersion}-linux-amd64.deb`, 'ubuntu-24.04')
+      setupBundle('macos', 'darwin-arm64', `Orbit-${simulatedVersion}-mac-arm64.dmg`, 'macos-15')
 
       const resWithMac = prepareReleaseAssets({
         artifactsDir,
         outDir: outWithMac,
-        version: '1.0.0',
+        version: simulatedVersion,
         commitSha,
-        gitTag: 'v1.0.0',
+        gitTag: simulatedTag,
         macosResult: 'success'
       })
       expect(resWithMac.macosIncluded).toBe(true)
-      expect(resWithMac.assetFiles).toContain('Orbit-1.0.0-win-x64-setup.exe')
-      expect(resWithMac.assetFiles).toContain('Orbit-1.0.0-linux-amd64.deb')
-      expect(resWithMac.assetFiles).toContain('Orbit-1.0.0-mac-arm64.dmg')
+      expect(resWithMac.assetFiles).toContain(`Orbit-${simulatedVersion}-win-x64-setup.exe`)
+      expect(resWithMac.assetFiles).toContain(`Orbit-${simulatedVersion}-linux-amd64.deb`)
+      expect(resWithMac.assetFiles).toContain(`Orbit-${simulatedVersion}-mac-arm64.dmg`)
 
       const sumsWithMac = fs.readFileSync(path.join(outWithMac, 'SHA256SUMS.txt'), 'utf8')
       expect(sumsWithMac).not.toContain('SHA256SUMS.txt')
-      expect(sumsWithMac).toContain('Orbit-1.0.0-win-x64-setup.exe')
-      expect(sumsWithMac).toContain('Orbit-1.0.0-linux-amd64.deb')
-      expect(sumsWithMac).toContain('Orbit-1.0.0-mac-arm64.dmg')
+      expect(sumsWithMac).toContain(`Orbit-${simulatedVersion}-win-x64-setup.exe`)
+      expect(sumsWithMac).toContain(`Orbit-${simulatedVersion}-linux-amd64.deb`)
+      expect(sumsWithMac).toContain(`Orbit-${simulatedVersion}-mac-arm64.dmg`)
 
       const notesWithMac = fs.readFileSync(path.join(outWithMac, 'RELEASE_NOTES.md'), 'utf8')
+      expect(notesWithMac).toContain(`# Orbit ${simulatedTag}`)
       expect(notesWithMac).toContain('SmartScreen')
       expect(notesWithMac).toContain('Unsigned')
       expect(notesWithMac).toContain('Gatekeeper')
@@ -409,16 +532,16 @@ describe('Official Cross-Platform Release Workflow & Packaging Scripts (Phase 18
       const resWithoutMac = prepareReleaseAssets({
         artifactsDir,
         outDir: outWithoutMac,
-        version: '1.0.0',
+        version: simulatedVersion,
         commitSha,
-        gitTag: 'v1.0.0',
+        gitTag: simulatedTag,
         macosResult: 'failure'
       })
       expect(resWithoutMac.macosIncluded).toBe(false)
-      expect(resWithoutMac.assetFiles).not.toContain('Orbit-1.0.0-mac-arm64.dmg')
+      expect(resWithoutMac.assetFiles).not.toContain(`Orbit-${simulatedVersion}-mac-arm64.dmg`)
       const notesWithoutMac = fs.readFileSync(path.join(outWithoutMac, 'RELEASE_NOTES.md'), 'utf8')
       expect(notesWithoutMac).toContain('Unavailable for this build')
-      expect(notesWithoutMac).not.toContain('Orbit-1.0.0-mac-arm64.dmg')
+      expect(notesWithoutMac).not.toContain(`Orbit-${simulatedVersion}-mac-arm64.dmg`)
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true })
     }

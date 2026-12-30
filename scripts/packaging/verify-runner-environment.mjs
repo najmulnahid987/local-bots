@@ -13,8 +13,12 @@ import path from 'node:path'
 import { execSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 
+// Strict SemVer 2.0.0 pattern matching src/main/documents/document-settings.ts (SEMVER_REGEX).
+// Kept inline here because CI executes this script before `npm ci`.
+export const SEMVER_VERSION_PATTERN =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/
+
 export const EXPECTED_TOOLCHAIN = {
-  appVersion: '1.0.0',
   nodeVersion: '24.21.0',
   npmVersion: '11.19.0',
   electronVersion: '44.10.2',
@@ -57,9 +61,10 @@ export function verifyEnvironment(options = {}) {
   const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'))
   const lockJson = JSON.parse(fs.readFileSync(lockPath, 'utf8'))
 
-  if (pkgJson.version !== EXPECTED_TOOLCHAIN.appVersion) {
+  const rawAppVersion = typeof pkgJson.version === 'string' ? pkgJson.version.trim() : ''
+  if (!SEMVER_VERSION_PATTERN.test(rawAppVersion)) {
     throw new Error(
-      `Expected package.json version ${EXPECTED_TOOLCHAIN.appVersion}, found ${pkgJson.version}.`
+      `Invalid or missing package.json version '${pkgJson.version ?? ''}'. Expected semantic version '<major>.<minor>.<patch>'.`
     )
   }
 
@@ -98,7 +103,7 @@ export function verifyEnvironment(options = {}) {
     glibcVersion: target === 'linux-x64' ? reportHeader?.glibcVersionRuntime : undefined,
     nodeVersion,
     npmVersion,
-    appVersion: pkgJson.version,
+    appVersion: rawAppVersion,
     dependencies: recordedVersions
   }
 }
